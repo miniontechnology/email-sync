@@ -80,6 +80,7 @@ class Options:
     remove_stale_labels: bool = False
     update_changed_items: bool = True
     sync_interval_minutes: int = 0
+    notify: bool = True
     dav_match_fingerprint: bool = True
     two_way: bool = False
     max_deletions: int = 50

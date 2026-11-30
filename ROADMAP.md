@@ -30,6 +30,6 @@ Roughly in priority order; open an issue/PR to reprioritise.
 ## App
 - Authentication / multi-user access control for the web UI.
 - Per-folder, address-book, and calendar selection checkboxes in the UI — done.
-- Notifications (email/webhook) on completion or failure.
+- Notifications (email/webhook) on completion or failure, with scheduled summaries — done.
 - Export of the ledger / migration report as CSV.
 - Prometheus metrics endpoint.

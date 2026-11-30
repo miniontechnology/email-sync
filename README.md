@@ -160,6 +160,27 @@ destination server.
 | `EMAIL_SYNC_AUTO_RESUME` | `true` | Resume queued/running jobs after a process restart |
 | `EMAIL_SYNC_LOG_LEVEL` | `INFO` | Application log level |
 | `EMAIL_SYNC_OAUTH_REDIRECT_URI` | `http://127.0.0.1:8080/oauth/callback` | Loopback callback URI registered with OAuth servers |
+| `EMAIL_SYNC_BASE_URL` | unset | Public base URL used in notification links |
+| `EMAIL_SYNC_SMTP_HOST` | unset | SMTP host; setting it enables email notifications |
+| `EMAIL_SYNC_SMTP_PORT` | `587` | SMTP port |
+| `EMAIL_SYNC_SMTP_SECURITY` | `starttls` | SMTP security: `starttls`, `ssl`, or `none` |
+| `EMAIL_SYNC_SMTP_USERNAME` | unset | SMTP username |
+| `EMAIL_SYNC_SMTP_PASSWORD` | unset | SMTP password |
+| `EMAIL_SYNC_SMTP_FROM` | unset | SMTP sender address |
+| `EMAIL_SYNC_SMTP_TO` | unset | Comma-separated notification recipient addresses |
+| `EMAIL_SYNC_WEBHOOK_URL` | unset | Webhook URL; setting it enables webhook notifications |
+| `EMAIL_SYNC_WEBHOOK_FORMAT` | `json` | Webhook format: `json`, `ntfy`, `discord`, `slack`, or `homeassistant` |
+| `EMAIL_SYNC_WEBHOOK_HEADER_NAME` | unset | Optional webhook header name |
+| `EMAIL_SYNC_WEBHOOK_HEADER_VALUE` | unset | Optional webhook header value |
+
+## Migration notifications
+
+Configure email, webhooks, completion/failure events, and optional daily or weekly summaries on
+**Notifications**. Saved SMTP passwords and webhook header values are encrypted at rest. The
+environment variables above override matching saved settings and appear read-only in the UI.
+Notification delivery uses a durable outbox with independent per-channel retries; delivery
+problems do not change migration results. Jobs can opt out with **Send notifications for this
+migration**.
 
 ## Development and tests
 

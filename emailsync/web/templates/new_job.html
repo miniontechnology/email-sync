@@ -139,6 +139,7 @@
       <label class="check-field"><input type="checkbox" name="remove_stale_labels" {% if values.get('remove_stale_labels') %}checked{% endif %}><span>Also remove from folders whose label was removed</span></label>
       <label class="check-field"><input type="checkbox" name="update_changed_items" {% if not values or values.get('update_changed_items') %}checked{% endif %}><span>Update contacts and events that changed on the source</span></label>
       <label class="check-field"><input type="checkbox" name="two_way" {% if values.get('two_way') %}checked{% endif %}><span>Two-way sync (keep both accounts in sync)</span></label>
+      <label class="check-field"><input type="checkbox" name="notify" {% if not values or values.get('notify') %}checked{% endif %}><span>Send notifications for this migration</span></label>
       <p class="muted">Two-way sync applies to recurring mail migrations and to contacts/calendars when both endpoints use CardDAV/CalDAV. Unticking an address book or calendar pauses its two-way sync. File/Takeout sources and JMAP destinations remain one-way. Large deletion runs pause for review; DAV deletions are saved and downloadable.</p>
     </div>
   </section>

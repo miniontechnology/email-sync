@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% block title %}Notifications{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div><p class="eyebrow">DELIVERY</p><h1>Notifications</h1><p class="lead">Choose how migration results are delivered. Notification failures never change a migration result.</p></div>
+  <a class="button secondary" href="/">Back to migrations</a>
+</div>
+{% if errors %}<div class="alert error"><strong>Please review these details</strong><ul>{% for item in errors %}<li>{{ item }}</li>{% endfor %}</ul></div>{% endif %}
+{% if result %}<div class="alert success">{{ result }}</div>{% endif %}
+{% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+{% if notices %}<div class="alert success">{% for notice in notices %}<p>{{ notice }}</p>{% endfor %}</div>{% endif %}
+<form action="/settings/notifications" method="post" class="form-stack">
+  <section class="panel">
+    <div class="section-heading"><div><h2>General</h2><p>Used for links to migration pages in notifications.</p></div></div>
+    <label class="field"><span>Application base URL {% if 'base_url' in env_fields %}<small class="muted">set by environment</small>{% endif %}</span><input name="base_url" value="{{ values.base_url }}" {% if 'base_url' in env_fields %}readonly{% endif %} placeholder="https://sync.example.com"></label>
+  </section>
+  <section class="panel">
+    <div class="section-heading"><div><h2>Email</h2><p>Send plain-text completion, failure, recovery, and review notifications over SMTP.</p></div></div>
+    <label class="check-field"><input type="checkbox" name="email_enabled" {% if values.email_enabled %}checked{% endif %}><span>Enable email notifications</span></label>
+    <div class="options-grid">
+      <label class="field"><span>SMTP host {% if 'smtp_host' in env_fields %}<small class="muted">set by environment</small>{% elif 'smtp_host' in locked_fields %}<small class="muted">locked while SMTP password is set by environment</small>{% endif %}</span><input name="smtp_host" value="{{ values.smtp_host }}" {% if 'smtp_host' in locked_fields %}readonly{% endif %}></label>
+      <label class="field"><span>SMTP port {% if 'smtp_port' in env_fields %}<small class="muted">set by environment</small>{% elif 'smtp_port' in locked_fields %}<small class="muted">locked while SMTP password is set by environment</small>{% endif %}</span><input type="number" name="smtp_port" value="{{ values.smtp_port }}" {% if 'smtp_port' in locked_fields %}readonly{% endif %}></label>
+      <label class="field"><span>Security {% if 'smtp_security' in env_fields %}<small class="muted">set by environment</small>{% elif 'smtp_security' in locked_fields %}<small class="muted">locked while SMTP password is set by environment</small>{% endif %}</span><select name="smtp_security" {% if 'smtp_security' in locked_fields %}disabled{% endif %}><option value="starttls" {% if values.smtp_security == 'starttls' %}selected{% endif %}>STARTTLS</option><option value="ssl" {% if values.smtp_security == 'ssl' %}selected{% endif %}>SSL</option><option value="none" {% if values.smtp_security == 'none' %}selected{% endif %}>None</option></select></label>
+      <label class="field"><span>SMTP username {% if 'smtp_username' in env_fields %}<small class="muted">set by environment</small>{% elif 'smtp_username' in locked_fields %}<small class="muted">locked while SMTP password is set by environment</small>{% endif %}</span><input name="smtp_username" value="{{ values.smtp_username }}" {% if 'smtp_username' in locked_fields %}readonly{% endif %}></label>
+      <label class="field"><span>SMTP password {% if 'smtp_password' in env_fields %}<small class="muted">set by environment</small>{% elif values.smtp_password_saved %}<small class="muted">saved; leave blank to keep</small>{% endif %}</span><input type="password" name="smtp_password" value="" autocomplete="new-password" {% if 'smtp_password' in env_fields %}readonly{% endif %}></label>
+      {% if values.smtp_password_saved and 'smtp_password' not in env_fields %}<label class="check-field"><input type="checkbox" name="clear_smtp_password"><span>Clear saved SMTP password</span></label>{% endif %}
+      <label class="field"><span>From address {% if 'email_from' in env_fields %}<small class="muted">set by environment</small>{% endif %}</span><input type="email" name="email_from" value="{{ values.email_from }}" {% if 'email_from' in env_fields %}readonly{% endif %}></label>
+      <label class="field"><span>To addresses (comma-separated) {% if 'email_to' in env_fields %}<small class="muted">set by environment</small>{% endif %}</span><input name="email_to" value="{{ values.email_to }}" {% if 'email_to' in env_fields %}readonly{% endif %}></label>
+    </div>
+  </section>
+  <section class="panel">
+    <div class="section-heading"><div><h2>Webhook</h2><p>JSON posts the full safe payload. Home Assistant uses a webhook trigger at <code>/api/webhook/&lt;id&gt;</code>.</p></div></div>
+    <label class="check-field"><input type="checkbox" name="webhook_enabled" {% if values.webhook_enabled %}checked{% endif %}><span>Enable webhook notifications</span></label>
+    <div class="options-grid">
+      <label class="field full"><span>Webhook URL {% if 'webhook_url' in env_fields %}<small class="muted">set by environment</small>{% elif 'webhook_url' in locked_fields %}<small class="muted">locked while header value is set by environment</small>{% endif %}</span><input type="url" name="webhook_url" value="" placeholder="{{ values.webhook_url_hint }}" {% if 'webhook_url' in locked_fields %}readonly{% endif %}>
+        {% if values.webhook_url_saved and 'webhook_url' not in env_fields %}<small class="muted">{{ values.webhook_url_hint }} — saved; leave blank to keep</small>{% elif 'webhook_url' in env_fields %}<small class="muted">{{ values.webhook_url_hint }}</small>{% endif %}
+      </label>
+      {% if values.webhook_url_saved and 'webhook_url' not in locked_fields %}<label class="check-field"><input type="checkbox" name="clear_webhook_url"><span>Clear saved webhook URL</span></label>{% endif %}
+      <label class="field"><span>Format {% if 'webhook_format' in env_fields %}<small class="muted">set by environment</small>{% endif %}</span><select name="webhook_format" {% if 'webhook_format' in env_fields %}disabled{% endif %}>
+        {% for format, label in (('json', 'Generic JSON'), ('ntfy', 'ntfy'), ('discord', 'Discord'), ('slack', 'Slack'), ('homeassistant', 'Home Assistant')) %}<option value="{{ format }}" {% if values.webhook_format == format %}selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select></label>
+      <label class="field"><span>Optional header name {% if 'webhook_header_name' in env_fields %}<small class="muted">set by environment</small>{% endif %}</span><input name="webhook_header_name" value="{{ values.webhook_header_name }}" {% if 'webhook_header_name' in env_fields %}readonly{% endif %}></label>
+      <label class="field"><span>Optional header value {% if 'webhook_header_value' in env_fields %}<small class="muted">set by environment</small>{% elif values.webhook_header_value_saved %}<small class="muted">saved; leave blank to keep</small>{% endif %}</span><input type="password" name="webhook_header_value" value="" autocomplete="new-password" {% if 'webhook_header_value' in env_fields %}readonly{% endif %}></label>
+      {% if values.webhook_header_value_saved and 'webhook_header_value' not in env_fields %}<label class="check-field"><input type="checkbox" name="clear_webhook_header_value"><span>Clear saved header value</span></label>{% endif %}
+    </div>
+  </section>
+  <section class="panel">
+    <div class="section-heading"><div><h2>Events and summaries</h2><p>Failure notifications are sent once per failure streak. Success milestones avoid repeated messages for recurring jobs.</p></div></div>
+    <div class="checks-row">
+      <label class="check-field"><input type="checkbox" name="on_failed" {% if values.on_failed %}checked{% endif %}><span>Failures and recovery</span></label>
+      <label class="check-field"><input type="checkbox" name="on_errors" {% if values.on_errors %}checked{% endif %}><span>Completed with errors</span></label>
+      <label class="check-field"><input type="checkbox" name="on_review" {% if values.on_review %}checked{% endif %}><span>Deletion review required</span></label>
+    </div>
+    <div class="options-grid">
+      <label class="field"><span>Successful runs</span><select name="on_success"><option value="off" {% if values.on_success == 'off' %}selected{% endif %}>Off</option><option value="milestones" {% if values.on_success == 'milestones' %}selected{% endif %}>Milestones</option><option value="every" {% if values.on_success == 'every' %}selected{% endif %}>Every run</option></select></label>
+      <label class="field"><span>Scheduled summary</span><select name="digest"><option value="off" {% if values.digest == 'off' %}selected{% endif %}>Off</option><option value="daily" {% if values.digest == 'daily' %}selected{% endif %}>Daily</option><option value="weekly" {% if values.digest == 'weekly' %}selected{% endif %}>Weekly</option></select></label>
+      <label class="field"><span>Summary time (local)</span><input type="time" name="digest_time" value="{{ values.digest_time }}"></label>
+      <label class="field"><span>Weekly day</span><select name="digest_weekday">{% for day, label in ((0, 'Monday'), (1, 'Tuesday'), (2, 'Wednesday'), (3, 'Thursday'), (4, 'Friday'), (5, 'Saturday'), (6, 'Sunday')) %}<option value="{{ day }}" {% if values.digest_weekday == day %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+    </div>
+  </section>
+  <div class="form-actions">
+    <button class="button secondary" type="submit" name="action" value="test_email">Save and send test email</button>
+    <button class="button secondary" type="submit" name="action" value="test_webhook">Save and send test webhook</button>
+    <button class="button primary" type="submit" name="action" value="save">Save settings</button>
+  </div>
+</form>
+<section class="panel">
+  <div class="section-heading"><div><h2>Recent notifications</h2><p>Delivery attempts are recorded independently for each channel.</p></div></div>
+  <div class="table-wrap"><table><thead><tr><th>Time</th><th>Channel</th><th>Event</th><th>Job</th><th>Status</th><th>Error</th></tr></thead><tbody>
+    {% for item in recent %}<tr><td>{{ item.created_at_display }}</td><td>{{ item.channel }}</td><td>{{ item.event }}</td><td>{{ item.job_name or (('Job #' ~ item.job_id) if item.job_id else '—') }}</td><td>{{ item.status }}{% if item.attempts %} ({{ item.attempts }}){% endif %}</td><td class="error-text">{{ item.last_error or '' }}</td></tr>
+    {% else %}<tr><td colspan="6" class="muted">No notifications sent yet.</td></tr>{% endfor %}
+  </tbody></table></div>
+</section>
+{% endblock %}
