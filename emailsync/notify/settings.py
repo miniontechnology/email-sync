@@ -46,6 +46,7 @@ class NotificationSettings:
     digest_time: str = "08:00"
     digest_weekday: int = 0
     last_digest_at: float | None = field(default=None, repr=False)
+    last_digest_slot: str | None = field(default=None, repr=False)
     env_overrides: set[str] = field(default_factory=set, repr=False, compare=False)
 
     @property
@@ -82,6 +83,7 @@ def load_notification_settings(store, secretbox, environ=None) -> NotificationSe
     values.pop("secrets_enc", None)
     values["smtp_password"] = secret_values.get("smtp_password", "")
     values["webhook_header_value"] = secret_values.get("webhook_header_value", "")
+    values["webhook_url"] = secret_values.get("webhook_url", values.get("webhook_url", ""))
     settings = NotificationSettings(**values)
 
     overrides = environment_overrides(environ)
@@ -102,22 +104,25 @@ def save_notification_settings(store, secretbox, settings: NotificationSettings)
     values = {
         item.name: getattr(settings, item.name)
         for item in fields(NotificationSettings)
-        if item.name not in {"smtp_password", "webhook_header_value", "env_overrides"}
+        if item.name not in {"smtp_password", "webhook_header_value", "webhook_url", "env_overrides"}
     }
     values["secrets_enc"] = secretbox.encrypt(
         {
             "smtp_password": settings.smtp_password,
             "webhook_header_value": settings.webhook_header_value,
+            "webhook_url": settings.webhook_url,
         }
     )
     store.set_setting(SETTING_KEY, json.dumps(values))
 
 
-def save_digest_marker(store, value: float) -> None:
+def save_digest_marker(store, value: float, slot_key: str | None = None) -> None:
     with store.write() as conn:
         row = conn.execute("SELECT value FROM settings WHERE key=?", (SETTING_KEY,)).fetchone()
         settings = json.loads(row["value"]) if row else {}
         settings["last_digest_at"] = value
+        if slot_key is not None:
+            settings["last_digest_slot"] = slot_key
         conn.execute(
             "INSERT INTO settings(key, value) VALUES (?,?) "
             "ON CONFLICT(key) DO UPDATE SET value=excluded.value",

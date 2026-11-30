@@ -1,13 +1,16 @@
 """Email and webhook delivery for notification payload snapshots."""
 
+import re
 import smtplib
 import ssl
+from email.charset import BASE64, Charset
+from email.header import Header
 from email.message import EmailMessage
 
 import httpx
 
 
-def send_email(settings, payload) -> None:
+def send_email(settings, payload):
     job = payload.get("job") or {}
     name = job.get("name")
     event = payload.get("event", "")
@@ -39,7 +42,7 @@ def send_email(settings, payload) -> None:
             context=ssl.create_default_context(),
         ) as client:
             _login(client, settings)
-            _send_message(client, settings, recipients, message)
+            refused = _send_message(client, settings, recipients, message)
     else:
         with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=15) as client:
             if settings.smtp_security == "starttls":
@@ -47,7 +50,8 @@ def send_email(settings, payload) -> None:
                 client.starttls(context=ssl.create_default_context())
                 client.ehlo()
             _login(client, settings)
-            _send_message(client, settings, recipients, message)
+            refused = _send_message(client, settings, recipients, message)
+    return refused
 
 
 def _login(client, settings) -> None:
@@ -55,10 +59,23 @@ def _login(client, settings) -> None:
         client.login(settings.smtp_username, settings.smtp_password)
 
 
-def _send_message(client, settings, recipients, message) -> None:
-    refused = client.sendmail(settings.email_from, recipients, message.as_string())
-    if refused:
-        raise smtplib.SMTPRecipientsRefused(refused)
+def _send_message(client, settings, recipients, message):
+    return client.sendmail(settings.email_from, recipients, message.as_string())
+
+
+def _ntfy_header(value):
+    value = str(value)
+    if value.isascii():
+        return value
+    charset = Charset("utf-8")
+    charset.header_encoding = BASE64
+    encoded = Header(value, charset).encode()
+    return re.sub(
+        r"=\?utf-8\?([bq])\?",
+        lambda match: f"=?UTF-8?{match.group(1).upper()}?",
+        encoded,
+        flags=re.IGNORECASE,
+    )
 
 
 def webhook_request(settings, payload):
@@ -68,11 +85,16 @@ def webhook_request(settings, payload):
     if settings.webhook_header_name and settings.webhook_header_value:
         headers[settings.webhook_header_name] = settings.webhook_header_value
     if settings.webhook_format == "ntfy":
+        tags = payload.get("tags")
+        if tags is None:
+            tags = "warning" if event in ("failed", "review") else "white_check_mark"
+        elif isinstance(tags, (list, tuple)):
+            tags = ",".join(str(tag) for tag in tags)
         headers.update(
             {
-                "Title": payload.get("title", "Email Sync"),
+                "Title": _ntfy_header(payload.get("title", "Email Sync")),
                 "Priority": "high" if event in ("failed", "review") else "default",
-                "Tags": "warning" if event in ("failed", "review") else "white_check_mark",
+                "Tags": _ntfy_header(tags),
             }
         )
         return {"content": text, "headers": headers, "json": None}
@@ -95,9 +117,9 @@ def send_webhook(settings, payload) -> None:
     response.raise_for_status()
 
 
-def send_notification(settings, channel: str, payload) -> None:
+def send_notification(settings, channel: str, payload):
     if channel == "email":
-        send_email(settings, payload)
+        return send_email(settings, payload)
     elif channel == "webhook":
         send_webhook(settings, payload)
     else:

@@ -12,7 +12,7 @@ from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
@@ -147,7 +147,6 @@ def _notification_values(notification_settings):
             "email_from",
             "email_to",
             "webhook_enabled",
-            "webhook_url",
             "webhook_format",
             "webhook_header_name",
             "on_failed",
@@ -161,25 +160,69 @@ def _notification_values(notification_settings):
     }
     values["smtp_password"] = ""
     values["webhook_header_value"] = ""
+    values["webhook_url"] = ""
+    values["webhook_url_hint"] = _masked_webhook_url(notification_settings.webhook_url)
+    values["webhook_url_saved"] = bool(notification_settings.webhook_url)
     values["smtp_password_saved"] = bool(notification_settings.smtp_password)
     values["webhook_header_value_saved"] = bool(notification_settings.webhook_header_value)
     return values
 
 
+def _masked_webhook_url(value):
+    if not value:
+        return ""
+    try:
+        parsed = urlsplit(value)
+        if parsed.scheme and parsed.hostname:
+            host = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname
+            return f"{parsed.scheme}://{host}…"
+    except ValueError:
+        pass
+    return "Saved webhook URL…"
+
+
+def _notification_locked_fields(env_fields):
+    locked = set(env_fields)
+    if "smtp_password" in env_fields:
+        locked.update({"smtp_host", "smtp_port", "smtp_security", "smtp_username"})
+    if "webhook_header_value" in env_fields:
+        locked.add("webhook_url")
+    return locked
+
+
 def _notification_settings_from_form(form, store, secretbox, env_fields):
     settings = load_notification_settings(store, secretbox, environ={})
+    locked_fields = _notification_locked_fields(env_fields)
+    old_smtp_host = settings.smtp_host
+    old_smtp_password = settings.smtp_password
+    old_webhook_url = settings.webhook_url
+    old_webhook_header_value = settings.webhook_header_value
+    notices = []
     for name in ("base_url", "smtp_host", "smtp_security", "smtp_username", "email_from", "email_to"):
-        if name not in env_fields:
+        if name not in locked_fields:
             setattr(settings, name, str(form.get(name) or "").strip())
-    if "smtp_port" not in env_fields:
+    if "smtp_port" not in locked_fields:
         settings.smtp_port = int(form.get("smtp_port") or 587)
     if "smtp_password" not in env_fields:
         if form.get("clear_smtp_password"):
             settings.smtp_password = ""
         elif form.get("smtp_password"):
             settings.smtp_password = str(form.get("smtp_password"))
-    if "webhook_url" not in env_fields:
-        settings.webhook_url = str(form.get("webhook_url") or "").strip()
+    if (
+        "smtp_password" not in env_fields
+        and old_smtp_password
+        and old_smtp_host != settings.smtp_host
+        and not form.get("smtp_password")
+    ):
+        settings.smtp_password = ""
+        notices.append(
+            "SMTP password was cleared because the SMTP host changed; re-enter it to use SMTP authentication."
+        )
+    if "webhook_url" not in locked_fields:
+        if form.get("clear_webhook_url"):
+            settings.webhook_url = ""
+        elif form.get("webhook_url"):
+            settings.webhook_url = str(form.get("webhook_url")).strip()
     if "webhook_format" not in env_fields:
         settings.webhook_format = str(form.get("webhook_format") or "json")
     if "webhook_header_name" not in env_fields:
@@ -189,6 +232,16 @@ def _notification_settings_from_form(form, store, secretbox, env_fields):
             settings.webhook_header_value = ""
         elif form.get("webhook_header_value"):
             settings.webhook_header_value = str(form.get("webhook_header_value"))
+    if (
+        "webhook_header_value" not in env_fields
+        and old_webhook_header_value
+        and old_webhook_url != settings.webhook_url
+        and not form.get("webhook_header_value")
+    ):
+        settings.webhook_header_value = ""
+        notices.append(
+            "Webhook header value was cleared because the URL changed; re-enter it for the new URL."
+        )
     settings.email_enabled = bool(form.get("email_enabled"))
     settings.webhook_enabled = bool(form.get("webhook_enabled"))
     settings.on_failed = bool(form.get("on_failed"))
@@ -198,7 +251,7 @@ def _notification_settings_from_form(form, store, secretbox, env_fields):
     settings.digest = str(form.get("digest") or "off")
     settings.digest_time = str(form.get("digest_time") or "08:00")
     settings.digest_weekday = int(form.get("digest_weekday") or 0)
-    return settings
+    return settings, notices
 
 
 def _safe_form_values(form):
@@ -996,7 +1049,7 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
     async def healthz():
         return {"ok": True}
 
-    def _render_notification_settings(request, result=None, error=None, errors=None):
+    def _render_notification_settings(request, result=None, error=None, errors=None, notices=None):
         notification_settings = load_notification_settings(store, secretbox)
         recent = store.list_notifications(20)
         for item in recent:
@@ -1009,10 +1062,12 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
             context={
                 "values": _notification_values(notification_settings),
                 "env_fields": notification_settings.env_overrides,
+                "locked_fields": _notification_locked_fields(notification_settings.env_overrides),
                 "recent": recent,
                 "result": result,
                 "error": error,
                 "errors": errors or [],
+                "notices": notices or [],
             },
         )
 
@@ -1025,8 +1080,11 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
         form = await request.form()
         env_fields = set(environment_overrides())
         errors = []
+        notices = []
         try:
-            notification_settings = _notification_settings_from_form(form, store, secretbox, env_fields)
+            notification_settings, notices = _notification_settings_from_form(
+                form, store, secretbox, env_fields
+            )
             if not 1 <= notification_settings.smtp_port <= 65535:
                 errors.append("SMTP port must be between 1 and 65535.")
             if notification_settings.smtp_security not in ("starttls", "ssl", "none"):
@@ -1066,7 +1124,7 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
             except Exception as exc:
                 result = None
                 error = str(exc)
-        return _render_notification_settings(request, result=result, error=error)
+        return _render_notification_settings(request, result=result, error=error, notices=notices)
 
     def _account_page_data(account_id):
         account = store.get_account(account_id)

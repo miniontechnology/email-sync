@@ -4,6 +4,7 @@ import logging
 import re
 import threading
 from datetime import datetime, timedelta
+from datetime import time as datetime_time
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
@@ -15,7 +16,7 @@ from emailsync.notify.settings import (
     load_notification_settings,
     save_digest_marker,
 )
-from emailsync.options import Options
+from emailsync.options import JobConfig, Options
 
 BACKOFF_SECONDS = (30, 120, 600, 3600, 21600)
 logger = logging.getLogger(__name__)
@@ -46,18 +47,33 @@ def _job_url(base_url, job_id):
 
 def _latest_digest_slot(now: datetime, frequency: str, digest_time: str, weekday: int) -> datetime:
     hour, minute = (int(part) for part in digest_time.split(":", 1))
-    slot = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    slot_date = now.date()
     if frequency == "weekly":
-        slot -= timedelta(days=(slot.weekday() - int(weekday)) % 7)
-    if slot > now:
-        slot -= timedelta(days=7 if frequency == "weekly" else 1)
+        slot_date -= timedelta(days=(slot_date.weekday() - int(weekday)) % 7)
+    slot = _localized_digest_slot(slot_date, now.tzinfo, hour, minute)
+    if now.timestamp() < slot.timestamp():
+        slot_date -= timedelta(days=7 if frequency == "weekly" else 1)
+        slot = _localized_digest_slot(slot_date, now.tzinfo, hour, minute)
     return slot
 
 
-def _task_counts(store, job_id):
+def _localized_digest_slot(slot_date, tzinfo, hour, minute):
+    return datetime.combine(slot_date, datetime_time(hour, minute)).replace(tzinfo=tzinfo, fold=0)
+
+
+def _digest_slot_key(slot: datetime, frequency: str) -> str:
+    if frequency == "daily":
+        return slot.date().isoformat()
+    iso = slot.isocalendar()
+    return f"{iso.year}-W{iso.week:02d}"
+
+
+def _task_counts(store, job):
+    enabled_kinds = set(JobConfig.from_dict(job.get("config") or {}).enabled_kinds())
     return {
         task["kind"]: {name: int(task.get(name) or 0) for name in ("copied", "updated", "skipped", "failed")}
-        for task in store.get_tasks(job_id)
+        for task in store.get_tasks(job["id"])
+        if task["kind"] in enabled_kinds
     }
 
 
@@ -92,17 +108,20 @@ def _payload(job, event, settings, store):
     job_id = job["id"]
     name = job["name"]
     status = job["status"]
-    title = f"{name}: {_status_title(event)}"
+    dry_run = bool((job.get("config") or {}).get("options", {}).get("dry_run"))
+    title = f"{name}: {'Dry run — ' if dry_run else ''}{_status_title(event)}"
     finished_at = job.get("finished_at")
     started_at = job.get("started_at")
     duration = max(0, int(finished_at - started_at)) if finished_at and started_at else 0
     url = _job_url(settings.base_url, job_id)
     error = _redact_error(job.get("last_error"))
-    counts = _task_counts(store, job_id)
-    details = [f"Migration: {name}", f"Status: {_status_title(event)}"]
+    counts = _task_counts(store, job)
+    details = [f"{'Dry run: ' if dry_run else ''}Migration: {name}", f"Status: {_status_title(event)}"]
+    copy_label = "would copy" if dry_run else "copied"
+    update_label = "would update" if dry_run else "updated"
     for kind, values in counts.items():
         details.append(
-            f"{kind.title()}: {values['copied']} copied, {values['updated']} updated, "
+            f"{kind.title()}: {values['copied']} {copy_label}, {values['updated']} {update_label}, "
             f"{values['skipped']} skipped, {values['failed']} failed"
         )
     if error:
@@ -121,7 +140,7 @@ def _payload(job, event, settings, store):
             "started_at": _timestamp(started_at),
             "finished_at": _timestamp(finished_at),
             "duration_s": duration,
-            "dry_run": bool((job.get("config") or {}).get("options", {}).get("dry_run")),
+            "dry_run": dry_run,
             "counts": counts,
             "error": error,
         },
@@ -145,6 +164,7 @@ class NotificationDispatcher:
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._thread = None
+        self._last_retention_at = None
 
     def start(self):
         if self._thread and self._thread.is_alive():
@@ -175,6 +195,12 @@ class NotificationDispatcher:
         local_now = datetime.now().astimezone() if now is None else datetime.fromtimestamp(now).astimezone()
         now = local_now.timestamp()
         settings = self.settings_loader()
+        if self._last_retention_at is None or now - self._last_retention_at >= 3600:
+            self._last_retention_at = now
+            try:
+                self.store.purge_notifications(now - 30 * 24 * 60 * 60)
+            except Exception:
+                logger.exception("Could not purge expired notification rows")
         self._maybe_enqueue_digest(settings, now, local_now)
         enabled_channels = set(settings.enabled_channels())
         for row in self.store.due_notifications(now):
@@ -188,10 +214,25 @@ class NotificationDispatcher:
                 )
                 continue
             try:
-                self.sender(settings, row["channel"], row["payload"])
+                result = self.sender(settings, row["channel"], row["payload"])
             except Exception as exc:
                 self._record_failure(row, _delivery_error(row["channel"], exc), now)
             else:
+                if (
+                    row["channel"] == "email"
+                    and isinstance(result, dict)
+                    and result
+                    and row["job_id"] is not None
+                ):
+                    recipients = ", ".join(str(recipient) for recipient in result)
+                    try:
+                        self.store.add_event(
+                            row["job_id"],
+                            "warning",
+                            f"SMTP accepted notification but refused recipients: {recipients}",
+                        )
+                    except Exception:
+                        logger.exception("Could not log SMTP refused recipients for job %s", row["job_id"])
                 self.store.mark_notification_sent(row["id"], now)
 
     def _record_failure(self, row, error, now):
@@ -209,18 +250,21 @@ class NotificationDispatcher:
     def _maybe_enqueue_digest(self, settings: NotificationSettings, now: float, local_now: datetime):
         if settings.digest not in ("daily", "weekly"):
             return
-        if settings.last_digest_at is None:
-            settings.last_digest_at = now
-            save_digest_marker(self.store, now)
-            return
         slot = _latest_digest_slot(local_now, settings.digest, settings.digest_time, settings.digest_weekday)
-        if slot.timestamp() > now or slot.timestamp() <= settings.last_digest_at:
+        slot_key = _digest_slot_key(slot, settings.digest)
+        if settings.last_digest_at is None or settings.last_digest_slot is None:
+            settings.last_digest_at = now
+            settings.last_digest_slot = slot_key
+            save_digest_marker(self.store, now, slot_key)
+            return
+        if slot.timestamp() > now or slot_key == settings.last_digest_slot:
             return
         payload = self._digest_payload(settings, settings.last_digest_at, now)
         for channel in settings.enabled_channels():
             self.store.enqueue_notification("digest", None, channel, "digest", payload, now)
         settings.last_digest_at = now
-        save_digest_marker(self.store, now)
+        settings.last_digest_slot = slot_key
+        save_digest_marker(self.store, now, slot_key)
 
     def _digest_payload(self, settings, period_start, period_end):
         jobs = []
@@ -237,7 +281,7 @@ class NotificationDispatcher:
                 failed += 1
             elif job["status"] == "completed":
                 ok += 1
-            counts = _task_counts(self.store, job["id"])
+            counts = _task_counts(self.store, job)
             url = _job_url(settings.base_url, job["id"])
             jobs.append(
                 {
@@ -291,13 +335,11 @@ class NotificationService:
 
         config = job.get("config") or {}
         options = Options.from_dict(config.get("options"))
+        if not options.notify:
+            return
         state = self.store.get_job_notify_state(job_id)
-        settings = self.dispatcher.settings_loader() if options.notify else None
-        event = (
-            decide(state, status, in_review, options.sync_interval_minutes > 0, settings)
-            if settings
-            else None
-        )
+        settings = self.dispatcher.settings_loader()
+        event = decide(state, status, in_review, options.sync_interval_minutes > 0, settings)
         channels = settings.enabled_channels() if event else []
         channel_payloads = {}
         if event and channels:

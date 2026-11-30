@@ -353,6 +353,7 @@ class Store:
                 "scopes",
                 "tasks",
                 "job_notify_state",
+                "notifications",
             ):
                 conn.execute(f"DELETE FROM {table} WHERE job_id=?", (job_id,))
             conn.execute("DELETE FROM jobs WHERE id=?", (job_id,))
@@ -519,6 +520,14 @@ class Store:
             (limit,),
         )
         return [_notification_row(row) for row in rows]
+
+    def purge_notifications(self, older_than: float) -> int:
+        with self.write() as conn:
+            cur = conn.execute(
+                "DELETE FROM notifications WHERE status IN ('sent','failed') AND created_at<?",
+                (older_than,),
+            )
+            return cur.rowcount
 
     # -- saved accounts ----------------------------------------------------------------------
     def create_account(self, name: str, config: dict, secrets_enc: str | None = None) -> int:
