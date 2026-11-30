@@ -157,7 +157,7 @@ document.addEventListener("DOMContentLoaded", () => {
       "@archive": "Archive"
     })[target] || target || "";
 
-    const syncTextareas = (toggledKind = null, included = false) => {
+    const syncTextareas = (toggledKey = null, included = false) => {
       if (!sourceRows) return;
       const rowElements = [...result.querySelectorAll("tr[data-folder-key]")];
       const rowKeys = new Set(rowElements.map(row => row.dataset.folderKey));
@@ -168,7 +168,7 @@ document.addEventListener("DOMContentLoaded", () => {
         if (kind === "normal") {
           if (row.querySelector("input[type=checkbox]").checked) excludes.delete(key);
           else excludes.add(key);
-        } else if (kind === toggledKind && ["spam", "trash", "important"].includes(kind)) {
+        } else if (key === toggledKey && ["spam", "trash", "important"].includes(kind)) {
           if (included) excludes.delete(key);
           else excludes.add(key);
         }
@@ -226,14 +226,15 @@ document.addEventListener("DOMContentLoaded", () => {
         includeBox.type = "checkbox";
         includeBox.checked = row.kind === "spam"
           ? Boolean(checkbox("include_spam")?.checked)
-            && (gmailSource || !excluded.has(row.key))
-            && (gmailSource || !(mapping.has(row.key) && !mapping.get(row.key)))
+            && !excluded.has(row.key)
+            && !(mapping.has(row.key) && !mapping.get(row.key))
           : row.kind === "trash"
             ? Boolean(checkbox("include_trash")?.checked)
-              && (gmailSource || !excluded.has(row.key))
-              && (gmailSource || !(mapping.has(row.key) && !mapping.get(row.key)))
+              && !excluded.has(row.key)
+              && !(mapping.has(row.key) && !mapping.get(row.key))
             : row.kind === "important"
               ? Boolean(checkbox("gmail_important_as_folder")?.checked)
+                && !excluded.has(row.key)
                 && !(mapping.has(row.key) && !mapping.get(row.key))
               : !excluded.has(row.key) && !(mapping.has(row.key) && !mapping.get(row.key));
         includeBox.disabled = row.kind === "trash" && twoWay;
@@ -271,11 +272,17 @@ document.addEventListener("DOMContentLoaded", () => {
         body.append(tr);
 
         includeBox.addEventListener("change", () => {
-          if (row.kind === "spam") checkbox("include_spam").checked = includeBox.checked;
-          if (row.kind === "trash") checkbox("include_trash").checked = includeBox.checked;
-          if (row.kind === "important") checkbox("gmail_important_as_folder").checked = includeBox.checked;
           const special = ["spam", "trash", "important"].includes(row.kind);
-          syncTextareas(special ? row.kind : null, includeBox.checked);
+          if (special && (includeBox.checked || gmailSource)) {
+            const option = {
+              spam: "include_spam",
+              trash: "include_trash",
+              important: "gmail_important_as_folder"
+            }[row.kind];
+            checkbox(option).checked = includeBox.checked;
+          }
+          syncTextareas(special ? row.key : null, includeBox.checked);
+          if (special) renderRows();
         });
         destInput.addEventListener("input", syncTextareas);
       }
@@ -324,13 +331,8 @@ document.addEventListener("DOMContentLoaded", () => {
 
     folderMap.addEventListener("input", renderRows);
     excludeFolders.addEventListener("input", renderRows);
-    [
-      ["include_spam", "spam"],
-      ["include_trash", "trash"],
-      ["gmail_important_as_folder", "important"]
-    ].forEach(([name, kind]) => {
-      checkbox(name).addEventListener("change", event => {
-        syncTextareas(kind, event.currentTarget.checked);
+    ["include_spam", "include_trash", "gmail_important_as_folder"].forEach(name => {
+      checkbox(name).addEventListener("change", () => {
         renderRows();
       });
     });

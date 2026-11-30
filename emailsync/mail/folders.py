@@ -133,17 +133,17 @@ def folder_rows(folders: list[Folder], options: Options, gmail: bool) -> list[di
                 key = "\\Important"
                 kind = "important"
                 default_target = "Important"
-                included = options.gmail_important_as_folder
+                included = options.gmail_important_as_folder and key not in excluded
             elif role == "junk":
                 key = folder.name
                 kind = "spam"
                 default_target = GMAIL_SYSTEM_LABELS["\\spam"]
-                included = options.include_spam
+                included = options.include_spam and key not in excluded
             elif role == "trash":
                 key = folder.name
                 kind = "trash"
                 default_target = GMAIL_SYSTEM_LABELS["\\trash"]
-                included = options.include_trash
+                included = options.include_trash and key not in excluded
             else:
                 label = gmail_folder_label(folder) or folder.name
                 key = label

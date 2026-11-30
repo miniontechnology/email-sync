@@ -52,6 +52,28 @@ def test_folder_rows_generic_imap_special_folder_exclusion_overrides_include_fla
     assert rows[0]["included"] is False
 
 
+def test_folder_rows_for_gmail_special_folders_respect_exclusions():
+    folders = [
+        Folder("[Gmail]/Important", flags=("\\Important",)),
+        Folder("[Gmail]/Spam"),
+        Folder("[Gmail]/Trash", flags=("\\Trash",)),
+    ]
+    options = Options(
+        include_spam=True,
+        include_trash=True,
+        gmail_important_as_folder=True,
+        exclude_folders=["\\Important", "[Gmail]/Spam", "[Gmail]/Trash"],
+    )
+
+    rows = folder_rows(folders, options, gmail=True)
+
+    assert {row["key"]: row["included"] for row in rows} == {
+        "\\Important": False,
+        "[Gmail]/Spam": False,
+        "[Gmail]/Trash": False,
+    }
+
+
 def test_exclusions_override_special_folder_mappings():
     spam_options = Options(
         include_spam=False,
