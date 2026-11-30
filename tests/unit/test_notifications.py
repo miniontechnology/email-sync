@@ -153,8 +153,10 @@ def test_digest_slots_and_first_enable_does_not_send(tmp_path, monkeypatch):
     assert saved.last_digest_at == pytest.approx(daily_time.timestamp())
 
     included_id = store.create_job("Included", {"options": {"notify": True}}, None)
+    error_id = store.create_job("Errored", {"options": {"notify": True}}, None)
     excluded_id = store.create_job("Excluded", {"options": {"notify": False}}, None)
     store.update_job(included_id, status="completed", finished_at=daily_time.timestamp())
+    store.update_job(error_id, status="failed", last_error="token=private https://u:p@example.test")
     store.update_job(excluded_id, status="failed")
     notification_settings.last_digest_at = datetime(2025, 1, 7, 9, 0).astimezone().timestamp()
     save_notification_settings(store, secretbox, notification_settings)
@@ -163,16 +165,23 @@ def test_digest_slots_and_first_enable_does_not_send(tmp_path, monkeypatch):
     assert len(rows) == 1
     assert rows[0]["kind"] == "digest"
     assert rows[0]["payload"]["event"] == "digest"
-    assert [job["id"] for job in rows[0]["payload"]["jobs"]] == [included_id]
-    assert rows[0]["payload"]["title"] == "Daily summary: 1 OK, 0 failed, 0 needs review"
-    assert rows[0]["payload"]["jobs"][0]["last_finished_at"]
-    assert rows[0]["payload"]["jobs"][0]["counts"] == {}
+    assert {job["id"] for job in rows[0]["payload"]["jobs"]} == {included_id, error_id}
+    assert rows[0]["payload"]["title"] == "Daily summary: 1 OK, 1 failed, 0 needs review"
+    included_job = next(job for job in rows[0]["payload"]["jobs"] if job["id"] == included_id)
+    assert included_job["last_finished_at"]
+    assert included_job["counts"] == {}
+    error_job = next(job for job in rows[0]["payload"]["jobs"] if job["id"] == error_id)
+    assert error_job["last_error"] == "token=*** https://***@example.test"
 
 
 def test_dispatcher_success_backoff_terminal_failure_and_restart(tmp_path, monkeypatch):
     _clear_notification_env(monkeypatch)
     _settings, store, secretbox = _store(tmp_path)
-    save_notification_settings(store, secretbox, NotificationSettings())
+    save_notification_settings(
+        store,
+        secretbox,
+        NotificationSettings(webhook_enabled=True, webhook_url="https://hook.example.test"),
+    )
     job_id = store.create_job("Retry job", {"options": {"notify": True}}, None)
     calls = []
 
@@ -214,6 +223,36 @@ def test_dispatcher_success_backoff_terminal_failure_and_restart(tmp_path, monke
     assert pending["status"] == "sent"
     assert pending["attempts"] == 1
     assert calls[-1] == ("webhook", "completed")
+
+
+def test_dispatcher_fails_pending_rows_when_channel_is_disabled(tmp_path, monkeypatch):
+    _clear_notification_env(monkeypatch)
+    _settings, store, secretbox = _store(tmp_path)
+    save_notification_settings(
+        store,
+        secretbox,
+        NotificationSettings(webhook_enabled=True, webhook_url="https://hook.example.test"),
+    )
+    notification_id = store.enqueue_notification(
+        "event", None, "webhook", "completed", {"event": "completed"}, now=1000
+    )
+    save_notification_settings(store, secretbox, NotificationSettings())
+    calls = []
+    dispatcher = NotificationDispatcher(
+        store,
+        secretbox,
+        sender=lambda *_args: calls.append("sent"),
+    )
+
+    dispatcher.run_once(1000)
+    row = next(item for item in store.list_notifications() if item["id"] == notification_id)
+    assert row["status"] == "failed"
+    assert row["last_error"] == "channel disabled"
+    assert row["attempts"] == 1
+    assert calls == []
+    dispatcher.run_once(1000 + BACKOFF_SECONDS[-1] + 1)
+    assert calls == []
+    assert next(item for item in store.list_notifications() if item["id"] == notification_id)["attempts"] == 1
 
 
 def test_webhook_bodies_headers_and_http_status(tmp_path, monkeypatch):
@@ -403,7 +442,7 @@ def test_notify_only_edit_keeps_copy_records(tmp_path):
     assert store.get_job_notify_state(job_id) == {"last_status": None, "success_notified": False}
 
 
-def test_payload_uses_task_counts_and_omits_raw_error_details(tmp_path):
+def test_payload_includes_redacted_truncated_errors_and_task_counts(tmp_path):
     _settings, store, secretbox = _store(tmp_path)
     job_id = store.create_job(
         "Snapshot job",
@@ -416,7 +455,9 @@ def test_payload_uses_task_counts_and_omits_raw_error_details(tmp_path):
     job.update(
         started_at=100,
         finished_at=130,
-        last_error="message body and smtp-secret",
+        last_error=(
+            "https://alice:pw@example.test/path password=plain token=abc secret=def Authorization: Bearer xyz"
+        ),
     )
     payload = _payload(
         job,
@@ -433,9 +474,15 @@ def test_payload_uses_task_counts_and_omits_raw_error_details(tmp_path):
     assert payload["job"]["duration_s"] == 30
     assert payload["job"]["dry_run"] is True
     assert payload["job"]["url"] == f"https://sync.example.test/app/jobs/{job_id}"
-    assert payload["job"]["error"] == "See the migration page for details."
-    assert "message body" not in json.dumps(payload)
-    assert "token" not in json.dumps(payload)
+    sanitized_error = "https://***@example.test/path password=*** token=*** secret=*** Authorization: ***"
+    assert payload["job"]["error"] == sanitized_error
+    assert sanitized_error in payload["text"]
+    assert "alice:pw" not in json.dumps(payload)
+    assert "plain" not in json.dumps(payload)
+    assert "abc" not in json.dumps(payload)
+    assert "xyz" not in json.dumps(payload)
+    job["last_error"] = "x" * 550
+    assert len(_payload(job, "failed", NotificationSettings(), store)["job"]["error"]) == 500
 
 
 def _settings_form(**overrides):
@@ -513,6 +560,16 @@ def test_notification_settings_page_retains_secret_tests_and_env_readonly(tmp_pa
         assert response.status_code == 200
         assert "set by environment" in response.text
         assert 'value="environment.smtp.test" readonly' in response.text
+        general, email = response.text.split("<h2>Email</h2>", 1)
+        assert "<h2>General</h2>" in general
+        assert "Used for links to migration pages in notifications." in general
+        assert "Application base URL" in general
+        assert "Application base URL" not in email
+        assert 'value="json" selected>Generic JSON</option>' in response.text
+        assert ">ntfy</option>" in response.text
+        assert ">Discord</option>" in response.text
+        assert ">Slack</option>" in response.text
+        assert ">Home Assistant</option>" in response.text
         effective = load_notification_settings(store, secretbox)
         assert effective.smtp_host == "environment.smtp.test"
         assert effective.email_enabled is True

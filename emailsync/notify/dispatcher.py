@@ -1,6 +1,7 @@
 """Durable notification queue, retry loop, digests, and job-finished snapshots."""
 
 import logging
+import re
 import threading
 from datetime import datetime, timedelta
 from urllib.parse import urlsplit, urlunsplit
@@ -72,6 +73,21 @@ def _status_title(event):
     }.get(event, event.replace("_", " ").title())
 
 
+def _redact_error(value):
+    if not value:
+        return None
+    error = str(value)
+    error = re.sub(
+        r"(?i)\b([a-z][a-z0-9+.-]*://)[^/@\s]+@",
+        r"\1***@",
+        error,
+    )
+    error = re.sub(r"(?i)\b(password|token|secret)\s*=\s*[^\s&;,]+", r"\1=***", error)
+    error = re.sub(r"(?i)\bAuthorization\s*:\s*[^\r\n]+", "Authorization: ***", error)
+    error = re.sub(r"(?i)\bBearer\s+[^\s,;]+", "Bearer ***", error)
+    return error[:500]
+
+
 def _payload(job, event, settings, store):
     job_id = job["id"]
     name = job["name"]
@@ -81,7 +97,7 @@ def _payload(job, event, settings, store):
     started_at = job.get("started_at")
     duration = max(0, int(finished_at - started_at)) if finished_at and started_at else 0
     url = _job_url(settings.base_url, job_id)
-    error = "See the migration page for details." if job.get("last_error") else None
+    error = _redact_error(job.get("last_error"))
     counts = _task_counts(store, job_id)
     details = [f"Migration: {name}", f"Status: {_status_title(event)}"]
     for kind, values in counts.items():
@@ -160,7 +176,17 @@ class NotificationDispatcher:
         now = local_now.timestamp()
         settings = self.settings_loader()
         self._maybe_enqueue_digest(settings, now, local_now)
+        enabled_channels = set(settings.enabled_channels())
         for row in self.store.due_notifications(now):
+            if row["channel"] not in enabled_channels:
+                self.store.fail_notification(
+                    row["id"],
+                    "channel disabled",
+                    BACKOFF_SECONDS,
+                    now,
+                    terminal=True,
+                )
+                continue
             try:
                 self.sender(settings, row["channel"], row["payload"])
             except Exception as exc:
@@ -220,7 +246,7 @@ class NotificationDispatcher:
                     "status": "review" if in_review else job["status"],
                     "last_finished_at": _timestamp(job.get("finished_at")),
                     "next_run_at": _timestamp(job.get("next_run_at")),
-                    "last_error": ("See the migration page for details." if job.get("last_error") else None),
+                    "last_error": _redact_error(job.get("last_error")),
                     "counts": counts,
                     "url": url,
                 }

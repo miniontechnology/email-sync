@@ -10,10 +10,13 @@
 {% if error %}<div class="alert error">{{ error }}</div>{% endif %}
 <form action="/settings/notifications" method="post" class="form-stack">
   <section class="panel">
+    <div class="section-heading"><div><h2>General</h2><p>Used for links to migration pages in notifications.</p></div></div>
+    <label class="field"><span>Application base URL {% if 'base_url' in env_fields %}<small class="muted">set by environment</small>{% endif %}</span><input name="base_url" value="{{ values.base_url }}" {% if 'base_url' in env_fields %}readonly{% endif %} placeholder="https://sync.example.com"></label>
+  </section>
+  <section class="panel">
     <div class="section-heading"><div><h2>Email</h2><p>Send plain-text completion, failure, recovery, and review notifications over SMTP.</p></div></div>
     <label class="check-field"><input type="checkbox" name="email_enabled" {% if values.email_enabled %}checked{% endif %}><span>Enable email notifications</span></label>
     <div class="options-grid">
-      <label class="field"><span>Application base URL {% if 'base_url' in env_fields %}<small class="muted">set by environment</small>{% endif %}</span><input name="base_url" value="{{ values.base_url }}" {% if 'base_url' in env_fields %}readonly{% endif %} placeholder="https://sync.example.com"></label>
       <label class="field"><span>SMTP host {% if 'smtp_host' in env_fields %}<small class="muted">set by environment</small>{% endif %}</span><input name="smtp_host" value="{{ values.smtp_host }}" {% if 'smtp_host' in env_fields %}readonly{% endif %}></label>
       <label class="field"><span>SMTP port {% if 'smtp_port' in env_fields %}<small class="muted">set by environment</small>{% endif %}</span><input type="number" name="smtp_port" value="{{ values.smtp_port }}" {% if 'smtp_port' in env_fields %}readonly{% endif %}></label>
       <label class="field"><span>Security {% if 'smtp_security' in env_fields %}<small class="muted">set by environment</small>{% endif %}</span><select name="smtp_security" {% if 'smtp_security' in env_fields %}disabled{% endif %}><option value="starttls" {% if values.smtp_security == 'starttls' %}selected{% endif %}>STARTTLS</option><option value="ssl" {% if values.smtp_security == 'ssl' %}selected{% endif %}>SSL</option><option value="none" {% if values.smtp_security == 'none' %}selected{% endif %}>None</option></select></label>
@@ -30,7 +33,7 @@
     <div class="options-grid">
       <label class="field full"><span>Webhook URL {% if 'webhook_url' in env_fields %}<small class="muted">set by environment</small>{% endif %}</span><input type="url" name="webhook_url" value="{{ values.webhook_url }}" {% if 'webhook_url' in env_fields %}readonly{% endif %}></label>
       <label class="field"><span>Format {% if 'webhook_format' in env_fields %}<small class="muted">set by environment</small>{% endif %}</span><select name="webhook_format" {% if 'webhook_format' in env_fields %}disabled{% endif %}>
-        {% for format in ('json', 'ntfy', 'discord', 'slack', 'homeassistant') %}<option value="{{ format }}" {% if values.webhook_format == format %}selected{% endif %}>{{ format|title }}</option>{% endfor %}
+        {% for format, label in (('json', 'Generic JSON'), ('ntfy', 'ntfy'), ('discord', 'Discord'), ('slack', 'Slack'), ('homeassistant', 'Home Assistant')) %}<option value="{{ format }}" {% if values.webhook_format == format %}selected{% endif %}>{{ label }}</option>{% endfor %}
       </select></label>
       <label class="field"><span>Optional header name {% if 'webhook_header_name' in env_fields %}<small class="muted">set by environment</small>{% endif %}</span><input name="webhook_header_name" value="{{ values.webhook_header_name }}" {% if 'webhook_header_name' in env_fields %}readonly{% endif %}></label>
       <label class="field"><span>Optional header value {% if 'webhook_header_value' in env_fields %}<small class="muted">set by environment</small>{% elif values.webhook_header_value_saved %}<small class="muted">saved; leave blank to keep</small>{% endif %}</span><input type="password" name="webhook_header_value" value="" autocomplete="new-password" {% if 'webhook_header_value' in env_fields %}readonly{% endif %}></label>
