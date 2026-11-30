@@ -128,6 +128,30 @@ CREATE TABLE IF NOT EXISTS accounts (
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS notifications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL CHECK(kind IN ('event', 'digest', 'test')),
+    job_id INTEGER REFERENCES jobs(id) ON DELETE SET NULL,
+    channel TEXT NOT NULL CHECK(channel IN ('email', 'webhook')),
+    event TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'sent', 'failed')),
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at REAL NOT NULL,
+    last_error TEXT,
+    created_at REAL NOT NULL,
+    sent_at REAL
+);
+CREATE INDEX IF NOT EXISTS notifications_due ON notifications(status, next_attempt_at, id);
+CREATE TABLE IF NOT EXISTS job_notify_state (
+    job_id INTEGER PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+    last_status TEXT,
+    success_notified INTEGER NOT NULL DEFAULT 0
+);
 """
 
 # Ledger statuses
@@ -138,6 +162,15 @@ FAILED = "failed"
 SETTLED = (DONE, SKIPPED)
 
 MAX_EVENTS_PER_JOB = 2000
+
+
+def _notification_row(row: sqlite3.Row) -> dict:
+    notification = dict(row)
+    try:
+        notification["payload"] = json.loads(notification["payload"])
+    except (TypeError, json.JSONDecodeError):
+        notification["payload"] = {}
+    return notification
 
 
 class Store:
@@ -311,9 +344,181 @@ class Store:
 
     def delete_job(self, job_id: int) -> None:
         with self.write() as conn:
-            for table in ("ledger", "mail_pairs", "dav_pairs", "dav_deleted", "events", "scopes", "tasks"):
+            for table in (
+                "ledger",
+                "mail_pairs",
+                "dav_pairs",
+                "dav_deleted",
+                "events",
+                "scopes",
+                "tasks",
+                "job_notify_state",
+            ):
                 conn.execute(f"DELETE FROM {table} WHERE job_id=?", (job_id,))
             conn.execute("DELETE FROM jobs WHERE id=?", (job_id,))
+
+    # -- notifications -----------------------------------------------------------------------
+    def get_setting(self, key: str) -> str | None:
+        row = self.conn().execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+        return row["value"] if row else None
+
+    def set_setting(self, key: str, value: str) -> None:
+        with self.write() as conn:
+            conn.execute(
+                "INSERT INTO settings(key, value) VALUES (?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, value),
+            )
+
+    def get_job_notify_state(self, job_id: int) -> dict:
+        row = (
+            self.conn()
+            .execute("SELECT last_status, success_notified FROM job_notify_state WHERE job_id=?", (job_id,))
+            .fetchone()
+        )
+        if not row:
+            return {"last_status": None, "success_notified": False}
+        return {"last_status": row["last_status"], "success_notified": bool(row["success_notified"])}
+
+    def set_job_notify_state(self, job_id: int, last_status: str, success_notified: bool) -> None:
+        with self.write() as conn:
+            conn.execute(
+                "INSERT INTO job_notify_state(job_id, last_status, success_notified) VALUES (?,?,?) "
+                "ON CONFLICT(job_id) DO UPDATE SET last_status=excluded.last_status, "
+                "success_notified=excluded.success_notified",
+                (job_id, last_status, int(success_notified)),
+            )
+
+    def enqueue_notification(
+        self,
+        kind: str,
+        job_id: int | None,
+        channel: str,
+        event: str,
+        payload: dict,
+        now: float | None = None,
+    ) -> int:
+        created_at = time.time() if now is None else now
+        with self.write() as conn:
+            cur = conn.execute(
+                "INSERT INTO notifications(kind, job_id, channel, event, payload, status, attempts, "
+                "next_attempt_at, created_at) VALUES (?,?,?,?,?,'pending',0,?,?)",
+                (kind, job_id, channel, event, json.dumps(payload), created_at, created_at),
+            )
+            return int(cur.lastrowid)
+
+    def enqueue_test_notification(
+        self, channel: str, event: str, payload: dict, now: float | None = None
+    ) -> int:
+        created_at = time.time() if now is None else now
+        with self.write() as conn:
+            cur = conn.execute(
+                "INSERT INTO notifications(kind, job_id, channel, event, payload, status, attempts, "
+                "next_attempt_at, last_error, created_at) VALUES ('test',NULL,?,?,?,'failed',0,?,?,?)",
+                (
+                    channel,
+                    event,
+                    json.dumps(payload),
+                    created_at,
+                    "Test delivery did not complete",
+                    created_at,
+                ),
+            )
+            return int(cur.lastrowid)
+
+    def record_job_notification(
+        self,
+        job_id: int,
+        last_status: str,
+        success_notified: bool,
+        *,
+        kind: str | None = None,
+        channel_payloads: dict[str, dict] | None = None,
+        event: str | None = None,
+        now: float | None = None,
+    ) -> None:
+        now = time.time() if now is None else now
+        with self.write() as conn:
+            for channel, payload in (channel_payloads or {}).items():
+                conn.execute(
+                    "INSERT INTO notifications(kind, job_id, channel, event, payload, status, attempts, "
+                    "next_attempt_at, created_at) VALUES (?,?,?,?,?,'pending',0,?,?)",
+                    (kind, job_id, channel, event, json.dumps(payload), now, now),
+                )
+            conn.execute(
+                "INSERT INTO job_notify_state(job_id, last_status, success_notified) VALUES (?,?,?) "
+                "ON CONFLICT(job_id) DO UPDATE SET last_status=excluded.last_status, "
+                "success_notified=excluded.success_notified",
+                (job_id, last_status, int(success_notified)),
+            )
+
+    def due_notifications(self, now: float | None = None, limit: int = 100) -> list[dict]:
+        now = time.time() if now is None else now
+        rows = self.query(
+            "SELECT * FROM notifications WHERE status='pending' AND next_attempt_at<=? "
+            "ORDER BY next_attempt_at, id LIMIT ?",
+            (now, limit),
+        )
+        return [_notification_row(row) for row in rows]
+
+    def mark_notification_sent(self, notification_id: int, sent_at: float | None = None) -> None:
+        sent_at = time.time() if sent_at is None else sent_at
+        with self.write() as conn:
+            conn.execute(
+                "UPDATE notifications SET status='sent', attempts=attempts+1, last_error=NULL, sent_at=? "
+                "WHERE id=?",
+                (sent_at, notification_id),
+            )
+
+    def fail_notification(
+        self,
+        notification_id: int,
+        error: str,
+        backoff_seconds: tuple[int, ...],
+        now: float | None = None,
+        *,
+        terminal: bool = False,
+    ) -> dict | None:
+        now = time.time() if now is None else now
+        with self.write() as conn:
+            row = conn.execute(
+                "SELECT job_id, attempts FROM notifications WHERE id=?", (notification_id,)
+            ).fetchone()
+            if not row:
+                return None
+            attempts = row["attempts"] + 1
+            done = terminal or attempts >= len(backoff_seconds) + 1
+            next_attempt_at = now if done else now + backoff_seconds[attempts - 1]
+            conn.execute(
+                "UPDATE notifications SET status=?, attempts=?, next_attempt_at=?, last_error=? WHERE id=?",
+                ("failed" if done else "pending", attempts, next_attempt_at, error[:2000], notification_id),
+            )
+            return {"job_id": row["job_id"], "attempts": attempts, "terminal": done}
+
+    def finish_test_notification(
+        self, notification_id: int, error: str | None = None, now: float | None = None
+    ) -> None:
+        now = time.time() if now is None else now
+        with self.write() as conn:
+            conn.execute(
+                "UPDATE notifications SET status=?, attempts=1, next_attempt_at=?, last_error=?, sent_at=? "
+                "WHERE id=?",
+                (
+                    "failed" if error else "sent",
+                    now,
+                    error[:2000] if error else None,
+                    None if error else now,
+                    notification_id,
+                ),
+            )
+
+    def list_notifications(self, limit: int = 20) -> list[dict]:
+        rows = self.query(
+            "SELECT n.*, j.name AS job_name FROM notifications n "
+            "LEFT JOIN jobs j ON j.id=n.job_id ORDER BY n.created_at DESC, n.id DESC LIMIT ?",
+            (limit,),
+        )
+        return [_notification_row(row) for row in rows]
 
     # -- saved accounts ----------------------------------------------------------------------
     def create_account(self, name: str, config: dict, secrets_enc: str | None = None) -> int:

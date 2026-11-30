@@ -12,6 +12,7 @@ from emailsync.config import Settings
 from emailsync.dav.pipeline import DavMigration
 from emailsync.jobs.control import RunControl, TaskResult
 from emailsync.mail.pipeline import MailMigration
+from emailsync.notify.dispatcher import NotificationService
 from emailsync.oauth import TokenManager
 from emailsync.options import JobConfig
 
@@ -116,7 +117,13 @@ def _identity(endpoint):
 
 class JobManager:
     def __init__(
-        self, store, secretbox, settings: Settings, mail_factory=MailMigration, dav_factory=DavMigration
+        self,
+        store,
+        secretbox,
+        settings: Settings,
+        mail_factory=MailMigration,
+        dav_factory=DavMigration,
+        notifier=None,
     ):
         self.store = store
         self.secretbox = secretbox
@@ -124,6 +131,7 @@ class JobManager:
         self.token_manager = TokenManager(store, secretbox)
         self.mail_factory = mail_factory
         self.dav_factory = dav_factory
+        self.notifier = notifier or NotificationService(store, secretbox)
         self._lock = threading.RLock()
         self._controls = {}
         self._threads = {}
@@ -146,6 +154,7 @@ class JobManager:
                         self.store.add_event(job["id"], "warning", "Interrupted by application restart")
             self._scheduler = threading.Thread(target=self._scheduler_loop, daemon=True, name="job-scheduler")
             self._scheduler.start()
+            self.notifier.start()
 
     def stop(self):
         self._stop.set()
@@ -160,6 +169,7 @@ class JobManager:
         for thread in threads:
             if thread is not threading.current_thread():
                 thread.join(timeout=30)
+        self.notifier.stop()
 
     def create_job(self, config: JobConfig) -> int:
         errors = self._validate(config)
@@ -515,6 +525,7 @@ class JobManager:
                 updates["next_run_at"] = None
             self.store.update_job(job_id, **updates)
             self._log(job_id, "info", f"Job {status.replace('_', ' ')}")
+            self._notify_job_finished(job_id, status)
         except BaseException as exc:
             error = str(exc)
             summary = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))[-4000:]
@@ -528,9 +539,19 @@ class JobManager:
                 run_count=job["run_count"] + 1,
                 next_run_at=None,
             )
+            self._notify_job_finished(job_id, "failed")
         finally:
             with self._lock:
                 self._controls.pop(job_id, None)
+
+    def _notify_job_finished(self, job_id, status):
+        try:
+            self.notifier.job_finished(job_id, status=status)
+        except Exception as exc:
+            try:
+                self._log(job_id, "warning", f"Notification enqueue failed ({type(exc).__name__})")
+            except Exception:
+                pass
 
     def api_job(self, job_id: int):
         job = self.store.get_job(job_id)
