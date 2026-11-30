@@ -141,7 +141,9 @@ class DavTwoWayReconciler:
     def _source_snapshot(self):
         discovered_scopes = self._call(self.source.scopes, self.source) or []
         scopes = []
-        excluded_scope_names = []
+        exclude_field = "exclude_address_books" if self.kind == "contacts" else "exclude_calendars"
+        excluded_scope_names = list(dict.fromkeys(getattr(self.options, exclude_field)))
+        excluded_name_set = set(excluded_scope_names)
         source_by_key = {}
         source_by_target_uid = defaultdict(list)
         targets = {}
@@ -151,7 +153,9 @@ class DavTwoWayReconciler:
 
         for scope in discovered_scopes:
             if collection_target(self.kind, scope.name, self.options) is None:
-                excluded_scope_names.append(scope.name)
+                if scope.name not in excluded_name_set:
+                    excluded_scope_names.append(scope.name)
+                    excluded_name_set.add(scope.name)
                 continue
             scopes.append(scope)
             target = self._target_for(scope)

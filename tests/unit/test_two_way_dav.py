@@ -609,6 +609,47 @@ def test_paused_shared_destination_copy_is_not_deleted_by_an_active_pair(tmp_pat
     assert "B|moved" in store.dav_pairs_get_all(job_id, "contacts")
 
 
+def test_excluded_collection_missing_from_source_does_not_guard_other_deletions(tmp_path):
+    store = db.Store(tmp_path / "excluded-missing-scope.db")
+    job_id = store.create_job("DAV", {}, None)
+    deleted = _with_ref(_contact("deleted", "Delete"), "source:A/deleted.vcf", '"source-deleted"')
+    anchor = _with_ref(_contact("anchor", "Anchor"), "source:A/anchor.vcf", '"source-anchor"')
+    book_b = _with_ref(_contact("book-b", "Book B"), "source:B/book-b.vcf", '"source-b"')
+    dest_deleted = _with_ref(_contact("deleted", "Delete"), "dest:Shared/deleted.vcf", '"dest-deleted"')
+    dest_anchor = _with_ref(_contact("anchor", "Anchor"), "dest:Shared/anchor.vcf", '"dest-anchor"')
+    dest_b = _with_ref(_contact("book-b", "Book B"), "dest:Shared/book-b.vcf", '"dest-b"')
+    options = Options(
+        address_book_map={"A": "Shared", "B": "Shared"},
+        two_way=True,
+        max_deletions=50,
+        max_deletion_percent=100,
+    )
+    reconciler, source, dest, _progress, _logs = _reconciler(
+        store,
+        job_id,
+        "contacts",
+        {"A": [deleted, anchor], "B": [book_b]},
+        {"dest:Shared": [dest_deleted, dest_anchor, dest_b]},
+        options=options,
+        dest=_FakeDest(
+            "contacts",
+            {"dest:Shared": [dest_deleted, dest_anchor, dest_b]},
+            collections=[{"href": "dest:Shared", "displayname": "Shared"}],
+        ),
+    )
+
+    reconciler.reconcile(baseline=True)
+    options.exclude_address_books = ["B"]
+    source.scopes_list = [DavScope("A", {"href": "source:A", "displayname": "A"})]
+    source.items_by_scope["A"] = [anchor]
+
+    reconciler.reconcile()
+
+    assert dest.delete_calls == [(dest_deleted.ref, dest_deleted.etag)]
+    assert "B|book-b" in store.dav_pairs_get_all(job_id, "contacts")
+    assert any(item.uid == "book-b" for item in dest.destination["dest:Shared"])
+
+
 def test_removed_ignored_collection_does_not_guard_other_deletions(tmp_path):
     store = db.Store(tmp_path / "ignored-collection-removed.db")
     job_id = store.create_job("DAV", {}, None)
