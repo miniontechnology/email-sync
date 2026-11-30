@@ -168,8 +168,9 @@ document.addEventListener("DOMContentLoaded", () => {
         if (kind === "normal") {
           if (row.querySelector("input[type=checkbox]").checked) excludes.delete(key);
           else excludes.add(key);
-        } else if (key === toggledSpecialKey && specialIncluded) {
-          excludes.delete(key);
+        } else if (key === toggledSpecialKey) {
+          if (specialIncluded) excludes.delete(key);
+          else excludes.add(key);
         }
       }
       excludeFolders.value = [...excludes].join("\n");

@@ -1,4 +1,4 @@
-from emailsync.mail.folders import Folder, folder_rows
+from emailsync.mail.folders import Folder, folder_rows, gmail_real_targets, map_source_folder
 from emailsync.options import Options
 
 
@@ -50,6 +50,22 @@ def test_folder_rows_generic_imap_special_folder_exclusion_overrides_include_fla
 
     assert rows[0]["kind"] == "spam"
     assert rows[0]["included"] is False
+
+
+def test_exclusions_override_special_folder_mappings():
+    spam_options = Options(
+        include_spam=False,
+        folder_map={"Spam": "MySpam"},
+        exclude_folders=["Spam"],
+    )
+    gmail_options = Options(
+        gmail_important_as_folder=True,
+        folder_map={"\\Important": "Imp"},
+        exclude_folders=["\\Important"],
+    )
+
+    assert map_source_folder(Folder("Spam", flags=("\\Junk",)), spam_options) is None
+    assert gmail_real_targets(["\\Important"], gmail_options)[0] == []
 
 
 def test_folder_rows_for_gmail_labels_and_system_folders():
