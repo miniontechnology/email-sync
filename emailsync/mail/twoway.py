@@ -503,14 +503,16 @@ class TwoWayReconciler:
             else set()
         )
         if self.source.gmail:
-            if not self.options.include_spam:
-                junk_target = self._resolve("@junk")
-                if junk_target:
-                    excluded_source_targets.add(junk_target)
-            if not self.options.include_trash:
-                trash_target = self._resolve("@trash")
-                if trash_target:
-                    excluded_source_targets.add(trash_target)
+            for folder in self.retry(self.source.folders, self.source) or []:
+                if folder.role == "junk" and not self.options.include_spam:
+                    target = self.options.folder_map.get(folder.name) or "@junk"
+                elif folder.role == "trash" and not self.options.include_trash:
+                    target = self.options.folder_map.get(folder.name) or "@trash"
+                else:
+                    continue
+                resolved = self._resolve(target)
+                if resolved:
+                    excluded_source_targets.add(resolved)
         ambiguous_keys = set()
         all_keys = set(source) | set(destination) | set(pairs)
         for key in all_keys:

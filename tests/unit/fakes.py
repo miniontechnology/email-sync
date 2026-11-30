@@ -78,25 +78,37 @@ class FakeSource:
         pass
 
     def scopes(self):
-        return [
-            Scope(
-                name=name,
-                target="@trash" if name.lower() == "trash" else name,
-                gmail_labels=self.gmail and name.lower() == "all mail",
-            )
-            for name in self.state.messages
-            if not (
+        scopes = []
+        for name in self.state.messages:
+            role_name = name.rsplit("/", 1)[-1].lower()
+            if (
                 self.options
                 and self.options.two_way
                 and (
                     name in self.options.exclude_folders
-                    or name.lower() in ("junk", "spam")
+                    or role_name in ("junk", "spam")
                     and not self.options.include_spam
-                    or name.lower() == "trash"
+                    or role_name == "trash"
                     and not self.options.include_trash
                 )
+            ):
+                continue
+            if self.gmail and self.options and role_name in ("junk", "spam"):
+                target = self.options.folder_map.get(name) or "@junk"
+            elif self.gmail and self.options and role_name == "trash":
+                target = self.options.folder_map.get(name) or "@trash"
+            elif role_name == "trash":
+                target = "@trash"
+            else:
+                target = name
+            scopes.append(
+                Scope(
+                    name=name,
+                    target=target,
+                    gmail_labels=self.gmail and role_name == "all mail",
+                )
             )
-        ]
+        return scopes
 
     def folders(self):
         return [
@@ -104,9 +116,9 @@ class FakeSource:
                 name=name,
                 flags=(
                     ("\\Trash",)
-                    if name.lower() == "trash"
+                    if name.rsplit("/", 1)[-1].lower() == "trash"
                     else ("\\Junk",)
-                    if name.lower() in ("junk", "spam")
+                    if name.rsplit("/", 1)[-1].lower() in ("junk", "spam")
                     else ()
                 ),
             )
