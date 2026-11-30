@@ -1009,8 +1009,8 @@ def test_new_and_edit_forms_render_folder_picker_and_saved_advanced_settings(tmp
     assert 'id="load-folders"' in new_page.text
     assert "Advanced: exclude list and folder mapping" in new_page.text
     assert (
-        "Mail with no label, or whose labels are all unticked, goes to the archive target. "
-        "Clear the archive target to skip it."
+        "Mail with no label, or whose labels are all unticked, goes to the archive target "
+        "(clear it to skip that mail). Spam and Trash are copied only when ticked."
     ) in new_page.text
     assert 'name="folder_map"' in new_page.text
     assert 'name="exclude_folders"' in new_page.text
