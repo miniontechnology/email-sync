@@ -23,6 +23,7 @@ from emailsync.accounts import load_accounts, resolve_endpoint
 from emailsync.config import Settings, load_settings
 from emailsync.connectors.dav import DavClient
 from emailsync.crypto import SecretBox
+from emailsync.dav.collections import collection_rows
 from emailsync.dav.jmap_dest import JmapDavDestination
 from emailsync.dav.source import DavSource
 from emailsync.db import Store
@@ -103,6 +104,10 @@ def _config_to_values(public_config):
             "max_deletion_percent": options.max_deletion_percent,
             "folder_map": format_folder_map(options.folder_map),
             "exclude_folders": "\n".join(options.exclude_folders),
+            "address_book_map": format_folder_map(options.address_book_map),
+            "exclude_address_books": "\n".join(options.exclude_address_books),
+            "calendar_map": format_folder_map(options.calendar_map),
+            "exclude_calendars": "\n".join(options.exclude_calendars),
         }
     )
     for field in (
@@ -241,6 +246,14 @@ async def _build_config(request, settings, upload_dirs=None, inherit_mail_creden
         folder_map=parse_folder_map(str(form.get("folder_map") or "")),
         exclude_folders=[
             line.strip() for line in str(form.get("exclude_folders") or "").splitlines() if line.strip()
+        ],
+        address_book_map=parse_folder_map(str(form.get("address_book_map") or "")),
+        exclude_address_books=[
+            line.strip() for line in str(form.get("exclude_address_books") or "").splitlines() if line.strip()
+        ],
+        calendar_map=parse_folder_map(str(form.get("calendar_map") or "")),
+        exclude_calendars=[
+            line.strip() for line in str(form.get("exclude_calendars") or "").splitlines() if line.strip()
         ],
         since=str(form.get("since") or "").strip(),
         dry_run=bool(form.get("dry_run")),
@@ -799,6 +812,99 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
             "gmail": gmail,
             "rows": rows,
             "dest_folders": dest_folders,
+            "dest_detail": dest_detail,
+        }
+
+    @app.post("/api/collections")
+    async def api_collections(request: Request):
+        body = await request.json()
+        kind = body.get("kind")
+        empty_response = {
+            "ok": False,
+            "detail": "",
+            "rows": [],
+            "dest_collections": [],
+            "dest_detail": "",
+        }
+        if kind not in ("contacts", "calendars"):
+            return {**empty_response, "detail": "Kind must be contacts or calendars."}
+
+        try:
+            source_endpoint, options = _resolve_request_endpoint(body, "source", kind, "source")
+            if source_endpoint is None:
+                return {**empty_response, "detail": "Source endpoint is not configured."}
+            expected_source_type = "carddav" if kind == "contacts" else "caldav"
+            if source_endpoint.type == "file":
+                if not source_endpoint.files:
+                    return {
+                        **empty_response,
+                        "detail": "Save the migration first to pick from uploaded files.",
+                    }
+
+                def discover_source_collections():
+                    source = DavSource(source_endpoint, kind)
+                    return [scope.name for scope in source.scopes()]
+
+            elif source_endpoint.type == expected_source_type:
+
+                def discover_source_collections():
+                    client = DavClient(source_endpoint, expected_source_type)
+                    try:
+                        _home, collections = client.discover()
+                        return [item["displayname"] for item in collections]
+                    finally:
+                        client.close()
+
+            else:
+                return {
+                    **empty_response,
+                    "detail": f"Source must be {expected_source_type.upper()} or a file source.",
+                }
+
+            names = await asyncio.to_thread(discover_source_collections)
+            rows = collection_rows(kind, names, options)
+        except Exception as exc:
+            return {**empty_response, "detail": str(exc)}
+
+        dest_collections = []
+        dest_detail = ""
+        if body.get("dest"):
+            try:
+                dest_endpoint, _dest_options = _resolve_request_endpoint(body, "dest", kind, "dest")
+                if dest_endpoint is None:
+                    dest_detail = "Destination endpoint is not configured."
+                elif dest_endpoint.type == "jmap":
+
+                    def discover_jmap_collections():
+                        dest = JmapDavDestination(dest_endpoint, kind)
+                        try:
+                            dest.connect()
+                            return [item["displayname"] for item in dest.collections]
+                        finally:
+                            dest.close()
+
+                    dest_collections = await asyncio.to_thread(discover_jmap_collections)
+                elif dest_endpoint.type == expected_source_type:
+
+                    def discover_dav_collections():
+                        client = DavClient(dest_endpoint, expected_source_type)
+                        try:
+                            _home, collections = client.discover()
+                            return [item["displayname"] for item in collections]
+                        finally:
+                            client.close()
+
+                    dest_collections = await asyncio.to_thread(discover_dav_collections)
+                else:
+                    dest_detail = f"Destination must be {expected_source_type.upper()} or JMAP."
+            except Exception as exc:
+                dest_detail = str(exc)
+
+        return {
+            "ok": True,
+            "detail": "Source collections loaded.",
+            "rows": rows,
+            "dest_collections": dest_collections,
             "dest_detail": dest_detail,
         }
 

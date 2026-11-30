@@ -99,6 +99,10 @@ def test_options_default_state_sync_enabled_and_stale_removal_disabled():
     assert options.remove_stale_labels is False
     assert options.update_changed_items is True
     assert options.two_way is False
+    assert options.exclude_address_books == []
+    assert options.address_book_map == {}
+    assert options.exclude_calendars == []
+    assert options.calendar_map == {}
     assert options.max_deletions == 50
     assert options.max_deletion_percent == 10
 
@@ -992,11 +996,179 @@ def test_api_folders_source_failure_returns_no_rows(tmp_path, monkeypatch):
     assert body["rows"] == []
 
 
+def test_api_collections_returns_carddav_rows_and_jmap_names(tmp_path, monkeypatch):
+    class FakeDavClient:
+        def __init__(self, _endpoint, protocol):
+            assert protocol == "carddav"
+
+        def discover(self):
+            with pytest.raises(RuntimeError):
+                asyncio.get_running_loop()
+            return "home", [
+                {"href": "work", "displayname": "Work"},
+                {"href": "archive", "displayname": "Archive"},
+            ]
+
+        def close(self):
+            pass
+
+    class FakeJmapDestination:
+        closed = False
+
+        def __init__(self, _endpoint, kind):
+            assert kind == "contacts"
+            self.collections = []
+
+        def connect(self):
+            self.collections = [
+                {"href": "address-book-1", "displayname": "Shared"},
+                {"href": "address-book-2", "displayname": "Personal"},
+            ]
+            return self
+
+        def close(self):
+            type(self).closed = True
+
+    monkeypatch.setattr("emailsync.web.app.DavClient", FakeDavClient)
+    monkeypatch.setattr("emailsync.web.app.JmapDavDestination", FakeJmapDestination)
+    settings, store, manager = make_manager(tmp_path)
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        response = client.post(
+            "/api/collections",
+            json={
+                "kind": "contacts",
+                "source": {"type": "carddav", "url": "https://source.example"},
+                "dest": {"type": "jmap", "url": "https://dest.example"},
+                "options": {
+                    "exclude_address_books": ["Archive"],
+                    "address_book_map": {"Work": " Shared "},
+                },
+            },
+        )
+
+    body = response.json()
+    assert response.status_code == 200
+    assert body["ok"] is True
+    assert [(row["key"], row["included"], row["dest"]) for row in body["rows"]] == [
+        ("Archive", False, ""),
+        ("Work", True, " Shared "),
+    ]
+    assert body["dest_collections"] == ["Shared", "Personal"]
+    assert body["dest_detail"] == ""
+    assert FakeJmapDestination.closed is True
+
+
+def test_api_collections_file_source_requires_saved_job_and_uses_saved_files(tmp_path):
+    settings, store, manager = make_manager(tmp_path)
+    manager._schedule_once = lambda: None
+    with TestClient(create_app(settings, store, manager)) as client:
+        unsaved = client.post(
+            "/api/collections",
+            json={"kind": "contacts", "source": {"type": "file"}},
+        )
+
+    assert unsaved.json()["ok"] is False
+    assert unsaved.json()["detail"] == "Save the migration first to pick from uploaded files."
+
+    path = tmp_path / "team-contacts.vcf"
+    path.write_text("BEGIN:VCARD\nVERSION:3.0\nUID:person-1\nFN:Person\nEND:VCARD\n")
+    config = mail_config()
+    config.endpoints["contacts"] = {
+        "source": Endpoint("file", files=[str(path)]),
+        "dest": Endpoint(
+            "carddav", url="https://contacts.example", username="alice", password="super-secret"
+        ),
+    }
+    job_id = completed_job(manager, store, config)
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        saved = client.post(
+            "/api/collections",
+            json={
+                "kind": "contacts",
+                "job_id": job_id,
+                "source": {"type": "file"},
+            },
+        )
+
+    assert saved.json()["ok"] is True
+    assert [row["name"] for row in saved.json()["rows"]] == ["team-contacts"]
+
+
+def test_api_collections_destination_failure_is_non_fatal(tmp_path, monkeypatch):
+    class FakeDavClient:
+        def __init__(self, endpoint, _protocol):
+            self.endpoint = endpoint
+
+        def discover(self):
+            with pytest.raises(RuntimeError):
+                asyncio.get_running_loop()
+            if self.endpoint.url.endswith("destination.example"):
+                raise RuntimeError("destination is unavailable")
+            return "home", [{"href": "work", "displayname": "Work"}]
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("emailsync.web.app.DavClient", FakeDavClient)
+    settings, store, manager = make_manager(tmp_path)
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        response = client.post(
+            "/api/collections",
+            json={
+                "kind": "calendars",
+                "source": {"type": "caldav", "url": "https://source.example"},
+                "dest": {"type": "caldav", "url": "https://destination.example"},
+            },
+        )
+
+    body = response.json()
+    assert body["ok"] is True
+    assert [row["name"] for row in body["rows"]] == ["Work"]
+    assert body["dest_collections"] == []
+    assert body["dest_detail"] == "destination is unavailable"
+
+
+def test_collection_options_parse_and_render_on_edit(tmp_path):
+    settings, store, manager = make_manager(tmp_path)
+    manager._schedule_once = lambda: None
+    job_id = completed_job(manager, store, mail_config())
+
+    with TestClient(create_app(settings, store, manager), follow_redirects=False) as client:
+        response = client.post(
+            f"/jobs/{job_id}/edit",
+            data=edit_form_data(
+                address_book_map="Work => Shared",
+                exclude_address_books="Old book",
+                calendar_map="Team => Shared calendar",
+                exclude_calendars="Old calendar",
+            ),
+        )
+
+    assert response.status_code == 303
+    saved = manager._load_config(store.get_job(job_id), resolve=False).options
+    assert saved.address_book_map == {"Work": "Shared"}
+    assert saved.exclude_address_books == ["Old book"]
+    assert saved.calendar_map == {"Team": "Shared calendar"}
+    assert saved.exclude_calendars == ["Old calendar"]
+    values = _config_to_values(store.get_job(job_id)["config"])
+    assert values["address_book_map"] == "Work => Shared"
+    assert values["exclude_address_books"] == "Old book"
+    assert values["calendar_map"] == "Team => Shared calendar"
+    assert values["exclude_calendars"] == "Old calendar"
+
+
 def test_new_and_edit_forms_render_folder_picker_and_saved_advanced_settings(tmp_path):
     settings, store, manager = make_manager(tmp_path)
     config = mail_config()
     config.options.exclude_folders = ["Old"]
     config.options.folder_map = {"INBOX": "Primary", "Missing": "Archive"}
+    config.options.address_book_map = {"Work": "Shared"}
+    config.options.exclude_address_books = ["Old book"]
+    config.options.calendar_map = {"Team": "Shared calendar"}
+    config.options.exclude_calendars = ["Old calendar"]
     job_id = completed_job(manager, store, config)
     manager._schedule_once = lambda: None
 
@@ -1015,10 +1187,23 @@ def test_new_and_edit_forms_render_folder_picker_and_saved_advanced_settings(tmp
     assert 'name="folder_map"' in new_page.text
     assert 'name="exclude_folders"' in new_page.text
     assert '<details class="folder-advanced">' in new_page.text
+    assert 'data-collection-picker="contacts"' in new_page.text
+    assert 'data-collection-picker="calendars"' in new_page.text
+    assert "Load address books" in new_page.text
+    assert "Load calendars" in new_page.text
+    assert 'name="address_book_map"' in new_page.text
+    assert 'name="exclude_address_books"' in new_page.text
+    assert 'name="calendar_map"' in new_page.text
+    assert 'name="exclude_calendars"' in new_page.text
+    assert "Unticking an address book or calendar pauses its two-way sync." in new_page.text
     assert edit_page.status_code == 200
     assert "INBOX =&gt; Primary" in edit_page.text
     assert "Missing =&gt; Archive" in edit_page.text
     assert ">Old</textarea>" in edit_page.text
+    assert "Work =&gt; Shared" in edit_page.text
+    assert ">Old book</textarea>" in edit_page.text
+    assert "Team =&gt; Shared calendar" in edit_page.text
+    assert ">Old calendar</textarea>" in edit_page.text
 
 
 def test_edit_page_prefills_settings_and_never_renders_secrets(tmp_path):

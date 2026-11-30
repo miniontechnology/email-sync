@@ -99,6 +99,28 @@ document.addEventListener("DOMContentLoaded", () => {
     };
   };
 
+  const collectionOptionsFromForm = form => {
+    const parseMap = name => {
+      const mapping = {};
+      (form.querySelector(`[name="${name}"]`)?.value || "").split(/\r?\n/).forEach(line => {
+        if (line.trim().startsWith("#")) return;
+        const separator = line.indexOf("=>");
+        if (separator < 0) return;
+        const key = line.slice(0, separator).trim();
+        if (key) mapping[key] = line.slice(separator + 2).trim();
+      });
+      return mapping;
+    };
+    const parseExcluded = name => (form.querySelector(`[name="${name}"]`)?.value || "")
+      .split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+    return {
+      address_book_map: parseMap("address_book_map"),
+      exclude_address_books: parseExcluded("exclude_address_books"),
+      calendar_map: parseMap("calendar_map"),
+      exclude_calendars: parseExcluded("exclude_calendars")
+    };
+  };
+
   document.querySelectorAll(".test-endpoint").forEach(button => {
     button.addEventListener("click", async () => {
       const prefix = `${button.dataset.kind}_${button.dataset.side}`;
@@ -373,6 +395,208 @@ document.addEventListener("DOMContentLoaded", () => {
     form.querySelector('[name="mail_source_type"]').addEventListener("change", renderRows);
     renderRows();
   }
+
+  document.querySelectorAll("[data-collection-picker]").forEach(picker => {
+    const kind = picker.dataset.collectionPicker;
+    const form = picker.closest("form");
+    const mapField = kind === "contacts" ? "address_book_map" : "calendar_map";
+    const excludeField = kind === "contacts" ? "exclude_address_books" : "exclude_calendars";
+    const mapTextarea = form.querySelector(`[name="${mapField}"]`);
+    const excludeTextarea = form.querySelector(`[name="${excludeField}"]`);
+    const loadButton = picker.querySelector("[data-load-collections]");
+    const sourceStatus = picker.querySelector("[data-collection-source-status]");
+    const destStatus = picker.querySelector("[data-collection-dest-status]");
+    const result = picker.querySelector("[data-collection-result]");
+    const datalist = picker.querySelector("datalist");
+    let sourceRows = null;
+    let destCollections = [];
+
+    const parseMap = () => {
+      const mapping = new Map();
+      (mapTextarea.value || "").split(/\r?\n/).forEach(line => {
+        if (line.trim().startsWith("#")) return;
+        const separator = line.indexOf("=>");
+        if (separator < 0) return;
+        const key = line.slice(0, separator).trim();
+        if (key) mapping.set(key, line.slice(separator + 2).trim());
+      });
+      return mapping;
+    };
+    const parseExcluded = () => new Set(
+      (excludeTextarea.value || "").split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+    );
+    const effectiveIncluded = (key, mapping, excluded) => {
+      if (excluded.has(key)) return false;
+      return !mapping.has(key) || Boolean(mapping.get(key).trim());
+    };
+    const syncTextareas = () => {
+      if (!sourceRows) return;
+      const rowElements = [...result.querySelectorAll("tr[data-collection-key]")];
+      const rowKeys = new Set(rowElements.map(row => row.dataset.collectionKey));
+      const excluded = parseExcluded();
+      for (const row of rowElements) {
+        const key = row.dataset.collectionKey;
+        if (row.querySelector('input[type="checkbox"]').checked) excluded.delete(key);
+        else excluded.add(key);
+      }
+      excludeTextarea.value = [...excluded].join("\n");
+
+      const mappings = rowElements
+        .map(row => ({
+          key: row.dataset.collectionKey,
+          dest: row.querySelector('input[type="text"]').value.trim()
+        }))
+        .filter(row => row.dest);
+      for (const [key, dest] of parseMap()) {
+        if (!rowKeys.has(key)) mappings.push({key, dest});
+      }
+      mapTextarea.value = mappings.map(row => `${row.key} => ${row.dest}`).join("\n");
+    };
+    const renderRows = ({preserveFocus = false, focusKey = null, focusType = null} = {}) => {
+      if (!sourceRows) return;
+      const active = document.activeElement;
+      const activeRow = active?.closest("tr[data-collection-key]");
+      const activeKey = activeRow?.dataset.collectionKey;
+      const activeIsDestination = active?.matches('input[type="text"][data-collection-key]');
+      const selectionStart = activeIsDestination ? active.selectionStart : null;
+      const selectionEnd = activeIsDestination ? active.selectionEnd : null;
+      const mapping = parseMap();
+      const excluded = parseExcluded();
+      const rows = [...sourceRows];
+      const sourceKeys = new Set(rows.map(row => row.key));
+      for (const key of new Set([...mapping.keys(), ...excluded])) {
+        if (!sourceKeys.has(key)) {
+          rows.push({
+            key,
+            name: key,
+            default_target: key.trim() || (kind === "contacts" ? "Contacts" : "Calendar"),
+            included: effectiveIncluded(key, mapping, excluded),
+            dest: mapping.get(key) || "",
+            missing: true
+          });
+        }
+      }
+      rows.sort((left, right) =>
+        Number(left.missing) - Number(right.missing) || left.name.localeCompare(right.name, undefined, {sensitivity: "base"})
+      );
+      datalist.replaceChildren(...destCollections.map(name => {
+        const option = document.createElement("option");
+        option.value = name;
+        return option;
+      }));
+      result.replaceChildren();
+      const table = document.createElement("table");
+      table.className = "folder-picker-table";
+      table.innerHTML = "<thead><tr><th>Include</th><th>Source collection</th><th>Destination</th></tr></thead>";
+      const body = document.createElement("tbody");
+
+      for (const row of rows) {
+        const tr = document.createElement("tr");
+        tr.dataset.collectionKey = row.key;
+
+        const includeCell = document.createElement("td");
+        const includeLabel = document.createElement("label");
+        includeLabel.className = "check-field folder-include";
+        const includeBox = document.createElement("input");
+        includeBox.type = "checkbox";
+        includeBox.checked = effectiveIncluded(row.key, mapping, excluded);
+        includeBox.dataset.collectionKey = row.key;
+        includeBox.setAttribute("aria-label", `Include ${row.name}`);
+        includeLabel.append(includeBox);
+        includeCell.append(includeLabel);
+
+        const sourceCell = document.createElement("td");
+        const sourceName = document.createElement("span");
+        sourceName.className = "scope-name";
+        sourceName.textContent = row.name;
+        sourceCell.append(sourceName);
+        if (row.missing) {
+          const missing = document.createElement("span");
+          missing.className = "folder-missing-tag";
+          missing.textContent = "not found on source";
+          sourceCell.append(missing);
+        }
+
+        const destCell = document.createElement("td");
+        const destInput = document.createElement("input");
+        destInput.type = "text";
+        destInput.setAttribute("list", datalist.id);
+        destInput.setAttribute("aria-label", `Destination for ${row.name}`);
+        destInput.placeholder = row.default_target || "";
+        destInput.value = mapping.get(row.key) || "";
+        destInput.dataset.collectionKey = row.key;
+        destCell.append(destInput);
+        tr.append(includeCell, sourceCell, destCell);
+        body.append(tr);
+
+        includeBox.addEventListener("change", () => {
+          syncTextareas();
+          renderRows({focusKey: row.key, focusType: "checkbox"});
+        });
+        destInput.addEventListener("input", () => {
+          syncTextareas();
+          renderRows({preserveFocus: true});
+        });
+      }
+
+      table.append(body);
+      result.append(table);
+      const restoreKey = focusKey || (preserveFocus && activeIsDestination ? activeKey : null);
+      const restoreType = focusType || (preserveFocus && activeIsDestination ? "text" : null);
+      if (restoreKey && restoreType) {
+        const restoredRow = [...result.querySelectorAll("tr[data-collection-key]")]
+          .find(row => row.dataset.collectionKey === restoreKey);
+        const restoredInput = restoredRow?.querySelector(
+          restoreType === "checkbox" ? 'input[type="checkbox"]' : 'input[type="text"]'
+        );
+        restoredInput?.focus();
+        if (restoredInput && restoreType === "text" && selectionStart !== null) {
+          restoredInput.setSelectionRange(selectionStart, selectionEnd);
+        }
+      }
+    };
+
+    loadButton.addEventListener("click", async () => {
+      loadButton.disabled = true;
+      sourceStatus.className = "test-result";
+      destStatus.className = "test-result";
+      sourceStatus.textContent = "Loading source collections…";
+      destStatus.textContent = "";
+      try {
+        const response = await fetch("/api/collections", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({
+            kind,
+            source: endpointFromForm(form, `${kind}_source`),
+            dest: endpointFromForm(form, `${kind}_dest`),
+            job_id: form.dataset.jobId || null,
+            options: collectionOptionsFromForm(form)
+          })
+        });
+        const data = await response.json();
+        sourceStatus.textContent = data.detail || "Could not load source collections.";
+        sourceStatus.classList.add(data.ok ? "success" : "failure");
+        destStatus.textContent = data.dest_detail || `Loaded ${(data.dest_collections || []).length} destination collections.`;
+        if (data.dest_detail) destStatus.classList.add("failure");
+        sourceRows = data.ok ? data.rows || [] : null;
+        destCollections = data.dest_collections || [];
+        if (!data.ok) result.replaceChildren();
+        renderRows();
+      } catch (_) {
+        sourceRows = null;
+        result.replaceChildren();
+        sourceStatus.className = "test-result failure";
+        sourceStatus.textContent = "Could not reach the collection service.";
+        destStatus.textContent = "";
+      } finally {
+        loadButton.disabled = false;
+      }
+    });
+
+    mapTextarea.addEventListener("input", () => renderRows({preserveFocus: true}));
+    excludeTextarea.addEventListener("input", () => renderRows({preserveFocus: true}));
+  });
 
   function value(name) { return document.querySelector(`[name="${name}"]`)?.value || ""; }
 });
