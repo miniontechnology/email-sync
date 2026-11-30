@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from emailsync import db
 from emailsync.connectors.dav import DavClient
+from emailsync.dav.collections import collection_target
 from emailsync.dav.jmap_dest import JmapDavDestination
 from emailsync.dav.source import DavSource, hash_for_uid
 from emailsync.dav.twoway import DavTwoWayReconciler
@@ -341,23 +342,23 @@ class DavMigration:
 
     def _target_for(self, dest, scope):
         collections = dest.collections
-        if self.kind == "contacts":
-            target = next(
-                (c for c in collections if c["displayname"].casefold() == "default"),
-                collections[0] if collections else None,
-            )
-            if target is None and not self.options.dry_run:
-                target = self._retry(lambda: dest.create_collection("Default"), dest)
-                collections = dest.collections
-            return target or {"href": dest.home, "displayname": "Default"}
-        source_name = scope.name.strip()
-        target = next((c for c in collections if c["displayname"].casefold() == source_name.casefold()), None)
+        target_name = collection_target(self.kind, scope.name, self.options)
+        if target_name is None:
+            return None
+        target = next(
+            (
+                collection
+                for collection in collections
+                if collection["displayname"].strip().casefold() == target_name.casefold()
+            ),
+            None,
+        )
         if target is None and not self.options.dry_run:
-            target = self._retry(lambda: dest.create_collection(source_name or "Calendar"), dest)
+            target = self._retry(lambda: dest.create_collection(target_name), dest)
         if target:
             return target
-        href = f"{dest.home}#dry-run:{source_name.casefold()}" if self.options.dry_run else dest.home
-        return {"href": href, "displayname": source_name or "Calendar"}
+        href = f"{dest.home}#dry-run:{target_name.casefold()}" if self.options.dry_run else dest.home
+        return {"href": href, "displayname": target_name}
 
     def _record_failure(self, scope, key, uid, target, error):
         if not self.options.dry_run:
@@ -545,7 +546,15 @@ class DavMigration:
             self.progress.set_message("Connecting to source and destination")
             self._retry(source.connect, source)
             self._retry(self.dest.connect, self.dest)
-            scopes = self._retry(source.scopes, source) or []
+            discovered_scopes = self._retry(source.scopes, source) or []
+            scopes = [
+                scope
+                for scope in discovered_scopes
+                if collection_target(self.kind, scope.name, self.options) is not None
+            ]
+            skipped_scopes = len(discovered_scopes) - len(scopes)
+            if skipped_scopes:
+                self.log("info", f"Skipped {skipped_scopes} excluded {self.kind} collection(s)")
             self.progress.set_scopes([scope.name for scope in scopes])
             if self._two_way_active and self._two_way_baseline:
                 reconciler = self._two_way_reconciler(source)

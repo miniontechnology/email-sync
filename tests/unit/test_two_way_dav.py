@@ -486,6 +486,71 @@ def test_incomplete_snapshot_retries_dav_baseline_next_run(tmp_path):
     assert store.get_task_baseline(job_id, "contacts") is not None
 
 
+def test_unticked_shared_address_book_pauses_pairs_and_resumes_after_reticking(tmp_path):
+    store = db.Store(tmp_path / "unticked-books.db")
+    job_id = store.create_job("DAV", {}, None)
+    deleted_from_a = _with_ref(
+        _contact("a-deleted", "Delete from A"),
+        "source:A/a-deleted.vcf",
+        '"a-deleted"',
+    )
+    anchor_a = _with_ref(_contact("a-anchor", "Keep A"), "source:A/a-anchor.vcf", '"a-anchor"')
+    original_b = _with_ref(_contact("b-item", "B before"), "source:B/b-item.vcf", '"b-source"')
+    dest_deleted_from_a = _with_ref(
+        _contact("a-deleted", "Delete from A"),
+        "dest:Shared/a-deleted.vcf",
+        '"a-deleted-dest"',
+    )
+    dest_anchor_a = _with_ref(_contact("a-anchor", "Keep A"), "dest:Shared/a-anchor.vcf", '"a-anchor-dest"')
+    dest_b = _with_ref(_contact("b-item", "B before"), "dest:Shared/b-item.vcf", '"b-dest"')
+    destination = {
+        "dest:Shared": [dest_deleted_from_a, dest_anchor_a, dest_b],
+    }
+    options = Options(
+        address_book_map={"A": "Shared", "B": "Shared"},
+        two_way=True,
+        sync_interval_minutes=15,
+        max_deletions=50,
+        max_deletion_percent=100,
+    )
+    reconciler, source, dest, _progress, logs = _reconciler(
+        store,
+        job_id,
+        "contacts",
+        {"A": [deleted_from_a, anchor_a], "B": [original_b]},
+        destination,
+        options=options,
+        dest=_FakeDest(
+            "contacts",
+            destination,
+            collections=[{"href": "dest:Shared", "displayname": "Shared"}],
+        ),
+    )
+
+    reconciler.reconcile(baseline=True)
+    options.exclude_address_books = ["B"]
+    source.items_by_scope["A"] = [anchor_a]
+    source.items_by_scope["B"] = [_contact("b-item", "B edited while unticked")]
+
+    reconciler.reconcile()
+
+    pairs = store.dav_pairs_get_all(job_id, "contacts")
+    assert "A|a-deleted" not in pairs
+    assert pairs["B|b-item"]["state"] == "synced"
+    assert source.put_calls == []
+    assert dest.delete_calls == [(dest_deleted_from_a.ref, dest_deleted_from_a.etag)]
+    assert any(item.uid == "b-item" for item in destination["dest:Shared"])
+    assert logs.count(("info", "1 two-way item(s) in unticked collections are paused")) == 1
+
+    options.exclude_address_books = []
+    reconciler.reconcile()
+
+    assert dest.update_calls and dest.update_calls[0][0] == dest_b.ref
+    updated_b = next(item for item in destination["dest:Shared"] if item.uid == "b-item")
+    assert b"B edited while unticked" in updated_b.data
+    assert source.put_calls == []
+
+
 def test_removed_ignored_collection_does_not_guard_other_deletions(tmp_path):
     store = db.Store(tmp_path / "ignored-collection-removed.db")
     job_id = store.create_job("DAV", {}, None)
@@ -548,6 +613,7 @@ def test_pairs_keep_their_destination_collection_when_default_is_added(tmp_path)
             {"dest:Contacts": [original_copy]},
             collections=[{"href": "dest:Contacts", "displayname": "Contacts"}],
         ),
+        options=Options(address_book_map={"Default": "Contacts"}),
     )
 
     reconciler.reconcile(baseline=True)
@@ -1082,6 +1148,7 @@ def test_failed_other_contact_scope_snapshot_suppresses_deletion_after_move(tmp_
         {"A": [moved_source, anchor_source], "B": []},
         {"dest:Default": [moved_dest, anchor_dest]},
         scopes=scopes,
+        options=Options(address_book_map={"A": "Default", "B": "Default"}),
     )
 
     reconciler.reconcile(baseline=True)
@@ -1273,6 +1340,7 @@ def test_destination_deletion_is_skipped_when_another_source_scope_maps_to_uid(t
         {"Work": [work_item, work_other], "Default": []},
         {"dest:Default": [destination_item, destination_other]},
         scopes=scopes,
+        options=Options(address_book_map={"Work": "Default", "Default": "Default"}),
     )
     reconciler.reconcile(baseline=True)
     reconciler.source.items_by_scope["Work"] = [work_other]
@@ -1347,6 +1415,7 @@ def test_multiple_source_scopes_with_same_uid_and_ambiguous_dest_only_are_skippe
         {"Work": [work_item], "Personal": [personal_item]},
         {"dest:Default": [duplicate_dest, unrelated]},
         scopes=scopes,
+        options=Options(address_book_map={"Work": "Default", "Personal": "Default"}),
     )
 
     reconciler.reconcile(baseline=True)

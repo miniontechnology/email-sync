@@ -10,6 +10,7 @@ from datetime import time as datetime_time
 from icalendar import Calendar
 
 from emailsync import db
+from emailsync.dav.collections import collection_target
 from emailsync.dav.source import hash_for_uid
 from emailsync.dav.vobjects import content_hash
 from emailsync.errors import PermanentError
@@ -120,13 +121,11 @@ class DavTwoWayReconciler:
         return operation()
 
     def _target_for(self, scope):
+        name = collection_target(self.kind, scope.name, self.options)
+        if name is None:
+            return None
+        name = name.casefold()
         collections = self.dest.collections
-        if self.kind == "contacts":
-            return next(
-                (item for item in collections if item["displayname"].casefold() == "default"),
-                collections[0] if collections else None,
-            )
-        name = scope.name.strip().casefold()
         return next(
             (item for item in collections if item["displayname"].strip().casefold() == name),
             None,
@@ -138,7 +137,9 @@ class DavTwoWayReconciler:
         return max(matches, key=len) if matches else None
 
     def _source_snapshot(self):
-        scopes = self._call(self.source.scopes, self.source) or []
+        discovered_scopes = self._call(self.source.scopes, self.source) or []
+        scopes = []
+        excluded_scope_names = []
         source_by_key = {}
         source_by_target_uid = defaultdict(list)
         targets = {}
@@ -146,7 +147,11 @@ class DavTwoWayReconciler:
         ambiguous = set()
         failed_scopes = set()
 
-        for scope in scopes:
+        for scope in discovered_scopes:
+            if collection_target(self.kind, scope.name, self.options) is None:
+                excluded_scope_names.append(scope.name)
+                continue
+            scopes.append(scope)
             target = self._target_for(scope)
             targets[scope.name] = target
             try:
@@ -183,11 +188,21 @@ class DavTwoWayReconciler:
             if len({record["scope"].name for record in records}) > 1:
                 for record in records:
                     ambiguous.add(record["key"])
-        return scopes, source_by_key, source_by_target_uid, targets, scope_items, ambiguous, failed_scopes
+        return (
+            scopes,
+            excluded_scope_names,
+            source_by_key,
+            source_by_target_uid,
+            targets,
+            scope_items,
+            ambiguous,
+            failed_scopes,
+        )
 
     def _snapshot(self, pairs):
         (
             scopes,
+            excluded_scope_names,
             source_by_key,
             source_by_target_uid,
             targets,
@@ -207,10 +222,17 @@ class DavTwoWayReconciler:
             href = target["href"]
             collection_targets[href] = target
         mapped_hrefs = set(collection_targets)
+        all_scope_names = [scope.name for scope in scopes] + excluded_scope_names
         for pair in pairs.values():
             href = pair.get("dst_href")
             if href in available_collections:
                 collection_targets[href] = available_collections[href]
+        mapped_hrefs.update(
+            pair["dst_href"]
+            for key, pair in pairs.items()
+            if pair.get("dst_href") in available_collections
+            and self._scope_name_for_key(key, all_scope_names) is not None
+        )
         for href, collection in collection_targets.items():
             try:
                 items = (
@@ -248,14 +270,16 @@ class DavTwoWayReconciler:
                         ambiguous.add(source_record["key"])
                 else:
                     dest_by_collection_uid[key] = record
-        scope_names = [scope.name for scope in scopes]
+        excluded_scopes = set(excluded_scope_names)
         guarded = set()
         for key, pair in pairs.items():
             if pair["state"] == "ignored":
                 continue
-            scope_name = self._scope_name_for_key(key, scope_names)
+            scope_name = self._scope_name_for_key(key, all_scope_names)
             if scope_name is None:
                 guarded.add("missing source scope")
+                continue
+            if scope_name in excluded_scopes:
                 continue
             if scope_name in failed_scopes:
                 guarded.add("failed source snapshot")
@@ -298,6 +322,7 @@ class DavTwoWayReconciler:
             )
         return {
             "scopes": scopes,
+            "excluded_scopes": excluded_scope_names,
             "source": source_by_key,
             "source_by_target_uid": source_by_target_uid,
             "targets": targets,
@@ -632,6 +657,20 @@ class DavTwoWayReconciler:
         source = snapshot["source"]
         destination = snapshot["destination"]
         ambiguous = snapshot["ambiguous"]
+        excluded_scope_names = set(snapshot["excluded_scopes"])
+        scope_names = [scope.name for scope in snapshot["scopes"]] + list(excluded_scope_names)
+        paused_destination_items = set()
+        paused_count = 0
+        for key, pair in pairs.items():
+            scope_name = self._scope_name_for_key(key, scope_names)
+            if scope_name not in excluded_scope_names:
+                continue
+            paused_count += 1
+            uid = key[len(scope_name) + 1 :]
+            if pair.get("dst_href"):
+                paused_destination_items.add((pair["dst_href"], uid))
+        if paused_count:
+            self.log("info", f"{paused_count} two-way item(s) in unticked collections are paused")
 
         if baseline:
             if snapshot["failed_scopes"] or snapshot["failed_collections"]:
@@ -666,6 +705,8 @@ class DavTwoWayReconciler:
                 for (href, uid), dest_record in destination.items():
                     if self._stopped():
                         return False
+                    if (href, uid) in paused_destination_items:
+                        continue
                     if snapshot["source_by_target_uid"].get((href, uid)):
                         continue
                     candidates = [
@@ -702,9 +743,11 @@ class DavTwoWayReconciler:
         for key, pair in pairs.items():
             if self._stopped():
                 break
+            scope_name = self._scope_name_for_key(key, scope_names)
+            if scope_name in excluded_scope_names:
+                continue
             if key in ambiguous or pair["state"] == "ignored":
                 continue
-            scope_name = self._scope_name_for_key(key, [scope.name for scope in snapshot["scopes"]])
             scope = next((item for item in snapshot["scopes"] if item.name == scope_name), None)
             if scope is None:
                 continue
@@ -821,6 +864,8 @@ class DavTwoWayReconciler:
         for (href, uid), dest_record in destination.items():
             if self._stopped():
                 break
+            if (href, uid) in paused_destination_items:
+                continue
             source_records = snapshot["source_by_target_uid"].get((href, uid), [])
             if source_records:
                 continue
