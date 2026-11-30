@@ -1,3 +1,4 @@
+import asyncio
 import io
 import json
 import time
@@ -780,9 +781,13 @@ def test_api_folders_returns_rows_and_destination_names(tmp_path, monkeypatch):
             pass
 
         def connect(self):
+            with pytest.raises(RuntimeError):
+                asyncio.get_running_loop()
             return self
 
         def folders(self):
+            with pytest.raises(RuntimeError):
+                asyncio.get_running_loop()
             return [Folder("INBOX"), Folder("Work")]
 
         def close(self):
@@ -795,6 +800,8 @@ def test_api_folders_returns_rows_and_destination_names(tmp_path, monkeypatch):
             pass
 
         def connect(self):
+            with pytest.raises(RuntimeError):
+                asyncio.get_running_loop()
             return self
 
         def close(self):
@@ -821,6 +828,56 @@ def test_api_folders_returns_rows_and_destination_names(tmp_path, monkeypatch):
     assert body["rows"][1]["dest"] == "Projects"
     assert body["dest_folders"] == ["INBOX", "Work/Projects"]
     assert body["dest_detail"] == ""
+
+
+def test_api_folders_omits_unselectable_imap_destination_folders(tmp_path, monkeypatch):
+    class FakeSource:
+        def __init__(self, _endpoint, _options):
+            pass
+
+        def connect(self):
+            return self
+
+        def folders(self):
+            return [Folder("INBOX")]
+
+        def close(self):
+            pass
+
+    class FakeDestination:
+        folders = {
+            folder.name: folder
+            for folder in (
+                Folder("INBOX"),
+                Folder("Work"),
+                Folder("Container", flags=("\\NoSelect",)),
+            )
+        }
+
+        def __init__(self, _endpoint, _options):
+            pass
+
+        def connect(self):
+            return self
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("emailsync.web.app.make_source", FakeSource)
+    monkeypatch.setattr("emailsync.web.app.make_dest", FakeDestination)
+    settings, store, manager = make_manager(tmp_path)
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        response = client.post(
+            "/api/folders",
+            json={
+                "source": {"type": "imap", "host": "source.example", "username": "alice"},
+                "dest": {"type": "imap", "host": "dest.example", "username": "alice"},
+            },
+        )
+
+    assert response.status_code == 200
+    assert response.json()["dest_folders"] == ["INBOX", "Work"]
 
 
 def test_api_folders_destination_failure_is_non_fatal(tmp_path, monkeypatch):
@@ -951,6 +1008,10 @@ def test_new_and_edit_forms_render_folder_picker_and_saved_advanced_settings(tmp
     assert 'id="folder-picker"' in new_page.text
     assert 'id="load-folders"' in new_page.text
     assert "Advanced: exclude list and folder mapping" in new_page.text
+    assert (
+        "Mail with no label, or whose labels are all unticked, goes to the archive target. "
+        "Clear the archive target to skip it."
+    ) in new_page.text
     assert 'name="folder_map"' in new_page.text
     assert 'name="exclude_folders"' in new_page.text
     assert '<details class="folder-advanced">' in new_page.text

@@ -157,9 +157,9 @@ def folder_rows(folders: list[Folder], options: Options, gmail: bool) -> list[di
             kind = "spam" if role == "junk" else "trash" if role == "trash" else "normal"
             default_target = map_source_folder(folder, neutral_options) or ""
             if kind == "spam":
-                included = options.include_spam
+                included = options.include_spam and key not in excluded
             elif kind == "trash":
-                included = options.include_trash
+                included = options.include_trash and key not in excluded
             else:
                 included = key not in excluded
 

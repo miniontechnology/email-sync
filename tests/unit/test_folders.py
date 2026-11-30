@@ -41,6 +41,17 @@ def test_folder_rows_for_generic_imap_roles_exclusions_and_mappings():
     assert [row["name"] for row in rows[-2:]] == ["Gone", "Missing"]
 
 
+def test_folder_rows_generic_imap_special_folder_exclusion_overrides_include_flag():
+    rows = folder_rows(
+        [Folder("Spam", flags=("\\Junk",))],
+        Options(include_spam=True, exclude_folders=["Spam"]),
+        gmail=False,
+    )
+
+    assert rows[0]["kind"] == "spam"
+    assert rows[0]["included"] is False
+
+
 def test_folder_rows_for_gmail_labels_and_system_folders():
     folders = [
         Folder("[Gmail]/All Mail", flags=("\\All",)),

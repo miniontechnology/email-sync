@@ -1,5 +1,6 @@
 """FastAPI application and browser UI."""
 
+import asyncio
 import io
 import re
 import secrets
@@ -751,12 +752,16 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
             if source_endpoint.type not in ("imap", "gmail"):
                 return {**empty_response, "detail": "Source must be IMAP or Gmail."}
             gmail = source_endpoint.type == "gmail"
-            source = make_source(source_endpoint, options)
-            try:
-                source.connect()
-                rows = folder_rows(source.folders(), options, gmail=gmail)
-            finally:
-                source.close()
+
+            def discover_source_folders():
+                source = make_source(source_endpoint, options)
+                try:
+                    source.connect()
+                    return folder_rows(source.folders(), options, gmail=gmail)
+                finally:
+                    source.close()
+
+            rows = await asyncio.to_thread(discover_source_folders)
         except Exception as exc:
             return {**empty_response, "detail": str(exc), "gmail": gmail}
 
@@ -770,15 +775,21 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                 elif dest_endpoint.type not in ("imap", "jmap"):
                     dest_detail = "Destination must be IMAP or JMAP."
                 else:
-                    dest = make_dest(dest_endpoint, options)
-                    try:
-                        dest.connect()
-                        if dest_endpoint.type == "jmap":
-                            dest_folders = sorted(set(dest.id_to_path.values()), key=str.casefold)
-                        else:
-                            dest_folders = sorted(dest.folders, key=str.casefold)
-                    finally:
-                        dest.close()
+
+                    def discover_destination_folders():
+                        dest = make_dest(dest_endpoint, options)
+                        try:
+                            dest.connect()
+                            if dest_endpoint.type == "jmap":
+                                return sorted(set(dest.id_to_path.values()), key=str.casefold)
+                            return sorted(
+                                (folder.name for folder in dest.folders.values() if folder.selectable),
+                                key=str.casefold,
+                            )
+                        finally:
+                            dest.close()
+
+                    dest_folders = await asyncio.to_thread(discover_destination_folders)
             except Exception as exc:
                 dest_detail = str(exc)
 

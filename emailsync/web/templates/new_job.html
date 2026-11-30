@@ -94,7 +94,7 @@
         <div><h3>Folders</h3><p class="muted">Choose the source folders to include and optionally rename their destinations.</p></div>
         <button class="button secondary" type="button" id="load-folders">Load folders</button>
       </div>
-      <p class="muted" id="folder-picker-gmail-note" {% if values.get('mail_source_type') != "gmail" %}hidden{% endif %}>Mail with no label goes to the archive target</p>
+      <p class="muted" id="folder-picker-gmail-note" {% if values.get('mail_source_type') != "gmail" %}hidden{% endif %}>Mail with no label, or whose labels are all unticked, goes to the archive target. Clear the archive target to skip it.</p>
       <div class="test-result" id="folder-picker-status" aria-live="polite"></div>
       <div class="test-result" id="folder-picker-dest-status" aria-live="polite"></div>
       <div id="folder-picker-result"></div>

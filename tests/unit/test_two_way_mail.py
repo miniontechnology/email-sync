@@ -359,6 +359,42 @@ def test_excluding_gmail_label_drops_pair_without_trashing(tmp_path):
     assert state.destination.get("Trash") is None
 
 
+def test_excluding_mapped_gmail_label_keeps_shared_copy_without_trashing(tmp_path):
+    store, job_id = make_store(tmp_path)
+    key = "mid:gmail-excluded-project"
+    message = FakeMail(key, b"project", ["Projects"])
+    state = FakeMailState({"All Mail": [message]}, gmail=True)
+    mapped_options = Options(
+        two_way=True,
+        sync_interval_minutes=15,
+        verify=False,
+        workers=1,
+        max_deletion_percent=100,
+        archive_target="",
+        folder_map={"Projects": "Shared"},
+    )
+
+    assert run_migration(store, job_id, state, mapped_options).status == "completed"
+    assert state.destination["Shared"] == [key]
+
+    excluded_options = Options(
+        two_way=True,
+        sync_interval_minutes=15,
+        verify=False,
+        workers=1,
+        max_deletion_percent=100,
+        archive_target="",
+        folder_map={"Projects": "Shared"},
+        exclude_folders=["Projects"],
+    )
+    result = run_migration(store, job_id, state, excluded_options)
+
+    assert result.status == "completed"
+    assert state.destination["Shared"] == [key]
+    assert state.destination.get("Trash") is None
+    assert not store.get_pending_deletions(job_id, "mail")
+
+
 def test_disabling_gmail_spam_drops_pair_without_trashing(tmp_path):
     store, job_id = make_store(tmp_path)
     spam = FakeMail("mid:gmail-spam", b"spam", ["@junk"])

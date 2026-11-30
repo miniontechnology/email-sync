@@ -157,20 +157,24 @@ document.addEventListener("DOMContentLoaded", () => {
       "@archive": "Archive"
     })[target] || target || "";
 
-    const syncTextareas = () => {
+    const syncTextareas = (toggledSpecialKey = null, specialIncluded = false) => {
       if (!sourceRows) return;
       const rowElements = [...result.querySelectorAll("tr[data-folder-key]")];
       const rowKeys = new Set(rowElements.map(row => row.dataset.folderKey));
-      const excludes = rowElements
-        .filter(row => row.dataset.folderKind === "normal" && !row.querySelector("input[type=checkbox]").checked)
-        .map(row => row.dataset.folderKey);
-      for (const key of parseExcluded()) {
-        if (!rowKeys.has(key)) excludes.push(key);
+      const excludes = new Set(parseExcluded());
+      for (const row of rowElements) {
+        const key = row.dataset.folderKey;
+        const kind = row.dataset.folderKind;
+        if (kind === "normal") {
+          if (row.querySelector("input[type=checkbox]").checked) excludes.delete(key);
+          else excludes.add(key);
+        } else if (key === toggledSpecialKey && specialIncluded) {
+          excludes.delete(key);
+        }
       }
-      excludeFolders.value = [...new Set(excludes)].join("\n");
+      excludeFolders.value = [...excludes].join("\n");
 
       const mappings = rowElements
-        .filter(row => row.querySelector("input[type=checkbox]").checked)
         .map(row => ({
           key: row.dataset.folderKey,
           dest: row.querySelector("input[type=text]").value.trim()
@@ -207,6 +211,8 @@ document.addEventListener("DOMContentLoaded", () => {
       table.className = "folder-picker-table";
       table.innerHTML = "<thead><tr><th>Include</th><th>Source folder</th><th>Destination</th></tr></thead>";
       const body = document.createElement("tbody");
+      const gmailSource = value("mail_source_type") === "gmail";
+      const twoWay = Boolean(checkbox("two_way")?.checked);
       for (const row of rows) {
         const tr = document.createElement("tr");
         tr.dataset.folderKey = row.key;
@@ -219,12 +225,17 @@ document.addEventListener("DOMContentLoaded", () => {
         includeBox.type = "checkbox";
         includeBox.checked = row.kind === "spam"
           ? Boolean(checkbox("include_spam")?.checked)
+            && (gmailSource || !excluded.has(row.key))
+            && (gmailSource || !(mapping.has(row.key) && !mapping.get(row.key)))
           : row.kind === "trash"
             ? Boolean(checkbox("include_trash")?.checked)
+              && (gmailSource || !excluded.has(row.key))
+              && (gmailSource || !(mapping.has(row.key) && !mapping.get(row.key)))
             : row.kind === "important"
               ? Boolean(checkbox("gmail_important_as_folder")?.checked)
                 && !(mapping.has(row.key) && !mapping.get(row.key))
               : !excluded.has(row.key) && !(mapping.has(row.key) && !mapping.get(row.key));
+        includeBox.disabled = row.kind === "trash" && twoWay;
         includeBox.setAttribute("aria-label", `Include ${row.name}`);
         includeLabel.append(includeBox);
         includeCell.append(includeLabel);
@@ -239,6 +250,12 @@ document.addEventListener("DOMContentLoaded", () => {
           missing.className = "folder-missing-tag";
           missing.textContent = "not found on source";
           sourceCell.append(missing);
+        }
+        if (row.kind === "trash" && twoWay) {
+          const note = document.createElement("small");
+          note.className = "muted";
+          note.textContent = "Trash isn't copied in two-way sync";
+          sourceCell.append(note);
         }
 
         const destCell = document.createElement("td");
@@ -256,7 +273,8 @@ document.addEventListener("DOMContentLoaded", () => {
           if (row.kind === "spam") checkbox("include_spam").checked = includeBox.checked;
           if (row.kind === "trash") checkbox("include_trash").checked = includeBox.checked;
           if (row.kind === "important") checkbox("gmail_important_as_folder").checked = includeBox.checked;
-          syncTextareas();
+          const special = ["spam", "trash", "important"].includes(row.kind);
+          syncTextareas(special ? row.key : null, includeBox.checked);
         });
         destInput.addEventListener("input", syncTextareas);
       }
@@ -311,6 +329,7 @@ document.addEventListener("DOMContentLoaded", () => {
         syncTextareas();
       });
     });
+    checkbox("two_way")?.addEventListener("change", renderRows);
     form.querySelector('[name="mail_source_type"]').addEventListener("change", renderRows);
     renderRows();
   }
