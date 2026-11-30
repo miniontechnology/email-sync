@@ -157,7 +157,7 @@ document.addEventListener("DOMContentLoaded", () => {
       "@archive": "Archive"
     })[target] || target || "";
 
-    const syncTextareas = (toggledSpecialKey = null, specialIncluded = false) => {
+    const syncTextareas = (toggledKind = null, included = false) => {
       if (!sourceRows) return;
       const rowElements = [...result.querySelectorAll("tr[data-folder-key]")];
       const rowKeys = new Set(rowElements.map(row => row.dataset.folderKey));
@@ -168,8 +168,8 @@ document.addEventListener("DOMContentLoaded", () => {
         if (kind === "normal") {
           if (row.querySelector("input[type=checkbox]").checked) excludes.delete(key);
           else excludes.add(key);
-        } else if (key === toggledSpecialKey) {
-          if (specialIncluded) excludes.delete(key);
+        } else if (kind === toggledKind && ["spam", "trash", "important"].includes(kind)) {
+          if (included) excludes.delete(key);
           else excludes.add(key);
         }
       }
@@ -275,7 +275,7 @@ document.addEventListener("DOMContentLoaded", () => {
           if (row.kind === "trash") checkbox("include_trash").checked = includeBox.checked;
           if (row.kind === "important") checkbox("gmail_important_as_folder").checked = includeBox.checked;
           const special = ["spam", "trash", "important"].includes(row.kind);
-          syncTextareas(special ? row.key : null, includeBox.checked);
+          syncTextareas(special ? row.kind : null, includeBox.checked);
         });
         destInput.addEventListener("input", syncTextareas);
       }
@@ -324,10 +324,14 @@ document.addEventListener("DOMContentLoaded", () => {
 
     folderMap.addEventListener("input", renderRows);
     excludeFolders.addEventListener("input", renderRows);
-    ["include_spam", "include_trash", "gmail_important_as_folder"].forEach(name => {
-      checkbox(name).addEventListener("change", () => {
+    [
+      ["include_spam", "spam"],
+      ["include_trash", "trash"],
+      ["gmail_important_as_folder", "important"]
+    ].forEach(([name, kind]) => {
+      checkbox(name).addEventListener("change", event => {
+        syncTextareas(kind, event.currentTarget.checked);
         renderRows();
-        syncTextareas();
       });
     });
     checkbox("two_way")?.addEventListener("change", renderRows);
