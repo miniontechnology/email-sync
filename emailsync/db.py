@@ -381,7 +381,7 @@ class Store:
             return {"last_status": None, "success_notified": False}
         return {"last_status": row["last_status"], "success_notified": bool(row["success_notified"])}
 
-    def set_job_notify_state(self, job_id: int, last_status: str, success_notified: bool) -> None:
+    def set_job_notify_state(self, job_id: int, last_status: str | None, success_notified: bool) -> None:
         with self.write() as conn:
             conn.execute(
                 "INSERT INTO job_notify_state(job_id, last_status, success_notified) VALUES (?,?,?) "
@@ -462,13 +462,19 @@ class Store:
         )
         return [_notification_row(row) for row in rows]
 
-    def mark_notification_sent(self, notification_id: int, sent_at: float | None = None) -> None:
+    def mark_notification_sent(
+        self,
+        notification_id: int,
+        sent_at: float | None = None,
+        *,
+        last_error: str | None = None,
+    ) -> None:
         sent_at = time.time() if sent_at is None else sent_at
         with self.write() as conn:
             conn.execute(
-                "UPDATE notifications SET status='sent', attempts=attempts+1, last_error=NULL, sent_at=? "
+                "UPDATE notifications SET status='sent', attempts=attempts+1, last_error=?, sent_at=? "
                 "WHERE id=?",
-                (sent_at, notification_id),
+                (last_error[:2000] if last_error else None, sent_at, notification_id),
             )
 
     def fail_notification(
@@ -497,7 +503,12 @@ class Store:
             return {"job_id": row["job_id"], "attempts": attempts, "terminal": done}
 
     def finish_test_notification(
-        self, notification_id: int, error: str | None = None, now: float | None = None
+        self,
+        notification_id: int,
+        error: str | None = None,
+        now: float | None = None,
+        *,
+        last_error: str | None = None,
     ) -> None:
         now = time.time() if now is None else now
         with self.write() as conn:
@@ -507,7 +518,7 @@ class Store:
                 (
                     "failed" if error else "sent",
                     now,
-                    error[:2000] if error else None,
+                    error[:2000] if error else (last_error[:2000] if last_error else None),
                     None if error else now,
                     notification_id,
                 ),

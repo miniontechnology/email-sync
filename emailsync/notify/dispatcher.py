@@ -3,8 +3,8 @@
 import logging
 import re
 import threading
+import time
 from datetime import datetime, timedelta
-from datetime import time as datetime_time
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
@@ -47,18 +47,12 @@ def _job_url(base_url, job_id):
 
 def _latest_digest_slot(now: datetime, frequency: str, digest_time: str, weekday: int) -> datetime:
     hour, minute = (int(part) for part in digest_time.split(":", 1))
-    slot_date = now.date()
+    slot = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
     if frequency == "weekly":
-        slot_date -= timedelta(days=(slot_date.weekday() - int(weekday)) % 7)
-    slot = _localized_digest_slot(slot_date, now.tzinfo, hour, minute)
-    if now.timestamp() < slot.timestamp():
-        slot_date -= timedelta(days=7 if frequency == "weekly" else 1)
-        slot = _localized_digest_slot(slot_date, now.tzinfo, hour, minute)
+        slot -= timedelta(days=(slot.weekday() - int(weekday)) % 7)
+    if slot > now:
+        slot -= timedelta(days=7 if frequency == "weekly" else 1)
     return slot
-
-
-def _localized_digest_slot(slot_date, tzinfo, hour, minute):
-    return datetime.combine(slot_date, datetime_time(hour, minute)).replace(tzinfo=tzinfo, fold=0)
 
 
 def _digest_slot_key(slot: datetime, frequency: str) -> str:
@@ -153,6 +147,12 @@ def _delivery_error(channel, exc):
     return f"{channel} delivery failed ({type(exc).__name__})"
 
 
+def _refused_recipients(result):
+    if isinstance(result, dict) and result:
+        return ", ".join(str(recipient) for recipient in result)
+    return None
+
+
 class NotificationDispatcher:
     def __init__(self, store, secretbox, sender=send_notification, settings_loader=None):
         self.store = store
@@ -192,8 +192,8 @@ class NotificationDispatcher:
             self._wake.clear()
 
     def run_once(self, now: float | None = None):
-        local_now = datetime.now().astimezone() if now is None else datetime.fromtimestamp(now).astimezone()
-        now = local_now.timestamp()
+        now = time.time() if now is None else now
+        local_now = datetime.fromtimestamp(now)
         settings = self.settings_loader()
         if self._last_retention_at is None or now - self._last_retention_at >= 3600:
             self._last_retention_at = now
@@ -218,22 +218,23 @@ class NotificationDispatcher:
             except Exception as exc:
                 self._record_failure(row, _delivery_error(row["channel"], exc), now)
             else:
-                if (
-                    row["channel"] == "email"
-                    and isinstance(result, dict)
-                    and result
-                    and row["job_id"] is not None
-                ):
-                    recipients = ", ".join(str(recipient) for recipient in result)
-                    try:
-                        self.store.add_event(
-                            row["job_id"],
-                            "warning",
-                            f"SMTP accepted notification but refused recipients: {recipients}",
-                        )
-                    except Exception:
-                        logger.exception("Could not log SMTP refused recipients for job %s", row["job_id"])
-                self.store.mark_notification_sent(row["id"], now)
+                refused = _refused_recipients(result) if row["channel"] == "email" else None
+                last_error = None
+                if refused:
+                    last_error = f"Some recipients were refused: {refused}"
+                    logger.warning("SMTP accepted notification but refused recipients: %s", refused)
+                    if row["job_id"] is not None:
+                        try:
+                            self.store.add_event(
+                                row["job_id"],
+                                "warning",
+                                f"SMTP accepted notification but refused recipients: {refused}",
+                            )
+                        except Exception:
+                            logger.exception(
+                                "Could not log SMTP refused recipients for job %s", row["job_id"]
+                            )
+                self.store.mark_notification_sent(row["id"], now, last_error=last_error)
 
     def _record_failure(self, row, error, now):
         result = self.store.fail_notification(row["id"], error, BACKOFF_SECONDS, now)
@@ -257,7 +258,7 @@ class NotificationDispatcher:
             settings.last_digest_slot = slot_key
             save_digest_marker(self.store, now, slot_key)
             return
-        if slot.timestamp() > now or slot_key == settings.last_digest_slot:
+        if time.mktime(slot.timetuple()) > now or slot_key <= settings.last_digest_slot:
             return
         payload = self._digest_payload(settings, settings.last_digest_at, now)
         for channel in settings.enabled_channels():
@@ -336,6 +337,8 @@ class NotificationService:
         config = job.get("config") or {}
         options = Options.from_dict(config.get("options"))
         if not options.notify:
+            state = self.store.get_job_notify_state(job_id)
+            self.store.set_job_notify_state(job_id, None, state["success_notified"])
             return
         state = self.store.get_job_notify_state(job_id)
         settings = self.dispatcher.settings_loader()
@@ -377,10 +380,16 @@ class NotificationService:
         }
         notification_id = self.store.enqueue_test_notification(channel, "test", payload)
         try:
-            self.dispatcher.sender(settings, channel, payload)
+            result = self.dispatcher.sender(settings, channel, payload)
         except Exception as exc:
             error = _delivery_error(channel, exc)
             self.store.finish_test_notification(notification_id, error)
             raise ValueError(error) from exc
+        refused = _refused_recipients(result) if channel == "email" else None
+        if refused:
+            last_error = f"Some recipients were refused: {refused}"
+            logger.warning("SMTP accepted test notification but refused recipients: %s", refused)
+            self.store.finish_test_notification(notification_id, last_error=last_error)
+            return f"Sent, but these recipients were refused: {refused}"
         self.store.finish_test_notification(notification_id)
         return "Test notification sent."

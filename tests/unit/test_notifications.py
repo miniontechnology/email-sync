@@ -1,4 +1,6 @@
 import json
+import os
+import time
 from dataclasses import asdict
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -149,7 +151,7 @@ def test_notification_settings_encrypt_secrets_and_apply_env_overrides(tmp_path)
 def test_digest_slots_and_first_enable_does_not_send(tmp_path, monkeypatch):
     _clear_notification_env(monkeypatch)
     _settings, store, secretbox = _store(tmp_path)
-    daily_time = datetime(2025, 1, 8, 9, 0).astimezone()
+    daily_time = datetime(2025, 1, 8, 9, 0)
     assert _latest_digest_slot(daily_time, "daily", "08:00", 0).hour == 8
     weekly = _latest_digest_slot(daily_time, "weekly", "08:00", 0)
     assert weekly.weekday() == 0
@@ -180,10 +182,10 @@ def test_digest_slots_and_first_enable_does_not_send(tmp_path, monkeypatch):
     store.update_task(included_id, "mail", copied=2)
     store.reset_task(included_id, "contacts", "completed")
     store.update_task(included_id, "contacts", copied=99)
-    notification_settings.last_digest_at = datetime(2025, 1, 7, 9, 0).astimezone().timestamp()
+    notification_settings.last_digest_at = datetime(2025, 1, 7, 9, 0).timestamp()
     notification_settings.last_digest_slot = "2025-01-07"
     save_notification_settings(store, secretbox, notification_settings)
-    dispatcher.run_once(datetime(2025, 1, 8, 9, 1).astimezone().timestamp())
+    dispatcher.run_once(datetime(2025, 1, 8, 9, 1).timestamp())
     rows = store.list_notifications()
     assert len(rows) == 1
     assert rows[0]["kind"] == "digest"
@@ -200,13 +202,54 @@ def test_digest_slots_and_first_enable_does_not_send(tmp_path, monkeypatch):
 def test_daily_digest_slot_identity_is_stable_across_fall_back(tmp_path, monkeypatch):
     _clear_notification_env(monkeypatch)
     _settings, store, secretbox = _store(tmp_path)
-    zone = ZoneInfo("America/New_York")
-    first_fold = datetime(2025, 11, 2, 1, 45, tzinfo=zone, fold=0)
-    second_fold = datetime(2025, 11, 2, 1, 45, tzinfo=zone, fold=1)
-    slot = _latest_digest_slot(first_fold, "daily", "01:30", 0)
-    assert slot.fold == 0
-    assert _digest_slot_key(slot, "daily") == "2025-11-02"
+    original_timezone = os.environ.get("TZ")
+    monkeypatch.setenv("TZ", "America/New_York")
+    time.tzset()
+    try:
+        zone = ZoneInfo("America/New_York")
+        first_fold = datetime(2025, 11, 2, 1, 45, tzinfo=zone, fold=0)
+        second_fold = datetime(2025, 11, 2, 1, 45, tzinfo=zone, fold=1)
+        first_timestamp = first_fold.timestamp()
+        second_timestamp = second_fold.timestamp()
+        local_first = datetime.fromtimestamp(first_timestamp)
+        slot = _latest_digest_slot(local_first, "daily", "01:30", 0)
+        assert slot.tzinfo is None
+        assert _digest_slot_key(slot, "daily") == "2025-11-02"
 
+        save_notification_settings(
+            store,
+            secretbox,
+            NotificationSettings(
+                digest="daily",
+                webhook_enabled=True,
+                webhook_url="https://hook.example.test",
+                digest_time="01:30",
+                last_digest_at=time.mktime(datetime(2025, 11, 1, 0, 0).timetuple()),
+                last_digest_slot="2025-11-01",
+            ),
+        )
+        dispatcher = NotificationDispatcher(store, secretbox, sender=lambda *_args: None)
+        dispatcher.run_once(first_timestamp)
+        dispatcher.run_once(second_timestamp)
+        dispatcher.run_once(second_timestamp + 60)
+        rows = store.list_notifications()
+        assert len(rows) == 1
+        assert rows[0]["kind"] == "digest"
+        saved = load_notification_settings(store, secretbox, environ={})
+        assert saved.last_digest_slot == "2025-11-02"
+    finally:
+        if original_timezone is None:
+            monkeypatch.delenv("TZ", raising=False)
+        else:
+            monkeypatch.setenv("TZ", original_timezone)
+        time.tzset()
+
+
+def test_digest_does_not_replay_an_older_slot_after_time_moves_back(tmp_path, monkeypatch):
+    _clear_notification_env(monkeypatch)
+    _settings, store, secretbox = _store(tmp_path)
+    now = datetime(2025, 1, 8, 9, 0)
+    now_timestamp = now.timestamp()
     save_notification_settings(
         store,
         secretbox,
@@ -214,20 +257,15 @@ def test_daily_digest_slot_identity_is_stable_across_fall_back(tmp_path, monkeyp
             digest="daily",
             webhook_enabled=True,
             webhook_url="https://hook.example.test",
-            digest_time="01:30",
-            last_digest_at=datetime(2025, 11, 1, 0, 0, tzinfo=zone).timestamp(),
-            last_digest_slot="2025-11-01",
+            last_digest_at=now_timestamp - 86400,
+            last_digest_slot="2025-01-09",
         ),
     )
     dispatcher = NotificationDispatcher(store, secretbox, sender=lambda *_args: None)
-    settings = load_notification_settings(store, secretbox, environ={})
-    dispatcher._maybe_enqueue_digest(settings, first_fold.timestamp(), first_fold)
-    assert len(store.list_notifications()) == 1
-    settings = load_notification_settings(store, secretbox, environ={})
-    dispatcher._maybe_enqueue_digest(settings, second_fold.timestamp(), second_fold)
-    assert len(store.list_notifications()) == 1
+    dispatcher.run_once(now_timestamp)
+    assert store.list_notifications() == []
     saved = load_notification_settings(store, secretbox, environ={})
-    assert saved.last_digest_slot == "2025-11-02"
+    assert saved.last_digest_slot == "2025-01-09"
 
 
 def test_dispatcher_success_backoff_terminal_failure_and_restart(tmp_path, monkeypatch):
@@ -311,7 +349,7 @@ def test_dispatcher_fails_pending_rows_when_channel_is_disabled(tmp_path, monkey
     assert next(item for item in store.list_notifications() if item["id"] == notification_id)["attempts"] == 1
 
 
-def test_smtp_partial_acceptance_is_sent_and_logged_as_warning(tmp_path, monkeypatch):
+def test_smtp_partial_acceptance_is_sent_and_logged_as_warning(tmp_path, monkeypatch, caplog):
     _clear_notification_env(monkeypatch)
     _settings, store, secretbox = _store(tmp_path)
     job_id = store.create_job("Email job", {"options": {"notify": True}}, None)
@@ -345,11 +383,68 @@ def test_smtp_partial_acceptance_is_sent_and_logged_as_warning(tmp_path, monkeyp
         "event", job_id, "email", "failed", {"event": "failed", "text": "Failed"}, now=1000
     )
     dispatcher = NotificationDispatcher(store, secretbox, sender=channels.send_notification)
-    dispatcher.run_once(1000)
+    with caplog.at_level("WARNING", logger="emailsync.notify.dispatcher"):
+        dispatcher.run_once(1000)
     row = next(item for item in store.list_notifications() if item["id"] == notification_id)
     assert row["status"] == "sent"
     assert row["attempts"] == 1
+    assert "refused@example.test" in row["last_error"]
     assert any("refused@example.test" in event["message"] for event in store.get_events(job_id))
+    assert "refused@example.test" in caplog.text
+
+
+def test_digest_partial_smtp_acceptance_is_recorded_on_sent_row(tmp_path, monkeypatch, caplog):
+    _clear_notification_env(monkeypatch)
+    _settings, store, secretbox = _store(tmp_path)
+    save_notification_settings(
+        store,
+        secretbox,
+        NotificationSettings(
+            email_enabled=True,
+            smtp_host="smtp.example.test",
+            email_from="sync@example.test",
+            email_to="accepted@example.test, refused@example.test",
+        ),
+    )
+    notification_id = store.enqueue_notification(
+        "digest", None, "email", "digest", {"event": "digest"}, now=1000
+    )
+    dispatcher = NotificationDispatcher(
+        store,
+        secretbox,
+        sender=lambda *_args: {"refused@example.test": (550, b"rejected")},
+    )
+    with caplog.at_level("WARNING", logger="emailsync.notify.dispatcher"):
+        dispatcher.run_once(1000)
+    row = next(item for item in store.list_notifications() if item["id"] == notification_id)
+    assert row["status"] == "sent"
+    assert "refused@example.test" in row["last_error"]
+    assert "refused@example.test" in caplog.text
+
+
+def test_send_test_reports_partial_smtp_acceptance_and_records_recipients(tmp_path, monkeypatch, caplog):
+    _clear_notification_env(monkeypatch)
+    settings, store, secretbox = _store(tmp_path)
+    save_notification_settings(
+        store,
+        secretbox,
+        NotificationSettings(
+            email_enabled=True,
+            smtp_host="smtp.example.test",
+            email_from="sync@example.test",
+            email_to="accepted@example.test, refused@example.test",
+        ),
+    )
+    manager = JobManager(store, secretbox, settings)
+    manager.notifier.dispatcher.sender = lambda *_args: {"refused@example.test": (550, b"rejected")}
+    with caplog.at_level("WARNING", logger="emailsync.notify.dispatcher"):
+        result = manager.notifier.send_test("email")
+    assert result == "Sent, but these recipients were refused: refused@example.test"
+    row = store.list_notifications()[0]
+    assert row["kind"] == "test"
+    assert row["status"] == "sent"
+    assert "refused@example.test" in row["last_error"]
+    assert "refused@example.test" in caplog.text
 
 
 def test_dispatcher_retention_is_hourly_and_job_deletion_clears_outbox(tmp_path, monkeypatch):
@@ -488,7 +583,18 @@ def test_email_starttls_login_recipients_and_ssl(tmp_path, monkeypatch):
     mail_call = next(call for call in sent if call[0] == "sendmail")
     assert mail_call[1] == "sync@example.test"
     assert mail_call[2] == ["first@example.test", "second@example.test"]
-    assert "[email-sync] Migration: Failed" in mail_call[3]
+    assert "[email-sync] Import failed" in mail_call[3]
+    channels.send_email(
+        settings,
+        {
+            "event": "completed",
+            "title": "Migration: Dry run completed",
+            "text": "Would copy 1 item.",
+            "job": {"name": "Migration", "status": "completed", "dry_run": True},
+        },
+    )
+    dry_run_mail = [call for call in sent if call[0] == "sendmail"][-1]
+    assert "[email-sync] Migration: Dry run completed" in dry_run_mail[3]
 
     ssl_calls = []
 
@@ -537,9 +643,10 @@ def test_manager_enqueues_events_and_isolates_notifier_failure(tmp_path, monkeyp
     assert any(row["job_id"] == failed_id and row["event"] == "failed" for row in store.list_notifications())
 
     disabled_id = manager.create_job(_job_config(notify=False))
+    store.set_job_notify_state(disabled_id, "failed", True)
     manager._run_job(disabled_id)
     assert not any(row["job_id"] == disabled_id for row in store.list_notifications())
-    assert store.get_job_notify_state(disabled_id) == {"last_status": None, "success_notified": False}
+    assert store.get_job_notify_state(disabled_id) == {"last_status": None, "success_notified": True}
     config = store.get_job(disabled_id)["config"]
     config["options"]["notify"] = True
     store.update_job(disabled_id, config=config)

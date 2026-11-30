@@ -25,7 +25,7 @@ def send_email(settings, payload):
     if status is None:
         status = (job.get("status") or "").replace("_", " ").title()
     message = EmailMessage()
-    subject = f"{name}: {status}" if name and status else name or payload.get("title") or "Notification"
+    subject = payload.get("title") or (f"{name}: {status}" if name and status else name or "Notification")
     message["Subject"] = f"[email-sync] {subject}"
     message["From"] = settings.email_from
     recipients = [address.strip() for address in settings.email_to.split(",") if address.strip()]
