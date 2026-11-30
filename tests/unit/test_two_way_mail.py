@@ -423,7 +423,7 @@ def test_disabling_gmail_spam_drops_pair_without_trashing(tmp_path):
 
 def test_disabling_mapped_gmail_spam_drops_tracking_without_trashing(tmp_path):
     store, job_id = make_store(tmp_path)
-    spam = FakeMail("mid:gmail-spam-mapped", b"spam", ["MySpam"])
+    spam = FakeMail("mid:gmail-spam-mapped", b"spam", ["\\Spam"])
     remaining = FakeMail("mid:gmail-spam-mapped-other", b"other", ["INBOX"])
     state = FakeMailState({"All Mail": [remaining], "[Gmail]/Spam": [spam]}, gmail=True)
     options = Options(
@@ -448,6 +448,14 @@ def test_disabling_mapped_gmail_spam_drops_tracking_without_trashing(tmp_path):
     assert state.destination["MySpam"] == ["mid:gmail-spam-mapped"]
     assert state.destination.get("Trash") is None
     assert not store.get_pending_deletions(job_id, "mail")
+
+    all_mail_keys = [message.key for message in state.messages["All Mail"]]
+    result = run_migration(store, job_id, state, options)
+
+    assert result.status == "completed"
+    assert [message.key for message in state.messages["All Mail"]] == all_mail_keys
+    assert "mid:gmail-spam-mapped" not in store.pairs_get_all(job_id)
+    assert state.destination["MySpam"] == ["mid:gmail-spam-mapped"]
 
 
 def test_destination_mixed_flag_baseline_is_stable_until_copies_agree(tmp_path):

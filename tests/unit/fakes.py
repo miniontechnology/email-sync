@@ -142,7 +142,10 @@ class FakeSource:
             message = self._message(scope.name, uid)
             meta = message.meta(uid)
             if self.gmail:
-                meta.targets = self._targets(meta.targets)
+                if scope.gmail_labels:
+                    meta.targets = self._targets(meta.targets)
+                else:
+                    meta.targets = [scope.target] if scope.target else []
             elif self.options and self.options.two_way:
                 meta.targets = ["@trash"] if scope.target == "@trash" else [scope.target]
             result[uid] = meta
@@ -152,7 +155,10 @@ class FakeSource:
         states = {}
         for uid in uids:
             message = self._message(scope.name, uid)
-            targets = self._targets(message.targets)
+            if self.gmail and not scope.gmail_labels:
+                targets = [scope.target] if scope.target else []
+            else:
+                targets = self._targets(message.targets)
             if self.options and self.options.two_way and not self.gmail:
                 targets = ["@trash"] if scope.target == "@trash" else [scope.target]
             states[uid] = SourceState(tuple(message.flags), targets, message.archived)

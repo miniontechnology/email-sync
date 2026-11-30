@@ -193,27 +193,48 @@ class TwoWayReconciler:
             entries[key] = entry
         return entries, counts, not index.entries()
 
-    def _reverse_map(self):
+    def _gmail_special_scope_targets(self, folders):
+        targets = []
+        for folder in folders:
+            if folder.role == "junk":
+                target = self.options.folder_map.get(folder.name) or "@junk"
+            elif folder.role == "trash":
+                target = self.options.folder_map.get(folder.name) or "@trash"
+            else:
+                continue
+            targets.append((folder, target))
+        return targets
+
+    def _reverse_map(self, folders=None):
         reverse = {}
-        folders = self.retry(self.source.folders, self.source) or []
+        if folders is None:
+            folders = self.retry(self.source.folders, self.source) or []
+        special_targets = (
+            {folder.name: target for folder, target in self._gmail_special_scope_targets(folders)}
+            if self.source.gmail
+            else {}
+        )
         for folder in folders:
             if self.source.gmail:
                 if folder.role == "all":
                     continue
-                label = gmail_folder_label(folder)
+                label = {"junk": "\\Spam", "trash": "\\Trash"}.get(folder.role) or gmail_folder_label(folder)
                 if not label:
                     continue
-                targets, _ = gmail_real_targets([label], self.options)
-                if targets:
-                    target = targets[0]
+                if folder.role in ("junk", "trash"):
+                    target = special_targets[folder.name]
                 else:
-                    target = {
-                        "\\inbox": "@inbox",
-                        "\\sent": "@sent",
-                        "\\draft": "@drafts",
-                        "\\trash": "@trash",
-                        "\\spam": "@junk",
-                    }.get(label.lower())
+                    targets, _ = gmail_real_targets([label], self.options)
+                    if targets:
+                        target = targets[0]
+                    else:
+                        target = {
+                            "\\inbox": "@inbox",
+                            "\\sent": "@sent",
+                            "\\draft": "@drafts",
+                            "\\trash": "@trash",
+                            "\\spam": "@junk",
+                        }.get(label.lower())
             else:
                 target = map_source_folder(folder, self.options)
             name = self._resolve(target)
@@ -224,6 +245,8 @@ class TwoWayReconciler:
                 dest_name = self._resolve("@archive")
                 if dest_name:
                     reverse[dest_name] = ""
+                continue
+            if self.source.gmail and role in ("trash", "junk"):
                 continue
             source_folder = next((f for f in folders if f.role == role), None)
             dest_name = self._resolve("@" + role)
@@ -490,7 +513,8 @@ class TwoWayReconciler:
         pairs = self.store.pairs_get_all(self.job_id)
         source, source_counts, source_empty, _, scope_targets = self._source_snapshot(pairs)
         destination, dest_counts, dest_empty = self._destination_snapshot(pairs)
-        reverse = self._reverse_map()
+        source_folders = self.retry(self.source.folders, self.source) or []
+        reverse = self._reverse_map(source_folders)
         scanned_source_targets = {target for targets in scope_targets.values() for target in targets}
         excluded_source_targets = (
             {
@@ -503,12 +527,10 @@ class TwoWayReconciler:
             else set()
         )
         if self.source.gmail:
-            for folder in self.retry(self.source.folders, self.source) or []:
-                if folder.role == "junk" and not self.options.include_spam:
-                    target = self.options.folder_map.get(folder.name) or "@junk"
-                elif folder.role == "trash" and not self.options.include_trash:
-                    target = self.options.folder_map.get(folder.name) or "@trash"
-                else:
+            for folder, target in self._gmail_special_scope_targets(source_folders):
+                if folder.role == "junk" and self.options.include_spam:
+                    continue
+                if folder.role == "trash" and self.options.include_trash:
                     continue
                 resolved = self._resolve(target)
                 if resolved:
