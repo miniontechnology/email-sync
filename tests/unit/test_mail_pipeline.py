@@ -22,13 +22,13 @@ def make_config(options=None):
     )
 
 
-def run_migration(store, job_id, state, options=None):
+def run_migration(store, job_id, state, options=None, control=None):
     source_factory, dest_factory = factories(state)
     migration = MailMigration(
         store,
         job_id,
         make_config(options),
-        RunControl(),
+        control or RunControl(),
         source_factory=source_factory,
         dest_factory=dest_factory,
     )
@@ -53,6 +53,65 @@ def test_full_copy_then_rerun_is_idempotent(tmp_path):
     assert task["already"] == 2
     assert task["copied"] == 0
     assert task["updated"] == 0
+
+
+def test_full_check_schedule_logs_and_updates_only_successful_full_runs(tmp_path, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr("emailsync.mail.pipeline.time.time", lambda: clock[0])
+    store, job_id = make_store(tmp_path)
+    state = FakeMailState({"INBOX": []})
+
+    assert run_migration(store, job_id, state).status == "completed"
+    assert store.get_job(job_id)["last_full_check_at"] == 1000.0
+    assert [event["message"] for event in store.get_events(job_id)] == [
+        "Full check: re-reading all folders (scheduled every 24 h)"
+    ]
+
+    clock[0] += 3600
+    assert run_migration(store, job_id, state).status == "completed"
+    assert store.get_job(job_id)["last_full_check_at"] == 1000.0
+    assert store.get_events(job_id)[0]["message"] == "Quick check: only changes since the last run were read"
+
+    clock[0] += 1
+    assert (
+        run_migration(store, job_id, state, Options(full_check_hours=0, verify=False)).status == "completed"
+    )
+    assert store.get_job(job_id)["last_full_check_at"] == clock[0]
+    assert (
+        store.get_events(job_id)[0]["message"] == "Full check: re-reading all folders (scheduled every 0 h)"
+    )
+
+
+def test_full_check_timestamp_is_not_updated_for_paused_cancelled_or_failed_runs(tmp_path):
+    for reason, expected in (("pause", "paused"), ("cancel", "cancelled"), ("failed", "failed")):
+        store, job_id = make_store(tmp_path / reason)
+        state = FakeMailState({"INBOX": []})
+        source_factory, dest_factory = factories(state)
+        control = RunControl()
+        if reason == "failed":
+            control.abort(RuntimeError("stop"))
+        else:
+            control.stop(reason)
+        migration = MailMigration(
+            store,
+            job_id,
+            make_config(),
+            control,
+            source_factory=source_factory,
+            dest_factory=dest_factory,
+        )
+
+        assert migration.run().status == expected
+        assert store.get_job(job_id)["last_full_check_at"] is None
+
+
+def test_completed_with_errors_counts_as_a_successful_full_check(tmp_path):
+    store, job_id = make_store(tmp_path)
+    state = FakeMailState({"INBOX": [FakeMail("mid:a", b"a", ["INBOX"])]})
+    state.upload_fail_after["mid:a"] = 0
+
+    assert run_migration(store, job_id, state).status == "completed_with_errors"
+    assert store.get_job(job_id)["last_full_check_at"] is not None
 
 
 def test_destination_preseeded_by_other_tool_copies_only_missing(tmp_path):

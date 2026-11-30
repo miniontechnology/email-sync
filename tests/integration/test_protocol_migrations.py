@@ -9,7 +9,7 @@ from imapclient import IMAPClient
 
 from emailsync import db
 from emailsync.connectors.dav import DavClient
-from emailsync.connectors.imap import ssl_context
+from emailsync.connectors.imap import ImapConnection, ssl_context
 from emailsync.connectors.jmap import MAIL, JmapClient, flags_to_keywords, keywords_to_flags
 from emailsync.dav.jmap_dest import JmapDavDestination
 from emailsync.dav.pipeline import DavDestination, DavMigration
@@ -521,6 +521,84 @@ def test_greenmail_to_stalwart_imap_is_idempotent(tmp_path):
     _assert_destination_count("INBOX", 1)
     _assert_destination_count("Work", 1)
     result, store, job_id = _run_mail(tmp_path, source, destination, store=store, job_id=job_id)
+    assert result.status == "completed", result.error
+    assert store.get_tasks(job_id)[0]["copied"] == 0
+
+
+def test_incremental_imap_index_avoids_known_headers_and_indexes_external_copy(tmp_path, monkeypatch):
+    _clear_stalwart()
+    raw = _raw(f"incremental-{uuid4()}", "incremental")
+    source = _seed_greenmail([("INBOX", raw)])
+    destination = _destination_imap()
+    config = _mail_config(source, destination, workers=1)
+    config.options.verify = False
+    header_reads = []
+    original = ImapConnection.fetch_meta
+
+    def counted(connection, uids, gmail=False):
+        if connection.endpoint.effective_port() == destination.effective_port():
+            header_reads.extend(uids)
+        return original(connection, uids, gmail)
+
+    monkeypatch.setattr(ImapConnection, "fetch_meta", counted)
+    result, store, job_id = _run_mail(tmp_path, source, destination, config=config)
+    assert result.status == "completed", result.error
+
+    header_reads.clear()
+    result, _store, _job = _run_mail(tmp_path, source, destination, config=config, store=store, job_id=job_id)
+    assert result.status == "completed", result.error
+    assert header_reads == []
+
+    duplicate = _raw(f"incremental-external-{uuid4()}", "external")
+    source_conn = _imap(source)
+    destination_conn = _imap(destination)
+    try:
+        source_conn.append("INBOX", duplicate, msg_time=datetime.now(UTC))
+        destination_conn.append("INBOX", duplicate, msg_time=datetime.now(UTC))
+    finally:
+        source_conn.logout()
+        destination_conn.logout()
+
+    result, _store, _job = _run_mail(tmp_path, source, destination, config=config, store=store, job_id=job_id)
+    assert result.status == "completed", result.error
+    assert store.get_tasks(job_id)[0]["copied"] == 0
+    _assert_destination_count("INBOX", 2)
+
+
+def test_incremental_jmap_index_uses_email_changes_and_external_copy(tmp_path, monkeypatch):
+    _clear_stalwart()
+    raw = _raw(f"incremental-jmap-{uuid4()}", "incremental jmap")
+    source = _seed_greenmail([("INBOX", raw)])
+    destination = _destination_jmap()
+    config = _mail_config(source, destination, workers=1)
+    config.options.verify = False
+    full_reads = 0
+    original = JmapClient.iter_email_index
+
+    def counted(client, *args, **kwargs):
+        nonlocal full_reads
+        full_reads += 1
+        yield from original(client, *args, **kwargs)
+
+    monkeypatch.setattr(JmapClient, "iter_email_index", counted)
+    result, store, job_id = _run_mail(tmp_path, source, destination, config=config)
+    assert result.status == "completed", result.error
+    first_read_count = full_reads
+    assert first_read_count >= 1
+
+    result, _store, _job = _run_mail(tmp_path, source, destination, config=config, store=store, job_id=job_id)
+    assert result.status == "completed", result.error
+    assert full_reads == first_read_count
+
+    duplicate = _raw(f"incremental-jmap-external-{uuid4()}", "external jmap")
+    source_conn = _imap(source)
+    try:
+        source_conn.append("INBOX", duplicate, msg_time=datetime.now(UTC))
+    finally:
+        source_conn.logout()
+    _jmap_append(destination, duplicate)
+
+    result, _store, _job = _run_mail(tmp_path, source, destination, config=config, store=store, job_id=job_id)
     assert result.status == "completed", result.error
     assert store.get_tasks(job_id)[0]["copied"] == 0
 

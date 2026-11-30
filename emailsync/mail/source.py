@@ -47,6 +47,8 @@ class ImapSource:
         self.options = options
         self.gmail = gmail
         self.conn = ImapConnection(endpoint)
+        self.cache = None
+        self._cache_validated: dict[str, bool] = {}
 
     def connect(self) -> None:
         self.conn.connect()
@@ -88,6 +90,64 @@ class ImapSource:
 
     def open_scope(self, scope: Scope) -> tuple[int, list[int]]:
         info = self.conn.select(scope.name, readonly=True)
+        cache = self.cache
+        validated = False
+        if cache is not None:
+            previous = cache.folder(scope.name)
+            uidvalidity = info["uidvalidity"]
+            changed_ids = previous and previous.get("uidvalidity") != uidvalidity
+            rebuild = cache.needs_full_rebuild(scope.name) or not previous or changed_ids
+            modseq = info["highestmodseq"]
+            supported = self.conn.condstore and modseq is not None and not info["nomodseq"]
+            if rebuild:
+                if changed_ids:
+                    cache.fallback(scope.name, "folder IDs reset")
+                cache.commit(
+                    scope.name,
+                    uidvalidity=uidvalidity,
+                    highestmodseq=modseq,
+                    replace=True,
+                )
+                cache.mark_rebuilt(scope.name)
+                validated = supported
+            elif (
+                supported
+                and previous.get("highestmodseq") is not None
+                and modseq >= previous["highestmodseq"]
+            ):
+                changed = self.conn.fetch_changed_state(previous["highestmodseq"], gmail=scope.gmail_labels)
+                cache.commit(
+                    scope.name,
+                    uidvalidity=uidvalidity,
+                    highestmodseq=modseq,
+                    items=[
+                        (
+                            str(uid),
+                            None,
+                            {"flags": list(data["flags"]), "labels": data["labels"]},
+                        )
+                        for uid, data in changed.items()
+                    ],
+                )
+                validated = True
+            else:
+                if (
+                    self.conn.condstore
+                    and not info["nomodseq"]
+                    and previous.get("highestmodseq") is not None
+                    and modseq is not None
+                    and modseq < previous["highestmodseq"]
+                ):
+                    cache.fallback(scope.name, "server change counter went backwards")
+                else:
+                    cache.fallback(scope.name, "server doesn't support change tracking")
+                cache.commit(
+                    scope.name,
+                    uidvalidity=uidvalidity,
+                    highestmodseq=modseq,
+                    replace=changed_ids,
+                )
+            self._cache_validated[scope.name] = validated
         since = dt.date.fromisoformat(self.options.since) if self.options.since else None
         return info["uidvalidity"], self.conn.search_uids(since)
 
@@ -126,7 +186,37 @@ class ImapSource:
 
     def fetch_state(self, scope: Scope, uids: list[int]) -> dict[int, SourceState]:
         self.ensure_scope(scope)
-        raw = self.conn.fetch_state(uids, gmail=scope.gmail_labels)
+        cache = self.cache
+        raw = {}
+        missing = list(uids)
+        if cache is not None and self._cache_validated.get(scope.name):
+            items = cache.items(scope.name)
+            missing = []
+            for uid in uids:
+                item = items.get(str(uid))
+                if item is None:
+                    missing.append(uid)
+                else:
+                    raw[uid] = item["data"]
+        if missing:
+            fetched = self.conn.fetch_state(missing, gmail=scope.gmail_labels)
+            raw.update(fetched)
+            if cache is not None:
+                selected = self.conn.selected_info
+                previous = cache.folder(scope.name) or {}
+                cache.commit(
+                    scope.name,
+                    uidvalidity=selected.get("uidvalidity"),
+                    highestmodseq=previous.get("highestmodseq", selected.get("highestmodseq")),
+                    items=[
+                        (
+                            str(uid),
+                            None,
+                            {"flags": list(data["flags"]), "labels": data["labels"]},
+                        )
+                        for uid, data in fetched.items()
+                    ],
+                )
         out = {}
         for uid, data in raw.items():
             flags = data["flags"]

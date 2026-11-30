@@ -5,8 +5,9 @@ import threading
 from collections import defaultdict
 
 from emailsync.connectors.imap import ImapConnection
-from emailsync.connectors.jmap import JmapClient, flags_to_keywords, keywords_to_flags
+from emailsync.connectors.jmap import JmapClient, JmapError, flags_to_keywords, keywords_to_flags
 from emailsync.errors import AuthError, FatalError, PermanentError, wrap
+from emailsync.mail.cache import MailCache
 from emailsync.mail.fingerprint import key_from_jmap, summary_from_headers
 from emailsync.mail.folders import DEFAULT_ROLE_NAMES, Folder
 from emailsync.mail.index import DestIndex
@@ -41,6 +42,7 @@ class ImapDest:
         self.delimiter = "/"
         self.prefix = ""
         self._lock = threading.Lock()
+        self.cache: MailCache | None = None
 
     def connect(self) -> None:
         self.conn.connect()
@@ -124,13 +126,110 @@ class ImapDest:
             return
         selected = self.conn.select(name, readonly=True)
         uids = self.conn.search_uids()
-        for i in range(0, len(uids), INDEX_BATCH):
-            for uid, data in self.conn.fetch_meta(uids[i : i + INDEX_BATCH]).items():
-                key = summary_from_headers(data["header"])["key"]
-                index.add(name, key)
-                if self.options.sync_flags_labels or self.options.two_way:
-                    index.add_ref(key, f"{name}:{selected['uidvalidity']}:{uid}", [name], data["flags"])
+        if self.cache is None:
+            for i in range(0, len(uids), INDEX_BATCH):
+                for uid, data in self.conn.fetch_meta(uids[i : i + INDEX_BATCH]).items():
+                    key = summary_from_headers(data["header"])["key"]
+                    index.add(name, key)
+                    if self.options.sync_flags_labels or self.options.two_way:
+                        index.add_ref(key, f"{name}:{selected['uidvalidity']}:{uid}", [name], data["flags"])
+        else:
+            self._index_cached_folder(name, selected, uids, index)
         index.mark_indexed(name)
+
+    def _index_cached_folder(self, name: str, selected: dict, uids: list[int], index: DestIndex) -> None:
+        cache = self.cache
+        previous = cache.folder(name)
+        cached = cache.items(name)
+        uidvalidity = selected["uidvalidity"]
+        reset = previous is not None and previous.get("uidvalidity") != uidvalidity
+        rebuild = cache.needs_full_rebuild(name) or previous is None or reset
+        items = []
+        if rebuild:
+            if reset:
+                cache.fallback(name, "folder IDs reset")
+            for start in range(0, len(uids), INDEX_BATCH):
+                for uid, data in self.conn.fetch_meta(uids[start : start + INDEX_BATCH]).items():
+                    key = summary_from_headers(data["header"])["key"]
+                    items.append((str(uid), key, {"flags": list(data["flags"])}))
+            cache.commit(
+                name,
+                uidvalidity=uidvalidity,
+                highestmodseq=selected["highestmodseq"],
+                items=items,
+                replace=True,
+            )
+            cache.mark_rebuilt(name)
+            cached = {item: {"match_key": match_key, "data": data} for item, match_key, data in items}
+        else:
+            present = {str(uid) for uid in uids}
+            deleted = set(cached) - present
+            known = set(cached) & present
+            new_uids = [uid for uid in uids if str(uid) not in cached]
+            for start in range(0, len(new_uids), INDEX_BATCH):
+                for uid, data in self.conn.fetch_meta(new_uids[start : start + INDEX_BATCH]).items():
+                    key = summary_from_headers(data["header"])["key"]
+                    items.append((str(uid), key, {"flags": list(data["flags"])}))
+
+            retained = [int(uid) for uid in known]
+            modseq = selected["highestmodseq"]
+            old_modseq = previous.get("highestmodseq")
+            changed_tracking = (
+                self.conn.condstore
+                and modseq is not None
+                and not selected["nomodseq"]
+                and old_modseq is not None
+                and modseq >= old_modseq
+            )
+            if retained and changed_tracking:
+                changed = self.conn.fetch_changed_state(old_modseq)
+                new_keys = {item: match_key for item, match_key, _data in items}
+                for uid, data in changed.items():
+                    if str(uid) in present:
+                        match_key = (
+                            cached[str(uid)]["match_key"] if str(uid) in cached else new_keys.get(str(uid))
+                        )
+                        if match_key is not None:
+                            items.append((str(uid), match_key, {"flags": list(data["flags"])}))
+            elif retained:
+                if (
+                    self.conn.condstore
+                    and not selected["nomodseq"]
+                    and modseq is not None
+                    and old_modseq is not None
+                    and modseq < old_modseq
+                ):
+                    cache.fallback(name, "server change counter went backwards")
+                else:
+                    cache.fallback(name, "server doesn't support change tracking")
+                changed = self.conn.fetch_state(retained)
+                for uid, data in changed.items():
+                    items.append((str(uid), cached[str(uid)]["match_key"], {"flags": list(data["flags"])}))
+            cache.commit(
+                name,
+                uidvalidity=uidvalidity,
+                highestmodseq=modseq,
+                items=items,
+                deleted=deleted,
+            )
+            for item in deleted:
+                cached.pop(item, None)
+            for item, match_key, data in items:
+                cached[item] = {"match_key": match_key, "data": data}
+
+        for uid in uids:
+            item = cached.get(str(uid))
+            if item is None:
+                continue
+            key = item["match_key"]
+            index.add(name, key)
+            if self.options.sync_flags_labels or self.options.two_way:
+                index.add_ref(
+                    key,
+                    f"{name}:{uidvalidity}:{uid}",
+                    [name],
+                    item["data"].get("flags", ()),
+                )
 
     def index_all(self, index: DestIndex) -> None:
         self.refresh_folders()
@@ -142,8 +241,39 @@ class ImapDest:
         refs = []
         for name in folders:
             uid = self.conn.append(name, raw, flags, internaldate)
+            if uid and self.cache is not None:
+                try:
+                    validity, message_uid = (int(part) for part in uid.split(":", 1))
+                except (TypeError, ValueError):
+                    pass
+                else:
+                    cached_folder = self.cache.folder(name)
+                    if cached_folder and cached_folder.get("uidvalidity") == validity:
+                        self.cache.commit(
+                            name,
+                            uidvalidity=validity,
+                            highestmodseq=cached_folder.get("highestmodseq"),
+                            items=[(str(message_uid), key, {"flags": list(flags)})],
+                        )
             refs.append(f"{name}:{uid}" if uid else f"{name}:?")
         return ";".join(refs)
+
+    def cache_uploaded_ref(self, refs: str, key: str, flags=()) -> None:
+        if self.cache is None:
+            return
+        for ref in str(refs or "").split(";"):
+            try:
+                folder, validity, uid = self._parse_ref(ref)
+            except PermanentError:
+                continue
+            cached_folder = self.cache.folder(folder)
+            if cached_folder and cached_folder.get("uidvalidity") == validity:
+                self.cache.commit(
+                    folder,
+                    uidvalidity=validity,
+                    highestmodseq=cached_folder.get("highestmodseq"),
+                    items=[(str(uid), key, {"flags": list(flags)})],
+                )
 
     def fetch_raw(self, ref: str) -> bytes:
         folder, validity, uid = self._parse_ref(ref)
@@ -327,6 +457,7 @@ class JmapDest:
         self.id_to_path: dict[str, str] = {}
         self.role_to_path: dict[str, str] = {}
         self._lock = threading.Lock()
+        self.cache: MailCache | None = None
 
     def connect(self) -> None:
         self.client.connect()
@@ -393,14 +524,99 @@ class JmapDest:
 
     def index_all(self, index: DestIndex) -> None:
         self.refresh_folders()
-        for obj in self.client.iter_email_index():
-            key = key_from_jmap(obj)
-            paths = [self.id_to_path[m] for m in (obj.get("mailboxIds") or {}) if m in self.id_to_path]
-            for p in paths:
-                index.add(p, key)
-            index.add_ref(key, obj["id"], paths, keywords_to_flags(obj.get("keywords") or {}))
+        if self.cache is None:
+            for obj in self.client.iter_email_index():
+                key = key_from_jmap(obj)
+                paths = [self.id_to_path[m] for m in (obj.get("mailboxIds") or {}) if m in self.id_to_path]
+                for p in paths:
+                    index.add(p, key)
+                index.add_ref(key, obj["id"], paths, keywords_to_flags(obj.get("keywords") or {}))
+        else:
+            self._index_cached_all(index)
         for p in self.path_to_id:
             index.mark_indexed(p)
+
+    def _index_cached_all(self, index: DestIndex) -> None:
+        cache = self.cache
+        previous = cache.folder("*")
+        rebuild = cache.needs_full_rebuild("*") or previous is None or not previous.get("token")
+        if not rebuild:
+            since_state = previous["token"]
+            current_state = since_state
+            created = set()
+            updated = set()
+            destroyed = set()
+            try:
+                while True:
+                    changes = self.client.email_changes(current_state)
+                    if not isinstance(changes, dict) or not isinstance(changes.get("newState"), str):
+                        raise JmapError("JMAP Email/changes returned an invalid state")
+                    next_state = changes["newState"]
+                    if changes.get("hasMoreChanges") and next_state == current_state:
+                        raise JmapError("JMAP Email/changes did not advance its state")
+                    for field, target in (
+                        ("created", created),
+                        ("updated", updated),
+                        ("destroyed", destroyed),
+                    ):
+                        values = changes.get(field) or ()
+                        if not isinstance(values, (list, tuple)):
+                            raise JmapError("JMAP Email/changes returned invalid IDs")
+                        target.update(values)
+                    current_state = next_state
+                    if not changes.get("hasMoreChanges"):
+                        break
+            except JmapError:
+                cache.fallback("*", "JMAP server couldn't list changes")
+                rebuild = True
+            else:
+                changed = sorted((created | updated) - destroyed)
+                items = []
+                for obj in self.client.get_email_index(changed):
+                    items.append(
+                        (
+                            obj["id"],
+                            key_from_jmap(obj),
+                            {
+                                "mailboxIds": obj.get("mailboxIds") or {},
+                                "keywords": obj.get("keywords") or {},
+                            },
+                        )
+                    )
+                cache.commit(
+                    "*",
+                    token=current_state,
+                    items=items,
+                    deleted=destroyed,
+                )
+        if rebuild:
+            state = self.client.email_state()
+            items = [
+                (
+                    obj["id"],
+                    key_from_jmap(obj),
+                    {
+                        "mailboxIds": obj.get("mailboxIds") or {},
+                        "keywords": obj.get("keywords") or {},
+                    },
+                )
+                for obj in self.client.iter_email_index()
+            ]
+            cache.commit("*", token=state, items=items, replace=True)
+            cache.mark_rebuilt("*")
+
+        for email_id, item in cache.items("*").items():
+            key = item["match_key"]
+            data = item["data"]
+            paths = [self.id_to_path[mid] for mid in (data.get("mailboxIds") or {}) if mid in self.id_to_path]
+            for path in paths:
+                index.add(path, key)
+            index.add_ref(
+                key,
+                email_id,
+                paths,
+                keywords_to_flags(data.get("keywords") or {}),
+            )
 
     def _ids(self, folders: list[str]) -> list[str]:
         missing = [f for f in folders if f not in self.path_to_id]

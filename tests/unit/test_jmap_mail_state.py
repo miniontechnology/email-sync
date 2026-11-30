@@ -121,3 +121,47 @@ def test_email_index_requests_keywords_property():
     finally:
         client.close()
     assert "keywords" in calls[1][1]["properties"]
+
+
+def test_incremental_email_helpers_use_the_mail_index_properties(monkeypatch):
+    client = JmapClient(Endpoint("jmap", url="https://jmap.example.test"))
+    client.account_id = "account"
+    client.max_objects_in_get = 1
+    calls = []
+
+    def call(method_calls):
+        name, args, _tag = method_calls[0]
+        calls.append((name, args))
+        if name == "Email/get" and args.get("ids") == []:
+            return [["Email/get", {"state": "S0", "list": []}, "state"]]
+        if name == "Email/changes":
+            return [
+                [
+                    "Email/changes",
+                    {
+                        "created": ["email-1"],
+                        "updated": [],
+                        "destroyed": [],
+                        "newState": "S1",
+                        "hasMoreChanges": False,
+                    },
+                    "changes",
+                ]
+            ]
+        return [["Email/get", {"list": [{"id": args["ids"][0]}]}, "get"]]
+
+    monkeypatch.setattr(client, "call", call)
+    try:
+        assert client.email_state() == "S0"
+        changes = client.email_changes("S0")
+        assert changes["newState"] == "S1"
+        assert [item["id"] for item in client.get_email_index(["email-1", "email-2"])] == [
+            "email-1",
+            "email-2",
+        ]
+    finally:
+        client.close()
+
+    assert calls[0][1]["ids"] == []
+    assert calls[1][1]["sinceState"] == "S0"
+    assert all("keywords" in args["properties"] for name, args in calls[2:] if name == "Email/get")

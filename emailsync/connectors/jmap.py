@@ -15,6 +15,16 @@ CONTACTS = "urn:ietf:params:jmap:contacts"
 CALENDARS = "urn:ietf:params:jmap:calendars"
 CONTACTS_PARSE = "urn:ietf:params:jmap:contacts:parse"
 CALENDARS_PARSE = "urn:ietf:params:jmap:calendars:parse"
+EMAIL_INDEX_PROPERTIES = [
+    "id",
+    "messageId",
+    "mailboxIds",
+    "keywords",
+    "sentAt",
+    "from",
+    "to",
+    "subject",
+]
 
 FLAG_TO_KEYWORD = {
     "\\seen": "$seen",
@@ -217,7 +227,6 @@ class JmapClient:
         """Yield every email's identity fields, paging through Email/query."""
         page = min(page or self.max_objects_in_get, self.max_objects_in_get)
         position = 0
-        props = ["id", "messageId", "mailboxIds", "keywords", "sentAt", "from", "to", "subject"]
         while True:
             resp = self.call(
                 [
@@ -236,7 +245,7 @@ class JmapClient:
                         "Email/get",
                         {
                             "accountId": self.account_id,
-                            "properties": props,
+                            "properties": EMAIL_INDEX_PROPERTIES,
                             "#ids": {"resultOf": "q", "name": "Email/query", "path": "/ids"},
                         },
                         "g",
@@ -248,6 +257,51 @@ class JmapClient:
             if len(ids) < page:
                 return
             position += len(ids)
+
+    def email_state(self) -> str:
+        response = self.call(
+            [
+                [
+                    "Email/get",
+                    {"accountId": self.account_id, "ids": [], "properties": ["id"]},
+                    "state",
+                ]
+            ]
+        )
+        return response[0][1]["state"]
+
+    def email_changes(self, since_state: str) -> dict:
+        response = self.call(
+            [
+                [
+                    "Email/changes",
+                    {
+                        "accountId": self.account_id,
+                        "sinceState": since_state,
+                        "maxChanges": self.max_objects_in_get,
+                    },
+                    "changes",
+                ]
+            ]
+        )
+        return response[0][1]
+
+    def get_email_index(self, ids):
+        for start in range(0, len(ids), self.max_objects_in_get):
+            response = self.call(
+                [
+                    [
+                        "Email/get",
+                        {
+                            "accountId": self.account_id,
+                            "ids": ids[start : start + self.max_objects_in_get],
+                            "properties": EMAIL_INDEX_PROPERTIES,
+                        },
+                        "get",
+                    ]
+                ]
+            )
+            yield from response[0][1].get("list", [])
 
     def import_email(
         self, blob_id: str, mailbox_ids: list[str], keywords: dict, received_at: str | None

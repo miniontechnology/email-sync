@@ -10,6 +10,7 @@ from emailsync import db
 from emailsync.errors import AuthError, FatalError, ReauthRequired, wrap
 from emailsync.jobs.control import RunControl, TaskResult
 from emailsync.jobs.retry import retry_call
+from emailsync.mail.cache import MailCache
 from emailsync.mail.dest import make_dest
 from emailsync.mail.index import DestIndex
 from emailsync.mail.source import SourceState, make_source
@@ -680,12 +681,56 @@ class MailMigration:
         finally:
             dest.close()
 
+    def _remember_cached_destinations(self):
+        remember = getattr(self._coordinator_dest, "cache_uploaded_ref", None)
+        if not remember:
+            return
+        for row in self.store.ledger_items(self.job_id, "mail", limit=None):
+            if row["status"] not in db.SETTLED or not row.get("dest_ref"):
+                continue
+            info = row.get("info") or {}
+            if isinstance(info, str):
+                try:
+                    info = json.loads(info)
+                except json.JSONDecodeError:
+                    info = {}
+            remember(row["dest_ref"], row.get("match_key") or "", info.get("flags") or ())
+
     def run(self) -> TaskResult:
         self._run_started_at = time.time()
+        job = self.store.get_job(self.job_id) or {}
+        hours = self.options.full_check_hours
+        last_full_check = job.get("last_full_check_at")
+        self._full_check = (
+            not last_full_check or hours == 0 or self._run_started_at - last_full_check >= hours * 3600
+        )
+        self._say(
+            f"Full check: re-reading all folders (scheduled every {hours} h)"
+            if self._full_check
+            else "Quick check: only changes since the last run were read"
+        )
         self.store.reset_task(self.job_id, "mail", "running")
         self.progress.flush(force=True)
         self._coordinator_source = self.source_factory(self.config.endpoints["mail"]["source"], self.options)
         self._coordinator_dest = self.dest_factory(self.config.endpoints["mail"]["dest"], self.options)
+        unsupported_fallback_logged = set()
+
+        def cache_log(message):
+            reason = "server doesn't support change tracking"
+            if reason in message:
+                if reason in unsupported_fallback_logged:
+                    return
+                unsupported_fallback_logged.add(reason)
+            self._say(message)
+
+        for obj, side in (
+            (self._coordinator_source, "source"),
+            (self._coordinator_dest, "dest"),
+        ):
+            try:
+                obj.cache = MailCache(self.store, self.job_id, side, full=self._full_check, log=cache_log)
+            except AttributeError:
+                pass
         workers = []
         try:
             self.progress.set_message("Connecting to source and destination")
@@ -776,6 +821,7 @@ class MailMigration:
                             continue
                 for thread in workers:
                     thread.join()
+            self._remember_cached_destinations()
             if baseline_after_copy and not self.control.stopped and not self.control.aborted:
                 reconciler.reconcile(baseline=True)
                 self.store.update_job(self.job_id, twoway_baseline_at=time.time())
@@ -809,6 +855,8 @@ class MailMigration:
                 message=error or self.progress.message,
                 finished_at=time.time(),
             )
+            if self._full_check and status in ("completed", "completed_with_errors"):
+                self.store.update_job(self.job_id, last_full_check_at=self._run_started_at)
             return TaskResult(status, error)
         except (AuthError, FatalError) as exc:
             error = str(exc)

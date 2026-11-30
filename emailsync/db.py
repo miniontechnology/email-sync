@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     finished_at REAL,
     next_run_at REAL,
     run_count INTEGER NOT NULL DEFAULT 0,
+    last_full_check_at REAL,
     twoway_baseline_at REAL,
     pending_deletions TEXT,
     approved_deletions TEXT
@@ -152,6 +153,26 @@ CREATE TABLE IF NOT EXISTS job_notify_state (
     last_status TEXT,
     success_notified INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS mail_cache_folders (
+    job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    side TEXT NOT NULL CHECK(side IN ('source', 'dest')),
+    folder TEXT NOT NULL,
+    uidvalidity INTEGER,
+    highestmodseq INTEGER,
+    token TEXT,
+    PRIMARY KEY (job_id, side, folder)
+);
+CREATE TABLE IF NOT EXISTS mail_cache_items (
+    job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    side TEXT NOT NULL CHECK(side IN ('source', 'dest')),
+    folder TEXT NOT NULL,
+    item TEXT NOT NULL,
+    match_key TEXT,
+    data TEXT NOT NULL,
+    PRIMARY KEY (job_id, side, folder, item),
+    FOREIGN KEY (job_id, side, folder)
+        REFERENCES mail_cache_folders(job_id, side, folder) ON DELETE CASCADE
+);
 """
 
 # Ledger statuses
@@ -196,6 +217,7 @@ class Store:
                         conn.execute("ALTER TABLE tasks ADD COLUMN twoway_baseline_at REAL")
             job_columns = {row["name"] for row in conn.execute("PRAGMA table_info(jobs)")}
             for column, declaration in (
+                ("last_full_check_at", "REAL"),
                 ("twoway_baseline_at", "REAL"),
                 ("pending_deletions", "TEXT"),
                 ("approved_deletions", "TEXT"),
@@ -759,6 +781,8 @@ class Store:
 
     def ledger_reset(self, job_id: int, kind: str | None = None) -> None:
         with self.write() as conn:
+            conn.execute("DELETE FROM mail_cache_items WHERE job_id=?", (job_id,))
+            conn.execute("DELETE FROM mail_cache_folders WHERE job_id=?", (job_id,))
             if kind is None:
                 conn.execute("DELETE FROM ledger WHERE job_id=?", (job_id,))
                 conn.execute("DELETE FROM mail_pairs WHERE job_id=?", (job_id,))
@@ -782,6 +806,82 @@ class Store:
                     (job_id, kind),
                 )
                 _clear_deletions_conn(conn, job_id, kind)
+
+    def get_mail_cache_folder(self, job_id: int, side: str, folder: str) -> dict | None:
+        rows = self.query(
+            "SELECT * FROM mail_cache_folders WHERE job_id=? AND side=? AND folder=?",
+            (job_id, side, folder),
+        )
+        return dict(rows[0]) if rows else None
+
+    def get_mail_cache_items(self, job_id: int, side: str, folder: str) -> dict[str, dict]:
+        rows = self.query(
+            "SELECT item, match_key, data FROM mail_cache_items WHERE job_id=? AND side=? AND folder=?",
+            (job_id, side, folder),
+        )
+        items = {}
+        for row in rows:
+            try:
+                data = json.loads(row["data"])
+            except (TypeError, json.JSONDecodeError):
+                data = {}
+            items[str(row["item"])] = {"match_key": row["match_key"], "data": data}
+        return items
+
+    def commit_mail_cache(
+        self,
+        job_id: int,
+        side: str,
+        folder: str,
+        *,
+        uidvalidity: int | None = None,
+        highestmodseq: int | None = None,
+        token: str | None = None,
+        items: Iterable[tuple[str, str | None, dict]] = (),
+        deleted: Iterable[str] = (),
+        replace: bool = False,
+    ) -> None:
+        rows = [
+            (job_id, side, folder, str(item), match_key, json.dumps(data)) for item, match_key, data in items
+        ]
+        deleted = [(job_id, side, folder, str(item)) for item in deleted]
+        with self.write() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO mail_cache_folders(job_id, side, folder) VALUES (?,?,?)",
+                (job_id, side, folder),
+            )
+            if replace:
+                conn.execute(
+                    "DELETE FROM mail_cache_items WHERE job_id=? AND side=? AND folder=?",
+                    (job_id, side, folder),
+                )
+            elif deleted:
+                conn.executemany(
+                    "DELETE FROM mail_cache_items WHERE job_id=? AND side=? AND folder=? AND item=?",
+                    deleted,
+                )
+            if rows:
+                conn.executemany(
+                    "INSERT INTO mail_cache_items(job_id, side, folder, item, match_key, data) "
+                    "VALUES (?,?,?,?,?,?) ON CONFLICT(job_id, side, folder, item) DO UPDATE SET "
+                    "match_key=excluded.match_key, data=excluded.data",
+                    rows,
+                )
+            conn.execute(
+                "INSERT INTO mail_cache_folders(job_id, side, folder, uidvalidity, highestmodseq, token) "
+                "VALUES (?,?,?,?,?,?) ON CONFLICT(job_id, side, folder) DO UPDATE SET "
+                "uidvalidity=excluded.uidvalidity, highestmodseq=excluded.highestmodseq, token=excluded.token",
+                (job_id, side, folder, uidvalidity, highestmodseq, token),
+            )
+
+    def clear_mail_cache(self, job_id: int, side: str | None = None) -> None:
+        with self.write() as conn:
+            if side is None:
+                conn.execute("DELETE FROM mail_cache_items WHERE job_id=?", (job_id,))
+                conn.execute("DELETE FROM mail_cache_folders WHERE job_id=?", (job_id,))
+            else:
+                conn.execute("DELETE FROM mail_cache_items WHERE job_id=? AND side=?", (job_id, side))
+                conn.execute("DELETE FROM mail_cache_folders WHERE job_id=? AND side=?", (job_id, side))
 
     def pairs_get_all(self, job_id: int) -> dict[str, dict]:
         rows = self.query("SELECT * FROM mail_pairs WHERE job_id=?", (job_id,))
