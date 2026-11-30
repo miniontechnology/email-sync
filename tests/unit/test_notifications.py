@@ -1,0 +1,531 @@
+import json
+from datetime import datetime
+
+import pytest
+from fastapi.testclient import TestClient
+
+from emailsync.config import Settings
+from emailsync.crypto import SecretBox
+from emailsync.db import Store
+from emailsync.jobs.control import TaskResult
+from emailsync.jobs.manager import JobManager
+from emailsync.notify import channels
+from emailsync.notify.dispatcher import (
+    BACKOFF_SECONDS,
+    NotificationDispatcher,
+    _latest_digest_slot,
+    _payload,
+)
+from emailsync.notify.events import decide
+from emailsync.notify.settings import (
+    ENV_FIELDS,
+    NotificationSettings,
+    load_notification_settings,
+    save_notification_settings,
+)
+from emailsync.options import Endpoint, JobConfig, Options
+from emailsync.web.app import create_app
+
+
+def _store(tmp_path):
+    settings = Settings(tmp_path, "notification-test-key", 2, False, "INFO")
+    store = Store(settings.db_path)
+    secretbox = SecretBox.from_settings(settings.secret_key, settings.data_dir)
+    return settings, store, secretbox
+
+
+def _clear_notification_env(monkeypatch):
+    for variable in ENV_FIELDS.values():
+        monkeypatch.delenv(variable, raising=False)
+
+
+def _job_config(*, notify=True, interval=0):
+    return JobConfig(
+        "Notification test",
+        {
+            "mail": {
+                "source": Endpoint("gmail", host="imap.example.test", username="alice"),
+                "dest": Endpoint("jmap", url="https://jmap.example.test", username="alice"),
+            },
+            "contacts": {"source": None, "dest": None},
+            "calendars": {"source": None, "dest": None},
+        },
+        Options(notify=notify, sync_interval_minutes=interval),
+    )
+
+
+def test_decide_failure_streak_recovery_and_success_modes():
+    settings = NotificationSettings()
+    state = {"last_status": None, "success_notified": False}
+    assert decide(state, "failed", False, True, settings) == "failed"
+    state["last_status"] = "failed"
+    assert decide(state, "failed", False, True, settings) is None
+    assert decide(state, "completed", False, True, settings) == "recovered"
+
+    settings.on_success = "off"
+    assert (
+        decide({"last_status": None, "success_notified": False}, "completed", False, False, settings) is None
+    )
+    settings.on_success = "every"
+    assert (
+        decide({"last_status": None, "success_notified": True}, "completed", False, True, settings)
+        == "completed"
+    )
+    settings.on_success = "milestones"
+    assert (
+        decide({"last_status": None, "success_notified": False}, "completed", False, True, settings)
+        == "completed"
+    )
+    assert decide({"last_status": None, "success_notified": True}, "completed", False, True, settings) is None
+    assert (
+        decide({"last_status": None, "success_notified": True}, "completed", False, False, settings)
+        == "completed"
+    )
+
+
+def test_decide_review_pause_cancel_and_errors():
+    settings = NotificationSettings()
+    state = {"last_status": None, "success_notified": False}
+    assert decide(state, "paused", True, False, settings) == "review"
+    assert decide(state, "paused", False, False, settings) is None
+    assert decide(state, "cancelled", True, False, settings) is None
+    assert decide(state, "completed_with_errors", False, False, settings) == "completed_with_errors"
+    settings.on_review = False
+    settings.on_errors = False
+    assert decide(state, "paused", True, False, settings) is None
+    assert decide(state, "completed_with_errors", False, False, settings) is None
+
+
+def test_notification_settings_encrypt_secrets_and_apply_env_overrides(tmp_path):
+    _settings, store, secretbox = _store(tmp_path)
+    settings = NotificationSettings(
+        smtp_host="saved.smtp",
+        smtp_password="smtp-secret",
+        webhook_url="https://saved.example.test/hook",
+        webhook_header_value="header-secret",
+    )
+    save_notification_settings(store, secretbox, settings)
+    stored = store.get_setting("notifications")
+    assert "smtp-secret" not in stored
+    assert "header-secret" not in stored
+    assert "secrets_enc" in json.loads(stored)
+    loaded = load_notification_settings(store, secretbox, environ={})
+    assert loaded.smtp_password == "smtp-secret"
+    assert loaded.webhook_header_value == "header-secret"
+
+    overridden = load_notification_settings(
+        store,
+        secretbox,
+        environ={
+            "EMAIL_SYNC_SMTP_HOST": "env.smtp",
+            "EMAIL_SYNC_SMTP_PORT": "2525",
+            "EMAIL_SYNC_WEBHOOK_URL": "https://env.example.test/hook",
+        },
+    )
+    assert overridden.smtp_host == "env.smtp"
+    assert overridden.smtp_port == 2525
+    assert overridden.webhook_url == "https://env.example.test/hook"
+    assert overridden.email_enabled is True
+    assert overridden.webhook_enabled is True
+    assert overridden.env_overrides == {"smtp_host", "smtp_port", "webhook_url"}
+
+
+def test_digest_slots_and_first_enable_does_not_send(tmp_path, monkeypatch):
+    _clear_notification_env(monkeypatch)
+    _settings, store, secretbox = _store(tmp_path)
+    daily_time = datetime(2025, 1, 8, 9, 0).astimezone()
+    assert _latest_digest_slot(daily_time, "daily", "08:00", 0).hour == 8
+    weekly = _latest_digest_slot(daily_time, "weekly", "08:00", 0)
+    assert weekly.weekday() == 0
+    assert weekly.hour == 8
+
+    notification_settings = NotificationSettings(
+        digest="daily",
+        webhook_enabled=True,
+        webhook_url="https://hook.example.test",
+        last_digest_at=None,
+    )
+    save_notification_settings(store, secretbox, notification_settings)
+    dispatcher = NotificationDispatcher(store, secretbox, sender=lambda *_args: None)
+    dispatcher.run_once(daily_time.timestamp())
+    assert store.list_notifications() == []
+    saved = load_notification_settings(store, secretbox, environ={})
+    assert saved.last_digest_at == pytest.approx(daily_time.timestamp())
+
+    included_id = store.create_job("Included", {"options": {"notify": True}}, None)
+    excluded_id = store.create_job("Excluded", {"options": {"notify": False}}, None)
+    store.update_job(included_id, status="completed", finished_at=daily_time.timestamp())
+    store.update_job(excluded_id, status="failed")
+    notification_settings.last_digest_at = datetime(2025, 1, 7, 9, 0).astimezone().timestamp()
+    save_notification_settings(store, secretbox, notification_settings)
+    dispatcher.run_once(datetime(2025, 1, 8, 9, 1).astimezone().timestamp())
+    rows = store.list_notifications()
+    assert len(rows) == 1
+    assert rows[0]["kind"] == "digest"
+    assert rows[0]["payload"]["event"] == "digest"
+    assert [job["id"] for job in rows[0]["payload"]["jobs"]] == [included_id]
+    assert rows[0]["payload"]["title"] == "Daily summary: 1 OK, 0 failed, 0 needs review"
+    assert rows[0]["payload"]["jobs"][0]["last_finished_at"]
+    assert rows[0]["payload"]["jobs"][0]["counts"] == {}
+
+
+def test_dispatcher_success_backoff_terminal_failure_and_restart(tmp_path, monkeypatch):
+    _clear_notification_env(monkeypatch)
+    _settings, store, secretbox = _store(tmp_path)
+    save_notification_settings(store, secretbox, NotificationSettings())
+    job_id = store.create_job("Retry job", {"options": {"notify": True}}, None)
+    calls = []
+
+    def failing_sender(_settings, channel, payload):
+        calls.append((channel, payload["event"]))
+        raise RuntimeError("do not persist this error text")
+
+    notification_id = store.enqueue_notification(
+        "event", job_id, "webhook", "failed", {"event": "failed"}, now=1000
+    )
+    dispatcher = NotificationDispatcher(store, secretbox, sender=failing_sender)
+    current = 1000
+    for attempt in range(1, 7):
+        dispatcher.run_once(current)
+        row = next(item for item in store.list_notifications() if item["id"] == notification_id)
+        assert row["attempts"] == attempt
+        if attempt < 6:
+            delay = BACKOFF_SECONDS[attempt - 1]
+            assert row["next_attempt_at"] == current + delay
+            dispatcher.run_once(current + delay - 1)
+            assert len(calls) == attempt
+            current += delay
+    row = next(item for item in store.list_notifications() if item["id"] == notification_id)
+    assert row["status"] == "failed"
+    assert row["attempts"] == 6
+    assert row["last_error"] == "webhook delivery failed (RuntimeError)"
+    assert len(calls) == 6
+    events = store.get_events(job_id)
+    assert any("failed after 6 attempts" in item["message"] for item in events)
+
+    pending_id = store.enqueue_notification(
+        "event", job_id, "webhook", "completed", {"event": "completed"}, now=current + 1
+    )
+    restarted = NotificationDispatcher(
+        store, secretbox, sender=lambda *_args: calls.append(("webhook", "completed"))
+    )
+    restarted.run_once(current + 1)
+    pending = next(item for item in store.list_notifications() if item["id"] == pending_id)
+    assert pending["status"] == "sent"
+    assert pending["attempts"] == 1
+    assert calls[-1] == ("webhook", "completed")
+
+
+def test_webhook_bodies_headers_and_http_status(tmp_path, monkeypatch):
+    payload = {
+        "event": "failed",
+        "title": "Import failed",
+        "text": "failed text",
+        "job": {"id": 1},
+    }
+    common = {"webhook_header_name": "X-Secret", "webhook_header_value": "secret"}
+    for format_name in ("json", "homeassistant"):
+        settings = NotificationSettings(webhook_format=format_name, **common)
+        request = channels.webhook_request(settings, payload)
+        assert request["json"] == payload
+        assert request["headers"]["X-Secret"] == "secret"
+
+    ntfy = channels.webhook_request(NotificationSettings(webhook_format="ntfy", **common), payload)
+    assert ntfy["content"] == "failed text"
+    assert ntfy["headers"]["Priority"] == "high"
+    assert ntfy["headers"]["Title"] == "Import failed"
+    assert ntfy["headers"]["X-Secret"] == "secret"
+    assert channels.webhook_request(NotificationSettings(webhook_format="discord"), payload)["json"] == {
+        "content": "failed text"
+    }
+    assert channels.webhook_request(NotificationSettings(webhook_format="slack"), payload)["json"] == {
+        "text": "failed text"
+    }
+
+    captured = {}
+
+    class Response:
+        def raise_for_status(self):
+            return None
+
+    def fake_post(url, **kwargs):
+        captured.update(url=url, **kwargs)
+        return Response()
+
+    monkeypatch.setattr(channels.httpx, "post", fake_post)
+    channels.send_webhook(
+        NotificationSettings(webhook_url="https://hook.example.test", webhook_format="discord", **common),
+        payload,
+    )
+    assert captured["timeout"] == 15
+    assert captured["json"] == {"content": "failed text"}
+    assert captured["headers"]["X-Secret"] == "secret"
+
+
+def test_email_starttls_login_recipients_and_ssl(tmp_path, monkeypatch):
+    sent = []
+
+    class FakeSMTP:
+        def __init__(self, *args, **kwargs):
+            sent.append(("connect", args, kwargs))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def ehlo(self):
+            sent.append(("ehlo",))
+
+        def starttls(self, **kwargs):
+            sent.append(("starttls", kwargs))
+
+        def login(self, username, password):
+            sent.append(("login", username, password))
+
+        def sendmail(self, sender, recipients, message):
+            sent.append(("sendmail", sender, recipients, message))
+
+    monkeypatch.setattr(channels.smtplib, "SMTP", FakeSMTP)
+    settings = NotificationSettings(
+        smtp_host="smtp.example.test",
+        smtp_port=587,
+        smtp_security="starttls",
+        smtp_username="alice",
+        smtp_password="smtp-secret",
+        email_from="sync@example.test",
+        email_to="first@example.test, second@example.test",
+    )
+    channels.send_email(
+        settings,
+        {
+            "event": "failed",
+            "title": "Import failed",
+            "text": "Migration failed",
+            "job": {"name": "Migration", "status": "failed"},
+        },
+    )
+    assert any(call[0] == "starttls" for call in sent)
+    assert ("login", "alice", "smtp-secret") in sent
+    mail_call = next(call for call in sent if call[0] == "sendmail")
+    assert mail_call[1] == "sync@example.test"
+    assert mail_call[2] == ["first@example.test", "second@example.test"]
+    assert "[email-sync] Migration: Failed" in mail_call[3]
+
+    ssl_calls = []
+
+    class FakeSSL(FakeSMTP):
+        def __init__(self, *args, **kwargs):
+            ssl_calls.append((args, kwargs))
+
+    monkeypatch.setattr(channels.smtplib, "SMTP_SSL", FakeSSL)
+    settings.smtp_security = "ssl"
+    settings.smtp_username = ""
+    channels.send_email(settings, {"event": "test", "title": "Test", "text": "Test"})
+    assert ssl_calls[0][0] == ("smtp.example.test", 587)
+    assert ssl_calls[0][1]["timeout"] == 15
+
+
+def test_manager_enqueues_events_and_isolates_notifier_failure(tmp_path, monkeypatch):
+    _clear_notification_env(monkeypatch)
+    settings, store, secretbox = _store(tmp_path)
+    save_notification_settings(
+        store,
+        secretbox,
+        NotificationSettings(webhook_enabled=True, webhook_url="https://hook.example.test"),
+    )
+    manager = JobManager(store, secretbox, settings)
+
+    class FakeMigration:
+        def __init__(self, status, error=None):
+            self.status = status
+            self.error = error
+
+        def run(self):
+            return TaskResult(self.status, self.error)
+
+    manager.mail_factory = lambda *_args, **_kwargs: FakeMigration("completed")
+    completed_id = manager.create_job(_job_config())
+    manager._run_job(completed_id)
+    assert store.get_job(completed_id)["status"] == "completed"
+    assert any(
+        row["job_id"] == completed_id and row["event"] == "completed" for row in store.list_notifications()
+    )
+
+    manager.mail_factory = lambda *_args, **_kwargs: FakeMigration("failed", "failed")
+    failed_id = manager.create_job(_job_config())
+    manager._run_job(failed_id)
+    assert store.get_job(failed_id)["status"] == "failed"
+    assert any(row["job_id"] == failed_id and row["event"] == "failed" for row in store.list_notifications())
+
+    disabled_id = manager.create_job(_job_config(notify=False))
+    manager._run_job(disabled_id)
+    assert not any(row["job_id"] == disabled_id for row in store.list_notifications())
+    assert store.get_job_notify_state(disabled_id)["last_status"] == "failed"
+
+    class BrokenNotifier:
+        def start(self):
+            return None
+
+        def stop(self):
+            return None
+
+        def job_finished(self, *_args, **_kwargs):
+            raise RuntimeError("notifier down")
+
+    isolated = JobManager(
+        store,
+        secretbox,
+        settings,
+        mail_factory=lambda *_args, **_kwargs: FakeMigration("completed"),
+        notifier=BrokenNotifier(),
+    )
+    isolated_id = isolated.create_job(_job_config())
+    isolated._run_job(isolated_id)
+    assert store.get_job(isolated_id)["status"] == "completed"
+    assert any("Notification enqueue failed" in item["message"] for item in store.get_events(isolated_id))
+
+
+def test_notify_only_edit_keeps_copy_records(tmp_path):
+    settings, store, secretbox = _store(tmp_path)
+    manager = JobManager(store, secretbox, settings)
+    job_id = manager.create_job(_job_config())
+    store.update_job(job_id, status="completed")
+    store.ledger_mark(job_id, "mail", "mid:copy", "done")
+    edited = manager._load_config(store.get_job(job_id), resolve=False)
+    edited.options.notify = False
+    manager.edit_job(job_id, edited)
+    assert store.ledger_counts(job_id, "mail") == {"done": 1}
+    assert Options.from_dict({}).notify is True
+    store.set_job_notify_state(job_id, "failed", False)
+    store.delete_job(job_id)
+    assert store.get_job_notify_state(job_id) == {"last_status": None, "success_notified": False}
+
+
+def test_payload_uses_task_counts_and_omits_raw_error_details(tmp_path):
+    _settings, store, secretbox = _store(tmp_path)
+    job_id = store.create_job(
+        "Snapshot job",
+        {"options": {"dry_run": True}, "endpoints": {}},
+        None,
+    )
+    store.reset_task(job_id, "mail", "completed")
+    store.update_task(job_id, "mail", copied=3, updated=2, skipped=4, failed=1)
+    job = store.get_job(job_id)
+    job.update(
+        started_at=100,
+        finished_at=130,
+        last_error="message body and smtp-secret",
+    )
+    payload = _payload(
+        job,
+        "failed",
+        NotificationSettings(base_url="https://user:token@sync.example.test/app?token=secret"),
+        store,
+    )
+    assert payload["job"]["counts"]["mail"] == {
+        "copied": 3,
+        "updated": 2,
+        "skipped": 4,
+        "failed": 1,
+    }
+    assert payload["job"]["duration_s"] == 30
+    assert payload["job"]["dry_run"] is True
+    assert payload["job"]["url"] == f"https://sync.example.test/app/jobs/{job_id}"
+    assert payload["job"]["error"] == "See the migration page for details."
+    assert "message body" not in json.dumps(payload)
+    assert "token" not in json.dumps(payload)
+
+
+def _settings_form(**overrides):
+    form = {
+        "base_url": "",
+        "email_enabled": "",
+        "smtp_host": "",
+        "smtp_port": "587",
+        "smtp_security": "starttls",
+        "smtp_username": "",
+        "smtp_password": "",
+        "email_from": "",
+        "email_to": "",
+        "webhook_enabled": "on",
+        "webhook_url": "https://hook.example.test",
+        "webhook_format": "json",
+        "webhook_header_name": "X-Test",
+        "webhook_header_value": "",
+        "on_failed": "on",
+        "on_errors": "on",
+        "on_review": "on",
+        "on_success": "milestones",
+        "digest": "off",
+        "digest_time": "08:00",
+        "digest_weekday": "0",
+        "action": "save",
+    }
+    form.update(overrides)
+    return form
+
+
+def test_notification_settings_page_retains_secret_tests_and_env_readonly(tmp_path, monkeypatch):
+    for variable in ENV_FIELDS.values():
+        monkeypatch.delenv(variable, raising=False)
+    settings, store, secretbox = _store(tmp_path)
+    manager = JobManager(store, secretbox, settings)
+    sent = []
+    manager.notifier.dispatcher.sender = lambda cfg, channel, payload: sent.append(
+        (channel, payload["event"])
+    )
+    app = create_app(settings, store, manager)
+    with TestClient(app) as client:
+        first = client.post(
+            "/settings/notifications",
+            data=_settings_form(
+                email_enabled="on",
+                smtp_host="smtp.saved.test",
+                smtp_username="alice",
+                smtp_password="smtp-secret",
+                email_from="sync@example.test",
+                email_to="alice@example.test",
+                webhook_header_value="header-secret",
+            ),
+        )
+        assert first.status_code == 200
+        second = client.post(
+            "/settings/notifications",
+            data=_settings_form(action="test_webhook"),
+        )
+        assert second.status_code == 200
+        assert "Test notification sent" in second.text
+        assert sent == [("webhook", "test")]
+        loaded = load_notification_settings(store, secretbox, environ={})
+        assert loaded.webhook_header_value == "header-secret"
+        assert loaded.smtp_password == "smtp-secret"
+        assert store.list_notifications()[0]["status"] == "sent"
+        assert "header-secret" not in store.get_setting("notifications")
+        assert "smtp-secret" not in store.get_setting("notifications")
+
+        stored_settings = loaded
+        stored_settings.smtp_host = "saved.smtp.test"
+        save_notification_settings(store, secretbox, stored_settings)
+        monkeypatch.setenv("EMAIL_SYNC_SMTP_HOST", "environment.smtp.test")
+        response = client.get("/settings/notifications")
+        assert response.status_code == 200
+        assert "set by environment" in response.text
+        assert 'value="environment.smtp.test" readonly' in response.text
+        effective = load_notification_settings(store, secretbox)
+        assert effective.smtp_host == "environment.smtp.test"
+        assert effective.email_enabled is True
+
+
+def test_job_notification_checkbox_defaults_on_and_preserves_saved_value(tmp_path):
+    settings, store, secretbox = _store(tmp_path)
+    manager = JobManager(store, secretbox, settings)
+    job_id = manager.create_job(_job_config(notify=False))
+    store.update_job(job_id, status="completed")
+    app = create_app(settings, store, manager)
+    with TestClient(app) as client:
+        new_form = client.get("/jobs/new")
+        assert 'name="notify" checked' in new_form.text
+        edit_form = client.get(f"/jobs/{job_id}/edit")
+        assert 'name="notify" >' in edit_form.text

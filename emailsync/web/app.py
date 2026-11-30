@@ -10,6 +10,7 @@ import uuid
 import zipfile
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -31,6 +32,11 @@ from emailsync.jobs.manager import JobManager, ResetConfirmationRequired, merge_
 from emailsync.mail.dest import make_dest
 from emailsync.mail.folders import folder_rows, format_folder_map, parse_folder_map
 from emailsync.mail.source import make_source
+from emailsync.notify.settings import (
+    environment_overrides,
+    load_notification_settings,
+    save_notification_settings,
+)
 from emailsync.oauth import OAuthService, TokenManager
 from emailsync.options import Endpoint, JobConfig, Options
 from emailsync.providers import GOOGLE_CLIENT_REQUIRED, PROVIDER_PRESETS
@@ -121,10 +127,78 @@ def _config_to_values(public_config):
         "remove_stale_labels",
         "update_changed_items",
         "two_way",
+        "notify",
     ):
         if getattr(options, field):
             values[field] = "on"
     return values
+
+
+def _notification_values(notification_settings):
+    values = {
+        name: getattr(notification_settings, name)
+        for name in (
+            "base_url",
+            "email_enabled",
+            "smtp_host",
+            "smtp_port",
+            "smtp_security",
+            "smtp_username",
+            "email_from",
+            "email_to",
+            "webhook_enabled",
+            "webhook_url",
+            "webhook_format",
+            "webhook_header_name",
+            "on_failed",
+            "on_errors",
+            "on_review",
+            "on_success",
+            "digest",
+            "digest_time",
+            "digest_weekday",
+        )
+    }
+    values["smtp_password"] = ""
+    values["webhook_header_value"] = ""
+    values["smtp_password_saved"] = bool(notification_settings.smtp_password)
+    values["webhook_header_value_saved"] = bool(notification_settings.webhook_header_value)
+    return values
+
+
+def _notification_settings_from_form(form, store, secretbox, env_fields):
+    settings = load_notification_settings(store, secretbox, environ={})
+    for name in ("base_url", "smtp_host", "smtp_security", "smtp_username", "email_from", "email_to"):
+        if name not in env_fields:
+            setattr(settings, name, str(form.get(name) or "").strip())
+    if "smtp_port" not in env_fields:
+        settings.smtp_port = int(form.get("smtp_port") or 587)
+    if "smtp_password" not in env_fields:
+        if form.get("clear_smtp_password"):
+            settings.smtp_password = ""
+        elif form.get("smtp_password"):
+            settings.smtp_password = str(form.get("smtp_password"))
+    if "webhook_url" not in env_fields:
+        settings.webhook_url = str(form.get("webhook_url") or "").strip()
+    if "webhook_format" not in env_fields:
+        settings.webhook_format = str(form.get("webhook_format") or "json")
+    if "webhook_header_name" not in env_fields:
+        settings.webhook_header_name = str(form.get("webhook_header_name") or "").strip()
+    if "webhook_header_value" not in env_fields:
+        if form.get("clear_webhook_header_value"):
+            settings.webhook_header_value = ""
+        elif form.get("webhook_header_value"):
+            settings.webhook_header_value = str(form.get("webhook_header_value"))
+    settings.email_enabled = bool(form.get("email_enabled"))
+    settings.webhook_enabled = bool(form.get("webhook_enabled"))
+    settings.on_failed = bool(form.get("on_failed"))
+    settings.on_errors = bool(form.get("on_errors"))
+    settings.on_review = bool(form.get("on_review"))
+    settings.on_success = str(form.get("on_success") or "milestones")
+    settings.digest = str(form.get("digest") or "off")
+    settings.digest_time = str(form.get("digest_time") or "08:00")
+    settings.digest_weekday = int(form.get("digest_weekday") or 0)
+    return settings
 
 
 def _safe_form_values(form):
@@ -262,6 +336,7 @@ async def _build_config(request, settings, upload_dirs=None, inherit_mail_creden
         remove_stale_labels=bool(form.get("remove_stale_labels")),
         update_changed_items=bool(form.get("update_changed_items")),
         sync_interval_minutes=int(form.get("sync_interval_minutes") or 0),
+        notify=bool(form.get("notify")),
         two_way=bool(form.get("two_way")),
         max_deletions=int(form.get("max_deletions") or 50),
         max_deletion_percent=int(form.get("max_deletion_percent") or 10),
@@ -920,6 +995,78 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
     @app.get("/healthz")
     async def healthz():
         return {"ok": True}
+
+    def _render_notification_settings(request, result=None, error=None, errors=None):
+        notification_settings = load_notification_settings(store, secretbox)
+        recent = store.list_notifications(20)
+        for item in recent:
+            item["created_at_display"] = (
+                datetime.fromtimestamp(item["created_at"]).astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
+            )
+        return templates.TemplateResponse(
+            request=request,
+            name="notifications.html",
+            context={
+                "values": _notification_values(notification_settings),
+                "env_fields": notification_settings.env_overrides,
+                "recent": recent,
+                "result": result,
+                "error": error,
+                "errors": errors or [],
+            },
+        )
+
+    @app.get("/settings/notifications", response_class=HTMLResponse)
+    async def notification_settings_page(request: Request):
+        return _render_notification_settings(request)
+
+    @app.post("/settings/notifications", response_class=HTMLResponse)
+    async def notification_settings_post(request: Request):
+        form = await request.form()
+        env_fields = set(environment_overrides())
+        errors = []
+        try:
+            notification_settings = _notification_settings_from_form(form, store, secretbox, env_fields)
+            if not 1 <= notification_settings.smtp_port <= 65535:
+                errors.append("SMTP port must be between 1 and 65535.")
+            if notification_settings.smtp_security not in ("starttls", "ssl", "none"):
+                errors.append("Choose STARTTLS, SSL, or no SMTP encryption.")
+            if notification_settings.webhook_format not in (
+                "json",
+                "ntfy",
+                "discord",
+                "slack",
+                "homeassistant",
+            ):
+                errors.append("Choose a supported webhook format.")
+            if notification_settings.on_success not in ("off", "milestones", "every"):
+                errors.append("Choose a supported success notification mode.")
+            if notification_settings.digest not in ("off", "daily", "weekly"):
+                errors.append("Choose a supported digest schedule.")
+            try:
+                datetime.strptime(notification_settings.digest_time, "%H:%M")
+            except ValueError:
+                errors.append("Digest time must use 24-hour HH:MM format.")
+            if not 0 <= notification_settings.digest_weekday <= 6:
+                errors.append("Digest weekday must be between Monday and Sunday.")
+        except (TypeError, ValueError) as exc:
+            errors.append(str(exc))
+
+        if errors:
+            return _render_notification_settings(request, errors=errors)
+        save_notification_settings(store, secretbox, notification_settings)
+
+        result = "Notification settings saved."
+        error = None
+        action = str(form.get("action") or "save")
+        if action in ("test_email", "test_webhook"):
+            channel = "email" if action == "test_email" else "webhook"
+            try:
+                result = await asyncio.to_thread(manager.notifier.send_test, channel)
+            except Exception as exc:
+                result = None
+                error = str(exc)
+        return _render_notification_settings(request, result=result, error=error)
 
     def _account_page_data(account_id):
         account = store.get_account(account_id)
