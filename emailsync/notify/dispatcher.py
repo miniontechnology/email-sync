@@ -57,9 +57,11 @@ def _latest_digest_slot(now: datetime, frequency: str, digest_time: str, weekday
 
 def _digest_slot_key(slot: datetime, frequency: str) -> str:
     if frequency == "daily":
-        return slot.date().isoformat()
-    iso = slot.isocalendar()
-    return f"{iso.year}-W{iso.week:02d}"
+        slot_identity = slot.date().isoformat()
+    else:
+        iso = slot.isocalendar()
+        slot_identity = f"{iso.year}-W{iso.week:02d}"
+    return f"{frequency}:{slot_identity}"
 
 
 def _task_counts(store, job):
@@ -253,7 +255,8 @@ class NotificationDispatcher:
             return
         slot = _latest_digest_slot(local_now, settings.digest, settings.digest_time, settings.digest_weekday)
         slot_key = _digest_slot_key(slot, settings.digest)
-        if settings.last_digest_at is None or settings.last_digest_slot is None:
+        stored_frequency, separator, _ = (settings.last_digest_slot or "").partition(":")
+        if settings.last_digest_at is None or not separator or stored_frequency != settings.digest:
             settings.last_digest_at = now
             settings.last_digest_slot = slot_key
             save_digest_marker(self.store, now, slot_key)

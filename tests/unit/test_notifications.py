@@ -156,7 +156,7 @@ def test_digest_slots_and_first_enable_does_not_send(tmp_path, monkeypatch):
     weekly = _latest_digest_slot(daily_time, "weekly", "08:00", 0)
     assert weekly.weekday() == 0
     assert weekly.hour == 8
-    assert _digest_slot_key(weekly, "weekly") == "2025-W02"
+    assert _digest_slot_key(weekly, "weekly") == "weekly:2025-W02"
 
     notification_settings = NotificationSettings(
         digest="daily",
@@ -170,7 +170,7 @@ def test_digest_slots_and_first_enable_does_not_send(tmp_path, monkeypatch):
     assert store.list_notifications() == []
     saved = load_notification_settings(store, secretbox, environ={})
     assert saved.last_digest_at == pytest.approx(daily_time.timestamp())
-    assert saved.last_digest_slot == daily_time.date().isoformat()
+    assert saved.last_digest_slot == f"daily:{daily_time.date().isoformat()}"
 
     included_id = store.create_job("Included", asdict(_job_config()), None)
     error_id = store.create_job("Errored", asdict(_job_config()), None)
@@ -183,7 +183,7 @@ def test_digest_slots_and_first_enable_does_not_send(tmp_path, monkeypatch):
     store.reset_task(included_id, "contacts", "completed")
     store.update_task(included_id, "contacts", copied=99)
     notification_settings.last_digest_at = datetime(2025, 1, 7, 9, 0).timestamp()
-    notification_settings.last_digest_slot = "2025-01-07"
+    notification_settings.last_digest_slot = "daily:2025-01-07"
     save_notification_settings(store, secretbox, notification_settings)
     dispatcher.run_once(datetime(2025, 1, 8, 9, 1).timestamp())
     rows = store.list_notifications()
@@ -214,7 +214,7 @@ def test_daily_digest_slot_identity_is_stable_across_fall_back(tmp_path, monkeyp
         local_first = datetime.fromtimestamp(first_timestamp)
         slot = _latest_digest_slot(local_first, "daily", "01:30", 0)
         assert slot.tzinfo is None
-        assert _digest_slot_key(slot, "daily") == "2025-11-02"
+        assert _digest_slot_key(slot, "daily") == "daily:2025-11-02"
 
         save_notification_settings(
             store,
@@ -225,7 +225,7 @@ def test_daily_digest_slot_identity_is_stable_across_fall_back(tmp_path, monkeyp
                 webhook_url="https://hook.example.test",
                 digest_time="01:30",
                 last_digest_at=time.mktime(datetime(2025, 11, 1, 0, 0).timetuple()),
-                last_digest_slot="2025-11-01",
+                last_digest_slot="daily:2025-11-01",
             ),
         )
         dispatcher = NotificationDispatcher(store, secretbox, sender=lambda *_args: None)
@@ -236,7 +236,7 @@ def test_daily_digest_slot_identity_is_stable_across_fall_back(tmp_path, monkeyp
         assert len(rows) == 1
         assert rows[0]["kind"] == "digest"
         saved = load_notification_settings(store, secretbox, environ={})
-        assert saved.last_digest_slot == "2025-11-02"
+        assert saved.last_digest_slot == "daily:2025-11-02"
     finally:
         if original_timezone is None:
             monkeypatch.delenv("TZ", raising=False)
@@ -258,14 +258,50 @@ def test_digest_does_not_replay_an_older_slot_after_time_moves_back(tmp_path, mo
             webhook_enabled=True,
             webhook_url="https://hook.example.test",
             last_digest_at=now_timestamp - 86400,
-            last_digest_slot="2025-01-09",
+            last_digest_slot="daily:2025-01-09",
         ),
     )
     dispatcher = NotificationDispatcher(store, secretbox, sender=lambda *_args: None)
     dispatcher.run_once(now_timestamp)
     assert store.list_notifications() == []
     saved = load_notification_settings(store, secretbox, environ={})
-    assert saved.last_digest_slot == "2025-01-09"
+    assert saved.last_digest_slot == "daily:2025-01-09"
+
+
+@pytest.mark.parametrize(
+    ("frequency", "stored_slot", "expected_slot"),
+    [
+        ("daily", "weekly:2025-W02", "daily:2025-01-08"),
+        ("weekly", "daily:2025-01-07", "weekly:2025-W02"),
+        ("daily", "2025-01-07", "daily:2025-01-08"),
+    ],
+    ids=("weekly-to-daily", "daily-to-weekly", "legacy-unprefixed"),
+)
+def test_digest_frequency_switch_or_legacy_marker_reseeds_without_sending(
+    tmp_path, monkeypatch, frequency, stored_slot, expected_slot
+):
+    _clear_notification_env(monkeypatch)
+    _settings, store, secretbox = _store(tmp_path)
+    now = datetime(2025, 1, 8, 9, 0)
+    now_timestamp = now.timestamp()
+    save_notification_settings(
+        store,
+        secretbox,
+        NotificationSettings(
+            digest=frequency,
+            webhook_enabled=True,
+            webhook_url="https://hook.example.test",
+            last_digest_at=now_timestamp - 86400,
+            last_digest_slot=stored_slot,
+        ),
+    )
+    dispatcher = NotificationDispatcher(store, secretbox, sender=lambda *_args: None)
+    dispatcher.run_once(now_timestamp)
+
+    assert store.list_notifications() == []
+    saved = load_notification_settings(store, secretbox, environ={})
+    assert saved.last_digest_at == pytest.approx(now_timestamp)
+    assert saved.last_digest_slot == expected_slot
 
 
 def test_dispatcher_success_backoff_terminal_failure_and_restart(tmp_path, monkeypatch):
