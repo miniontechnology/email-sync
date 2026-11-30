@@ -277,6 +277,23 @@ def _skip_retry_call(connection, call_number):
     return retry
 
 
+def test_direct_collection_destination_is_used_for_every_two_way_scope(tmp_path):
+    store = db.Store(tmp_path / "direct-collection.db")
+    job_id = store.create_job("DAV", {}, None)
+    collection = {"href": "dest:direct", "displayname": "Direct"}
+    reconciler, _source, dest, _progress, _logs = _reconciler(
+        store,
+        job_id,
+        "contacts",
+        {"Address book": []},
+        {},
+        dest=_FakeDest("contacts", {}, collections=[collection]),
+    )
+    dest.direct = True
+
+    assert reconciler._target_for(DavScope("Address book", {})) is collection
+
+
 def test_two_way_kinds_include_only_supported_pairs():
     contacts = _config(
         contacts_source=Endpoint("carddav", url="https://source", username="alice"),

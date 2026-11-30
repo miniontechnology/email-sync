@@ -124,8 +124,10 @@ class DavTwoWayReconciler:
         name = collection_target(self.kind, scope.name, self.options)
         if name is None:
             return None
-        name = name.casefold()
         collections = self.dest.collections
+        if getattr(self.dest, "direct", False) and collections:
+            return collections[0]
+        name = name.casefold()
         return next(
             (item for item in collections if item["displayname"].strip().casefold() == name),
             None,

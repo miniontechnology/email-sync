@@ -54,10 +54,14 @@ class DavDestination:
         self.client = None
         self.home = ""
         self.collections = []
+        self.direct = False
 
     def connect(self):
         self.client = DavClient(self.endpoint, "carddav" if self.kind == "contacts" else "caldav")
         self.home, self.collections = self.client.discover()
+        self.direct = len(self.collections) == 1 and self.home.rstrip("/") == self.collections[0][
+            "href"
+        ].rstrip("/")
         return self
 
     def reconnect(self):
@@ -345,6 +349,8 @@ class DavMigration:
         target_name = collection_target(self.kind, scope.name, self.options)
         if target_name is None:
             return None
+        if getattr(dest, "direct", False) and collections:
+            return collections[0]
         target = next(
             (
                 collection

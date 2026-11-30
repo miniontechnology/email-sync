@@ -19,6 +19,7 @@ class State:
     create_calls: int = 0
     item_requests: list = field(default_factory=list)
     collections: list | None = None
+    direct: bool = False
     home: str = "home"
 
 
@@ -60,6 +61,7 @@ class Destination:
             if state.collections is not None
             else [{"href": "default", "displayname": "Default"}]
         )
+        self.direct = state.direct
         self.home = state.home
 
     def connect(self):
@@ -182,6 +184,22 @@ def test_dav_destination_items_carry_href_and_etag():
     assert item.uid == "person-1"
     assert item.ref == href
     assert item.etag == etag
+
+
+def test_dav_destination_detects_a_direct_collection_url(monkeypatch):
+    collection = {"href": "https://dav.example.test/book/", "displayname": "Book"}
+
+    class Client:
+        def __init__(self, *_args):
+            pass
+
+        def discover(self):
+            return collection["href"], [collection]
+
+    monkeypatch.setattr("emailsync.dav.pipeline.DavClient", Client)
+    destination = DavDestination(Endpoint("carddav", url=collection["href"]), "contacts").connect()
+
+    assert destination.direct is True
 
 
 def test_dav_source_items_mark_multi_object_resources_ambiguous():
@@ -469,6 +487,32 @@ def test_calendar_target_matches_display_name_case_insensitively(tmp_path):
     )
     assert migrate(store, job_id, "calendars", state).status == "completed"
     assert store.ledger_items(job_id, "calendars")[0]["targets"] == ["Personal"]
+
+
+def test_direct_collection_destination_is_reused_for_contacts(tmp_path):
+    store = db.Store(tmp_path / "direct-collection.db")
+    job_id = store.create_job("contacts", {}, None)
+    item = _contact("person-1", "Person")
+    collection = {"href": "direct-book", "displayname": "Specific Book"}
+    state = State(
+        {"Source Book": [item]},
+        {},
+        collections=[collection],
+        direct=True,
+    )
+
+    result = migrate(
+        store,
+        job_id,
+        "contacts",
+        state,
+        Options(address_book_map={"Source Book": "Another Book"}),
+    )
+
+    assert result.status == "completed"
+    assert state.create_calls == 0
+    assert len(state.destination["direct-book"]) == 1
+    assert store.ledger_items(job_id, "contacts")[0]["targets"] == ["Specific Book"]
 
 
 def test_excluded_calendar_is_not_scanned_or_copied(tmp_path):
