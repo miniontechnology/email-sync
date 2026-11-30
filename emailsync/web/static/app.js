@@ -148,6 +148,31 @@ document.addEventListener("DOMContentLoaded", () => {
       (excludeFolders.value || "").split(/\r?\n/).map(line => line.trim()).filter(Boolean)
     );
     const checkbox = name => form.querySelector(`[name="${name}"]`);
+    const effectiveIncluded = (row, mapping, excluded) => {
+      const gmailSource = value("mail_source_type") === "gmail";
+      if (gmailSource && ["spam", "trash"].includes(row.kind)) {
+        const option = row.kind === "spam" ? "include_spam" : "include_trash";
+        return Boolean(checkbox(option)?.checked);
+      }
+      if (excluded.has(row.key)) return false;
+      if (mapping.has(row.key)) return Boolean(mapping.get(row.key));
+      if (row.kind === "spam") return Boolean(checkbox("include_spam")?.checked);
+      if (row.kind === "trash") return Boolean(checkbox("include_trash")?.checked);
+      if (row.kind === "important") return Boolean(checkbox("gmail_important_as_folder")?.checked);
+      return true;
+    };
+    const refreshChecks = () => {
+      const mapping = parseMap();
+      const excluded = parseExcluded();
+      for (const row of result.querySelectorAll("tr[data-folder-key]")) {
+        const includeBox = row.querySelector('input[type="checkbox"]');
+        includeBox.checked = effectiveIncluded(
+          {key: row.dataset.folderKey, kind: row.dataset.folderKind},
+          mapping,
+          excluded
+        );
+      }
+    };
     const defaultPlaceholder = target => ({
       "@inbox": "Inbox",
       "@sent": "Sent",
@@ -193,18 +218,6 @@ document.addEventListener("DOMContentLoaded", () => {
       const mapping = parseMap();
       const excluded = parseExcluded();
       const gmailSource = value("mail_source_type") === "gmail";
-      const effectiveIncluded = row => {
-        if (gmailSource && ["spam", "trash"].includes(row.kind)) {
-          const option = row.kind === "spam" ? "include_spam" : "include_trash";
-          return Boolean(checkbox(option)?.checked);
-        }
-        if (excluded.has(row.key)) return false;
-        if (mapping.has(row.key)) return Boolean(mapping.get(row.key));
-        if (row.kind === "spam") return Boolean(checkbox("include_spam")?.checked);
-        if (row.kind === "trash") return Boolean(checkbox("include_trash")?.checked);
-        if (row.kind === "important") return Boolean(checkbox("gmail_important_as_folder")?.checked);
-        return true;
-      };
       const rows = [...sourceRows];
       const sourceKeys = new Set(sourceRows.map(row => row.key));
       for (const key of new Set([...mapping.keys(), ...excluded])) {
@@ -236,7 +249,7 @@ document.addEventListener("DOMContentLoaded", () => {
         includeLabel.className = "check-field folder-include";
         const includeBox = document.createElement("input");
         includeBox.type = "checkbox";
-        includeBox.checked = effectiveIncluded(row);
+        includeBox.checked = effectiveIncluded(row, mapping, excluded);
         includeBox.disabled = row.kind === "trash" && twoWay;
         includeBox.setAttribute("aria-label", `Include ${row.name}`);
         includeLabel.append(includeBox);
@@ -291,7 +304,20 @@ document.addEventListener("DOMContentLoaded", () => {
             )?.focus();
           }
         });
-        destInput.addEventListener("input", syncTextareas);
+        destInput.addEventListener("input", () => {
+          const gmailFlagOnly = gmailSource && ["spam", "trash"].includes(row.kind);
+          const special = ["spam", "trash", "important"].includes(row.kind);
+          if (special && !gmailFlagOnly && includeBox.checked && !destInput.value.trim()) {
+            const option = {
+              spam: "include_spam",
+              trash: "include_trash",
+              important: "gmail_important_as_folder"
+            }[row.kind];
+            checkbox(option).checked = true;
+          }
+          syncTextareas();
+          refreshChecks();
+        });
       }
       table.append(body);
       result.append(table);
@@ -340,7 +366,7 @@ document.addEventListener("DOMContentLoaded", () => {
     excludeFolders.addEventListener("input", renderRows);
     ["include_spam", "include_trash", "gmail_important_as_folder"].forEach(name => {
       checkbox(name).addEventListener("change", () => {
-        renderRows();
+        refreshChecks();
       });
     });
     checkbox("two_way")?.addEventListener("change", renderRows);
