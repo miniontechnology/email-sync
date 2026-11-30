@@ -535,7 +535,7 @@ document.addEventListener("DOMContentLoaded", () => {
         });
         destInput.addEventListener("input", () => {
           syncTextareas();
-          renderRows({preserveFocus: true});
+          includeBox.checked = effectiveIncluded(row.key, parseMap(), parseExcluded());
         });
       }
 
