@@ -1006,14 +1006,14 @@ def test_file_contacts_to_stalwart_jmap_is_idempotent(tmp_path):
     result = DavMigration(store, job_id, "contacts", config, RunControl()).run()
     assert result.status == "completed", f"{result.error!r}; {_job_failure_context(store, job_id)}"
     assert store.get_tasks(job_id)[0]["copied"] == 2
-    items = _query_jmap_items("contacts", "Default")
+    items = _query_jmap_items("contacts", "contacts-jmap")
     expected_uids = {f"jmap-contact-{suffix}", second_uid}
     assert expected_uids <= {item.uid for item in items}
 
     result = DavMigration(store, job_id, "contacts", config, RunControl()).run()
     assert result.status == "completed", f"{result.error!r}; {_job_failure_context(store, job_id)}"
     assert store.get_tasks(job_id)[0]["copied"] == 0
-    assert expected_uids <= {item.uid for item in _query_jmap_items("contacts", "Default")}
+    assert expected_uids <= {item.uid for item in _query_jmap_items("contacts", "contacts-jmap")}
 
 
 def test_file_calendar_with_recurrence_to_stalwart_jmap_is_idempotent(tmp_path):
@@ -1082,6 +1082,7 @@ def test_carddav_preseeded_contact_is_skipped_by_jmap_destination(tmp_path):
     file_path = tmp_path / "cross-protocol.vcf"
     file_path.write_bytes(contact_data)
     config = _file_dav_config("contacts", file_path, _jmap_destination())
+    config.options.address_book_map = {"cross-protocol": default_book["displayname"]}
     store = db.Store(tmp_path / "cross-protocol.db")
     job_id = store.create_job("Cross-protocol contact", {}, None)
 
@@ -1122,7 +1123,7 @@ def test_radicale_contacts_update_stalwart_carddav(tmp_path):
 
     result = DavMigration(store, job_id, "contacts", config, RunControl()).run()
     assert result.status == "completed", result.error
-    before = [item for item in _dav_items(destination, "contacts")[0] if item.uid == uid]
+    before = [item for item in _dav_items(destination, "contacts", "contacts")[0] if item.uid == uid]
     assert len(before) == 1
 
     changed = _contact_vcard(uid, "After", phone=False)
@@ -1130,7 +1131,7 @@ def test_radicale_contacts_update_stalwart_carddav(tmp_path):
     assert response.status_code in (200, 201, 204)
     result = DavMigration(store, job_id, "contacts", config, RunControl()).run()
     assert result.status == "completed", result.error
-    after = [item for item in _dav_items(destination, "contacts")[0] if item.uid == uid]
+    after = [item for item in _dav_items(destination, "contacts", "contacts")[0] if item.uid == uid]
     assert store.get_tasks(job_id)[0]["updated"] == 1
     assert len(after) == len(before) == 1
     assert b"FN:After" in after[0].data
@@ -1143,7 +1144,8 @@ def test_radicale_contacts_update_stalwart_carddav(tmp_path):
 def test_changed_contacts_update_stalwart_jmap(tmp_path, source_type):
     uid = f"changed-jmap-{uuid4().hex}"
     filename = f"{uid}.vcf"
-    _cleanup_jmap_uid_prefix("contacts", "Default", "changed-jmap-")
+    target_collection = "contacts" if source_type == "radicale" else Path(filename).stem
+    _cleanup_jmap_uid_prefix("contacts", target_collection, "changed-jmap-")
     radicale_endpoint = Endpoint(
         "carddav",
         url="http://127.0.0.1:15232/alice/contacts/",
@@ -1168,7 +1170,7 @@ def test_changed_contacts_update_stalwart_jmap(tmp_path, source_type):
 
     result = DavMigration(store, job_id, "contacts", config, RunControl()).run()
     assert result.status == "completed", f"{result.error!r}; {_job_failure_context(store, job_id)}"
-    before_items = [item for item in _query_jmap_items("contacts", "Default") if item.uid == uid]
+    before_items = [item for item in _query_jmap_items("contacts", target_collection) if item.uid == uid]
     assert len(before_items) == 1
 
     if source_type == "file":
@@ -1178,13 +1180,13 @@ def test_changed_contacts_update_stalwart_jmap(tmp_path, source_type):
         assert response.status_code in (200, 201, 204)
     result = DavMigration(store, job_id, "contacts", config, RunControl()).run()
     assert result.status == "completed", f"{result.error!r}; {_job_failure_context(store, job_id)}"
-    after_items = [item for item in _query_jmap_items("contacts", "Default") if item.uid == uid]
-    _item, contact, _collection = _jmap_object("contacts", "Default", uid)
+    after_items = [item for item in _query_jmap_items("contacts", target_collection) if item.uid == uid]
+    _item, contact, _collection = _jmap_object("contacts", target_collection, uid)
     assert store.get_tasks(job_id)[0]["updated"] == 1
     assert len(after_items) == len(before_items) == 1
     assert contact["name"]["full"] == "After"
     assert not contact.get("phones")
-    _destroy_jmap_object("contacts", "Default", uid)
+    _destroy_jmap_object("contacts", target_collection, uid)
     if source_type == "radicale":
         _cleanup_dav_uid_prefix(radicale_endpoint, "contacts", "changed-jmap-")
 
@@ -1282,11 +1284,6 @@ def test_two_way_radicale_and_stalwart_dav_sync(tmp_path, kind, collection, exte
         ).encode()
 
     def mapped_collection(client):
-        if kind == "contacts":
-            return next(
-                (item for item in client.collections if item["displayname"].casefold() == "default"),
-                client.collections[0],
-            )
         return next(
             item for item in client.collections if item["displayname"].casefold() == collection.casefold()
         )
@@ -1340,9 +1337,7 @@ def test_two_way_radicale_and_stalwart_dav_sync(tmp_path, kind, collection, exte
         assert response.status_code in (200, 201, 204)
         result = DavMigration(store, job_id, kind, config, RunControl()).run()
         assert result.status == "completed", result.error
-        destination_items, _target = _dav_items(
-            destination_endpoint, kind, "Default" if kind == "contacts" else collection
-        )
+        destination_items, _target = _dav_items(destination_endpoint, kind, collection)
         destination_original = next(item for item in destination_items if item.uid == original_uid)
         assert b"Edited on Radicale" in destination_original.data
 
@@ -1385,9 +1380,7 @@ def test_two_way_radicale_and_stalwart_dav_sync(tmp_path, kind, collection, exte
         assert response.status_code in (200, 202, 204)
         result = DavMigration(store, job_id, kind, config, RunControl()).run()
         assert result.status == "completed", result.error
-        destination_items, _target = _dav_items(
-            destination_endpoint, kind, "Default" if kind == "contacts" else collection
-        )
+        destination_items, _target = _dav_items(destination_endpoint, kind, collection)
         assert all(item.uid != source_deleted_uid for item in destination_items)
         deleted = store.dav_deleted_list(job_id, kind)
         assert any(

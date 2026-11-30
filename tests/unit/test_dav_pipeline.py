@@ -19,6 +19,7 @@ class State:
     create_calls: int = 0
     item_requests: list = field(default_factory=list)
     collections: list | None = None
+    direct: bool = False
     home: str = "home"
 
 
@@ -60,6 +61,7 @@ class Destination:
             if state.collections is not None
             else [{"href": "default", "displayname": "Default"}]
         )
+        self.direct = state.direct
         self.home = state.home
 
     def connect(self):
@@ -184,6 +186,22 @@ def test_dav_destination_items_carry_href_and_etag():
     assert item.etag == etag
 
 
+def test_dav_destination_detects_a_direct_collection_url(monkeypatch):
+    collection = {"href": "https://dav.example.test/book/", "displayname": "Book"}
+
+    class Client:
+        def __init__(self, *_args):
+            pass
+
+        def discover(self):
+            return collection["href"], [collection]
+
+    monkeypatch.setattr("emailsync.dav.pipeline.DavClient", Client)
+    destination = DavDestination(Endpoint("carddav", url=collection["href"]), "contacts").connect()
+
+    assert destination.direct is True
+
+
 def test_dav_source_items_mark_multi_object_resources_ambiguous():
     href = "https://dav.example.test/addressbook/multi.vcf"
     etag = '"etag-1"'
@@ -210,7 +228,7 @@ def test_contact_copy_and_rerun_skip_by_uid(tmp_path):
     job_id = store.create_job("contacts", {}, None)
     data = b"BEGIN:VCARD\r\nVERSION:3.0\r\nUID:person-1\r\nFN:Person\r\nEND:VCARD\r\n"
     item = DavItem("person-1", data, "fp:person")
-    state = State({"Takeout": [item]}, {})
+    state = State({"Default": [item]}, {})
     assert migrate(store, job_id, "contacts", state).status == "completed"
     assert len(state.destination["default"]) == 1
     assert migrate(store, job_id, "contacts", state).status == "completed"
@@ -240,13 +258,13 @@ def test_changed_source_contact_is_updated_once_with_new_baseline(tmp_path):
     job_id = store.create_job("contacts", {}, None)
     original = _contact("person-1", "One")
     changed = _contact("person-1", "One Changed", phone=False, note="Updated")
-    state = State({"Takeout": [original]}, {})
+    state = State({"Default": [original]}, {})
 
     assert migrate(store, job_id, "contacts", state).status == "completed"
     first_row = store.ledger_items(job_id, "contacts", limit=None)[0]
     old_hash = _baseline(first_row)["hash"]
 
-    state.items_by_scope["Takeout"] = [changed]
+    state.items_by_scope["Default"] = [changed]
     assert migrate(store, job_id, "contacts", state).status == "completed"
     second_task = store.get_tasks(job_id)[0]
     second_row = store.ledger_items(job_id, "contacts", limit=None)[0]
@@ -271,12 +289,12 @@ def test_updated_contact_releases_old_fingerprint_for_later_source_item(tmp_path
     original = _contact("person-1", "Alice")
     changed = _contact("person-1", "Bob")
     new_item = _contact("person-2", "Alice")
-    state = State({"Takeout": [original]}, {})
+    state = State({"Default": [original]}, {})
     single_worker = Options(workers=1)
 
     assert migrate(store, job_id, "contacts", state, single_worker).status == "completed"
     state.destination["default"][0].fingerprint = original.fingerprint
-    state.items_by_scope["Takeout"] = [changed, new_item]
+    state.items_by_scope["Default"] = [changed, new_item]
 
     result = migrate(store, job_id, "contacts", state, single_worker)
 
@@ -293,7 +311,7 @@ def test_legacy_ledger_info_is_upgraded_before_later_source_change(tmp_path):
     job_id = store.create_job("contacts", {}, None)
     original = _contact("person-1", "One")
     changed = _contact("person-1", "One Changed")
-    state = State({"Takeout": [original]}, {})
+    state = State({"Default": [original]}, {})
     assert migrate(store, job_id, "contacts", state).status == "completed"
 
     row = store.ledger_items(job_id, "contacts", limit=None)[0]
@@ -305,7 +323,7 @@ def test_legacy_ledger_info_is_upgraded_before_later_source_change(tmp_path):
     assert _baseline(upgraded)["hash"]
     assert state.update_calls == []
 
-    state.items_by_scope["Takeout"] = [changed]
+    state.items_by_scope["Default"] = [changed]
     assert migrate(store, job_id, "contacts", state).status == "completed"
     assert len(state.update_calls) == 1
     assert store.get_tasks(job_id)[0]["updated"] == 1
@@ -317,7 +335,7 @@ def test_preseeded_item_gets_baseline_then_updates_on_later_change(tmp_path):
     original = _contact("person-1", "One")
     changed = _contact("person-1", "One Changed", phone=False)
     state = State(
-        {"Takeout": [original]},
+        {"Default": [original]},
         {
             "default": [
                 DavItem(
@@ -337,7 +355,7 @@ def test_preseeded_item_gets_baseline_then_updates_on_later_change(tmp_path):
     assert _baseline(row)["hash"]
     assert state.update_calls == []
 
-    state.items_by_scope["Takeout"] = [changed]
+    state.items_by_scope["Default"] = [changed]
     assert migrate(store, job_id, "contacts", state).status == "completed"
     assert len(state.update_calls) == 1
     assert store.get_tasks(job_id)[0]["updated"] == 1
@@ -351,11 +369,11 @@ def test_dtstamp_only_change_does_not_update_destination(tmp_path):
     )
     changed_data = original_data.replace(b"20240101", b"20250101")
     state = State(
-        {"Takeout": [DavItem("person-1", original_data, "fp:one")]},
+        {"Default": [DavItem("person-1", original_data, "fp:one")]},
         {},
     )
     assert migrate(store, job_id, "contacts", state).status == "completed"
-    state.items_by_scope["Takeout"] = [DavItem("person-1", changed_data, "fp:one")]
+    state.items_by_scope["Default"] = [DavItem("person-1", changed_data, "fp:one")]
 
     assert migrate(store, job_id, "contacts", state).status == "completed"
     assert state.update_calls == []
@@ -366,10 +384,10 @@ def test_changed_item_missing_by_uid_warns_without_recreating(tmp_path):
     store = db.Store(tmp_path / "contacts.db")
     job_id = store.create_job("contacts", {}, None)
     original = _contact("person-1", "One")
-    state = State({"Takeout": [original]}, {})
+    state = State({"Default": [original]}, {})
     assert migrate(store, job_id, "contacts", state).status == "completed"
     state.destination["default"].clear()
-    state.items_by_scope["Takeout"] = [_contact("person-1", "Changed")]
+    state.items_by_scope["Default"] = [_contact("person-1", "Changed")]
     logs = []
 
     assert (
@@ -396,11 +414,11 @@ def test_update_conflict_keeps_baseline_and_retries_on_next_run(tmp_path):
     job_id = store.create_job("contacts", {}, None)
     original = _contact("person-1", "One")
     changed = _contact("person-1", "Changed")
-    state = State({"Takeout": [original]}, {})
+    state = State({"Default": [original]}, {})
     assert migrate(store, job_id, "contacts", state).status == "completed"
     row = store.ledger_items(job_id, "contacts", limit=None)[0]
     old_hash = _baseline(row)["hash"]
-    state.items_by_scope["Takeout"] = [changed]
+    state.items_by_scope["Default"] = [changed]
     state.update_results = [False]
 
     assert migrate(store, job_id, "contacts", state).status == "completed"
@@ -428,11 +446,11 @@ def test_update_option_off_and_dry_run_do_not_write_destination_or_ledger(tmp_pa
     job_id = store.create_job("contacts", {}, None)
     original = _contact("person-1", "One")
     changed = _contact("person-1", "Changed")
-    state = State({"Takeout": [original]}, {})
+    state = State({"Default": [original]}, {})
     assert migrate(store, job_id, "contacts", state).status == "completed"
     row = store.ledger_items(job_id, "contacts", limit=None)[0]
     old_info = row["info"]
-    state.items_by_scope["Takeout"] = [changed]
+    state.items_by_scope["Default"] = [changed]
 
     assert (
         migrate(store, job_id, "contacts", state, Options(update_changed_items=False)).status == "completed"
@@ -450,7 +468,7 @@ def test_upload_response_loss_is_safe_to_resume(tmp_path):
     store = db.Store(tmp_path / "contacts.db")
     job_id = store.create_job("contacts", {}, None)
     data = b"BEGIN:VCARD\r\nVERSION:3.0\r\nUID:person-1\r\nFN:Person\r\nEND:VCARD\r\n"
-    state = State({"Takeout": [DavItem("person-1", data, "fp:person")]}, {}, fail_after_put=True)
+    state = State({"Default": [DavItem("person-1", data, "fp:person")]}, {}, fail_after_put=True)
     assert migrate(store, job_id, "contacts", state).status == "completed_with_errors"
     assert len(state.destination["default"]) == 1
     assert migrate(store, job_id, "contacts", state).status == "completed"
@@ -462,16 +480,100 @@ def test_calendar_target_matches_display_name_case_insensitively(tmp_path):
     job_id = store.create_job("calendar", {}, None)
     data = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n"
     scope_item = DavItem("event-1", data, "fp:event")
-    state = State({"personal": [scope_item]}, {})
+    state = State(
+        {"personal": [scope_item]},
+        {},
+        collections=[{"href": "personal", "displayname": "Personal"}],
+    )
     assert migrate(store, job_id, "calendars", state).status == "completed"
-    assert store.ledger_items(job_id, "calendars")[0]["targets"] == ["personal"]
+    assert store.ledger_items(job_id, "calendars")[0]["targets"] == ["Personal"]
+
+
+def test_direct_collection_destination_is_reused_for_contacts(tmp_path):
+    store = db.Store(tmp_path / "direct-collection.db")
+    job_id = store.create_job("contacts", {}, None)
+    item = _contact("person-1", "Person")
+    collection = {"href": "direct-book", "displayname": "Specific Book"}
+    state = State(
+        {"Source Book": [item]},
+        {},
+        collections=[collection],
+        direct=True,
+    )
+
+    result = migrate(
+        store,
+        job_id,
+        "contacts",
+        state,
+        Options(address_book_map={"Source Book": "Another Book"}),
+    )
+
+    assert result.status == "completed"
+    assert state.create_calls == 0
+    assert len(state.destination["direct-book"]) == 1
+    assert store.ledger_items(job_id, "contacts")[0]["targets"] == ["Specific Book"]
+
+
+def test_excluded_calendar_is_not_scanned_or_copied(tmp_path):
+    store = db.Store(tmp_path / "excluded-calendar.db")
+    job_id = store.create_job("calendar", {}, None)
+    state = State({"Skip": [DavItem("event-1", b"calendar event", "event-fingerprint")]}, {})
+    logs = []
+
+    result = migrate(
+        store,
+        job_id,
+        "calendars",
+        state,
+        Options(exclude_calendars=["Skip"]),
+        log=lambda level, message: logs.append((level, message)),
+    )
+
+    assert result.status == "completed"
+    assert state.put_calls == 0
+    assert state.create_calls == 0
+    assert store.get_tasks(job_id)[0]["total"] == 0
+    assert ("info", "Skipped 1 excluded calendars collection(s)") in logs
+
+
+def test_mapped_calendar_is_created_and_used(tmp_path):
+    store = db.Store(tmp_path / "mapped-calendar.db")
+    job_id = store.create_job("calendar", {}, None)
+    item = DavItem("event-1", b"calendar event", "event-fingerprint")
+    state = State({"Team": [item]}, {})
+
+    result = migrate(store, job_id, "calendars", state, Options(calendar_map={"Team": " Shared "}))
+
+    assert result.status == "completed"
+    assert state.create_calls == 1
+    assert len(state.destination["shared"]) == 1
+    assert store.ledger_items(job_id, "calendars")[0]["targets"] == ["Shared"]
+
+
+def test_contacts_create_a_same_name_destination_for_each_source_book(tmp_path):
+    store = db.Store(tmp_path / "same-name-books.db")
+    job_id = store.create_job("contacts", {}, None)
+    first = DavItem("person-1", b"contact 1", "fingerprint-1")
+    second = DavItem("person-2", b"contact 2", "fingerprint-2")
+    state = State({"Work": [first], "Personal": [second]}, {})
+
+    result = migrate(store, job_id, "contacts", state, Options())
+
+    assert result.status == "completed"
+    assert state.create_calls == 2
+    assert set(state.destination) == {"work", "personal"}
+    assert {row["targets"][0] for row in store.ledger_items(job_id, "contacts", limit=None)} == {
+        "Work",
+        "Personal",
+    }
 
 
 def test_fingerprint_match_can_skip_dav_object(tmp_path):
     store = db.Store(tmp_path / "contacts.db")
     job_id = store.create_job("contacts", {}, None)
     item = DavItem("new-uid", b"vcard", "same-fingerprint")
-    state = State({"Takeout": [item]}, {"default": [DavItem("existing", b"existing", "same-fingerprint")]})
+    state = State({"Default": [item]}, {"default": [DavItem("existing", b"existing", "same-fingerprint")]})
     result = migrate(store, job_id, "contacts", state, Options(dav_match_fingerprint=True))
     assert result.status == "completed"
     assert len(state.destination["default"]) == 1
@@ -484,7 +586,7 @@ def test_dav_dry_run_does_not_write_and_real_run_copies_missing_items(tmp_path):
     copy_item = DavItem("new", b"new contact", "new-fingerprint")
     skipped_item = DavItem("existing", b"existing contact", "existing-fingerprint")
     state = State(
-        {"Takeout": [copy_item, skipped_item]},
+        {"Default": [copy_item, skipped_item]},
         {"default": [DavItem("existing", b"old contact", "existing-fingerprint")]},
     )
 
@@ -588,7 +690,7 @@ def test_jmap_dav_dry_run_with_no_collections_does_not_request_home(tmp_path, mo
     store = db.Store(tmp_path / "contacts.db")
     job_id = store.create_job("contacts", {}, None)
     item = DavItem("person-1", b"contact", "contact-fingerprint")
-    state = State({"Takeout": [item]}, {})
+    state = State({"Default": [item]}, {})
     job_config = config("contacts", Options(dry_run=True))
     job_config.endpoints["contacts"]["dest"] = Endpoint("jmap", url="https://jmap.example", username="alice")
     migration = DavMigration(

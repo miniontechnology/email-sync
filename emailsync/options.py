@@ -69,6 +69,10 @@ class Options:
     gmail_important_as_folder: bool = False
     folder_map: dict[str, str] = field(default_factory=dict)  # source folder/label -> dest path ("" = skip)
     exclude_folders: list[str] = field(default_factory=list)
+    exclude_address_books: list[str] = field(default_factory=list)
+    address_book_map: dict[str, str] = field(default_factory=dict)
+    exclude_calendars: list[str] = field(default_factory=list)
+    calendar_map: dict[str, str] = field(default_factory=dict)
     since: str = ""  # YYYY-MM-DD, only messages on/after this date
     dry_run: bool = False
     verify: bool = True

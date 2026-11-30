@@ -51,6 +51,14 @@ after a later source change. Turn off **Update contacts and events that changed 
 to keep the previous skip-existing behavior. Items matched only by fingerprint with a different
 UID are not updated, and items are never deleted.
 
+## Choosing address books and calendars
+
+Address books and calendars are selected with opt-out checkboxes: new source collections are
+included automatically. Each collection uses a same-name destination collection, which is created
+when needed. Use the collapsed **Advanced: exclude list and mapping** section to exclude or rename
+collections. Save a Takeout-file migration before loading its collections in the Edit form. In
+two-way DAV sync, unticking a collection pauses its tracking without deleting its items.
+
 ## Google sign-in (OAuth)
 
 The Google preset uses an OAuth client that you create in your own Google Cloud project:
@@ -87,10 +95,10 @@ contacts and calendar sources.
    use Google Takeout files. Configure Stalwart's CardDAV, CalDAV, or JMAP endpoints as the
    destinations. JMAP imports require the server's vCard and iCalendar parse capabilities.
    DAV/JMAP credentials may be left blank to reuse credentials from that side's mail endpoint.
-4. Use **Folders → Load folders** to choose source folders and, if needed, enter destination
-   names. Folders added to the source later are included automatically. The collapsed
-   **Advanced: exclude list and folder mapping** section exposes the saved settings behind the
-   picker. Run a dry run first and review its progress before running a real copy.
+4. Use the folder, address-book, and calendar pickers to choose collections and, if needed, enter
+   destination names. New source collections are included automatically. The collapsed advanced
+   sections expose the saved exclusion and mapping settings behind the pickers. Run a dry run first
+   and review its progress before running a real copy.
 
 ## Editing migrations
 
