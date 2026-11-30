@@ -246,16 +246,18 @@ class TwoWayReconciler:
                 if dest_name:
                     reverse[dest_name] = ""
                 continue
-            if self.source.gmail and role in ("trash", "junk"):
-                continue
             source_folder = next((f for f in folders if f.role == role), None)
             dest_name = self._resolve("@" + role)
             if source_folder and dest_name:
-                reverse[dest_name] = (
-                    gmail_folder_label(source_folder) or source_folder.name
-                    if self.source.gmail
-                    else source_folder.name
-                )
+                if self.source.gmail and role in ("trash", "junk"):
+                    label = "\\Spam" if role == "junk" else "\\Trash"
+                    reverse.setdefault(dest_name, label)
+                else:
+                    reverse[dest_name] = (
+                        gmail_folder_label(source_folder) or source_folder.name
+                        if self.source.gmail
+                        else source_folder.name
+                    )
         return reverse
 
     def _put_pair(self, key, state, src_folders, src_flags, dst_folders, dst_flags, dst_mixed=()):
