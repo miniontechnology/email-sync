@@ -65,23 +65,51 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   });
 
+  const endpointFromForm = (form, prefix) => {
+    const type = value(`${prefix}_type`);
+    if (!type || type === "none") return null;
+    return {type, host: value(`${prefix}_host`),
+      account_id: Number(value(`${prefix}_account_id`) || 0) || null,
+      port: Number(value(`${prefix}_port`) || 0), security: value(`${prefix}_security`) || "ssl",
+      username: value(`${prefix}_username`), password: value(`${prefix}_password`),
+      token: value(`${prefix}_token`), url: value(`${prefix}_url`),
+      insecure_tls: Boolean(form.querySelector(`[name="${prefix}_insecure_tls"]`)?.checked),
+      files: []};
+  };
+
+  const folderOptionsFromForm = form => {
+    const folderMap = {};
+    const mapText = form.querySelector('[name="folder_map"]')?.value || "";
+    mapText.split(/\r?\n/).forEach(line => {
+      if (line.trim().startsWith("#")) return;
+      const separator = line.indexOf("=>");
+      if (separator < 0) return;
+      const key = line.slice(0, separator).trim();
+      if (key) folderMap[key] = line.slice(separator + 2).trim();
+    });
+    const excluded = form.querySelector('[name="exclude_folders"]')?.value || "";
+    const checked = name => Boolean(form.querySelector(`[name="${name}"]`)?.checked);
+    return {
+      folder_map: folderMap,
+      exclude_folders: excluded.split(/\r?\n/).map(line => line.trim()).filter(Boolean),
+      include_spam: checked("include_spam"),
+      include_trash: checked("include_trash"),
+      gmail_important_as_folder: checked("gmail_important_as_folder"),
+      archive_target: value("archive_target") || "@archive"
+    };
+  };
+
   document.querySelectorAll(".test-endpoint").forEach(button => {
     button.addEventListener("click", async () => {
       const prefix = `${button.dataset.kind}_${button.dataset.side}`;
       const form = document.querySelector("form");
-      const endpoint = {type: value(`${prefix}_type`), host: value(`${prefix}_host`),
-        account_id: Number(value(`${prefix}_account_id`) || 0) || null,
-        port: Number(value(`${prefix}_port`) || 0), security: value(`${prefix}_security`) || "ssl",
-        username: value(`${prefix}_username`), password: value(`${prefix}_password`),
-        token: value(`${prefix}_token`), url: value(`${prefix}_url`),
-        insecure_tls: Boolean(form.querySelector(`[name="${prefix}_insecure_tls"]`)?.checked),
-        files: []};
+      const endpoint = endpointFromForm(form, prefix);
       const result = button.closest(".endpoint-card").querySelector(".test-result");
       button.disabled = true; result.textContent = "Testing connection…"; result.className = "test-result";
       try {
         const response = await fetch("/api/test", {method: "POST", headers: {"Content-Type": "application/json"},
           body: JSON.stringify({kind: button.dataset.kind, side: button.dataset.side, endpoint,
-            job_id: form.dataset.jobId || null})});
+            options: folderOptionsFromForm(form), job_id: form.dataset.jobId || null})});
         const data = await response.json();
         result.classList.add(data.ok ? "success" : "failure");
         result.textContent = data.detail + (data.folders?.length ? ` · ${data.folders.map(x => x.source).join(", ")}` : "");
@@ -90,6 +118,261 @@ document.addEventListener("DOMContentLoaded", () => {
       } finally { button.disabled = false; }
     });
   });
+
+  const picker = document.querySelector("#folder-picker");
+  if (picker) {
+    const form = picker.closest("form");
+    const loadButton = picker.querySelector("#load-folders");
+    const status = picker.querySelector("#folder-picker-status");
+    const destStatus = picker.querySelector("#folder-picker-dest-status");
+    const result = picker.querySelector("#folder-picker-result");
+    const datalist = picker.querySelector("#dest-folder-options");
+    const gmailNote = picker.querySelector("#folder-picker-gmail-note");
+    const folderMap = form.querySelector('[name="folder_map"]');
+    const excludeFolders = form.querySelector('[name="exclude_folders"]');
+    let sourceRows = null;
+    let destFolders = [];
+
+    const parseMap = () => {
+      const mapping = new Map();
+      (folderMap.value || "").split(/\r?\n/).forEach(line => {
+        if (line.trim().startsWith("#")) return;
+        const separator = line.indexOf("=>");
+        if (separator < 0) return;
+        const key = line.slice(0, separator).trim();
+        if (key) mapping.set(key, line.slice(separator + 2).trim());
+      });
+      return mapping;
+    };
+    const parseExcluded = () => new Set(
+      (excludeFolders.value || "").split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+    );
+    const checkbox = name => form.querySelector(`[name="${name}"]`);
+    const effectiveIncluded = (row, mapping, excluded) => {
+      const gmailSource = value("mail_source_type") === "gmail";
+      if (gmailSource && ["spam", "trash"].includes(row.kind)) {
+        const option = row.kind === "spam" ? "include_spam" : "include_trash";
+        return Boolean(checkbox(option)?.checked);
+      }
+      if (excluded.has(row.key)) return false;
+      if (mapping.has(row.key)) return Boolean(mapping.get(row.key));
+      if (row.kind === "spam") return Boolean(checkbox("include_spam")?.checked);
+      if (row.kind === "trash") return Boolean(checkbox("include_trash")?.checked);
+      if (row.kind === "important") return Boolean(checkbox("gmail_important_as_folder")?.checked);
+      return true;
+    };
+    const refreshChecks = () => {
+      const mapping = parseMap();
+      const excluded = parseExcluded();
+      for (const row of result.querySelectorAll("tr[data-folder-key]")) {
+        const includeBox = row.querySelector('input[type="checkbox"]');
+        includeBox.checked = effectiveIncluded(
+          {key: row.dataset.folderKey, kind: row.dataset.folderKind},
+          mapping,
+          excluded
+        );
+      }
+    };
+    const defaultPlaceholder = target => ({
+      "@inbox": "Inbox",
+      "@sent": "Sent",
+      "@drafts": "Drafts",
+      "@trash": "Trash",
+      "@junk": "Junk",
+      "@archive": "Archive"
+    })[target] || target || "";
+
+    const syncTextareas = (toggledKey = null, included = false) => {
+      if (!sourceRows) return;
+      const rowElements = [...result.querySelectorAll("tr[data-folder-key]")];
+      const rowKeys = new Set(rowElements.map(row => row.dataset.folderKey));
+      const excludes = new Set(parseExcluded());
+      for (const row of rowElements) {
+        const key = row.dataset.folderKey;
+        const kind = row.dataset.folderKind;
+        if (kind === "normal") {
+          if (row.querySelector("input[type=checkbox]").checked) excludes.delete(key);
+          else excludes.add(key);
+        } else if (key === toggledKey && ["spam", "trash", "important"].includes(kind)) {
+          if (included) excludes.delete(key);
+          else excludes.add(key);
+        }
+      }
+      excludeFolders.value = [...excludes].join("\n");
+
+      const mappings = rowElements
+        .map(row => ({
+          key: row.dataset.folderKey,
+          dest: row.querySelector("input[type=text]").value.trim()
+        }))
+        .filter(row => row.dest);
+      for (const [key, dest] of parseMap()) {
+        if (!rowKeys.has(key)) mappings.push({key, dest});
+      }
+      folderMap.value = mappings.map(row => `${row.key} => ${row.dest}`).join("\n");
+    };
+
+    const renderRows = () => {
+      gmailNote.hidden = value("mail_source_type") !== "gmail";
+      if (!sourceRows) return;
+      const mapping = parseMap();
+      const excluded = parseExcluded();
+      const gmailSource = value("mail_source_type") === "gmail";
+      const rows = [...sourceRows];
+      const sourceKeys = new Set(sourceRows.map(row => row.key));
+      for (const key of new Set([...mapping.keys(), ...excluded])) {
+        if (!sourceKeys.has(key)) {
+          rows.push({
+            key, name: key, kind: "normal", default_target: "",
+            included: !excluded.has(key), dest: mapping.get(key) || "", missing: true
+          });
+        }
+      }
+      datalist.replaceChildren(...destFolders.map(name => {
+        const option = document.createElement("option");
+        option.value = name;
+        return option;
+      }));
+      result.replaceChildren();
+      const table = document.createElement("table");
+      table.className = "folder-picker-table";
+      table.innerHTML = "<thead><tr><th>Include</th><th>Source folder</th><th>Destination</th></tr></thead>";
+      const body = document.createElement("tbody");
+      const twoWay = Boolean(checkbox("two_way")?.checked);
+      for (const row of rows) {
+        const tr = document.createElement("tr");
+        tr.dataset.folderKey = row.key;
+        tr.dataset.folderKind = row.kind;
+
+        const includeCell = document.createElement("td");
+        const includeLabel = document.createElement("label");
+        includeLabel.className = "check-field folder-include";
+        const includeBox = document.createElement("input");
+        includeBox.type = "checkbox";
+        includeBox.checked = effectiveIncluded(row, mapping, excluded);
+        includeBox.disabled = row.kind === "trash" && twoWay;
+        includeBox.setAttribute("aria-label", `Include ${row.name}`);
+        includeLabel.append(includeBox);
+        includeCell.append(includeLabel);
+
+        const sourceCell = document.createElement("td");
+        const sourceName = document.createElement("span");
+        sourceName.className = "scope-name";
+        sourceName.textContent = row.name;
+        sourceCell.append(sourceName);
+        if (row.missing) {
+          const missing = document.createElement("span");
+          missing.className = "folder-missing-tag";
+          missing.textContent = "not found on source";
+          sourceCell.append(missing);
+        }
+        if (row.kind === "trash" && twoWay) {
+          const note = document.createElement("small");
+          note.className = "muted";
+          note.textContent = "Trash isn't copied in two-way sync";
+          sourceCell.append(note);
+        }
+
+        const destCell = document.createElement("td");
+        const destInput = document.createElement("input");
+        destInput.type = "text";
+        destInput.setAttribute("list", "dest-folder-options");
+        destInput.setAttribute("aria-label", `Destination for ${row.name}`);
+        destInput.placeholder = defaultPlaceholder(row.default_target);
+        destInput.value = mapping.get(row.key) || "";
+        destCell.append(destInput);
+        tr.append(includeCell, sourceCell, destCell);
+        body.append(tr);
+
+        includeBox.addEventListener("change", () => {
+          const special = ["spam", "trash", "important"].includes(row.kind);
+          if (special && (includeBox.checked || gmailSource)) {
+            const option = {
+              spam: "include_spam",
+              trash: "include_trash",
+              important: "gmail_important_as_folder"
+            }[row.kind];
+            checkbox(option).checked = includeBox.checked;
+          }
+          const toggleExclusion = special
+            && (includeBox.checked || !gmailSource || row.kind === "important");
+          syncTextareas(toggleExclusion ? row.key : null, includeBox.checked);
+          if (special) {
+            renderRows();
+            result.querySelector(
+              `tr[data-folder-key="${CSS.escape(row.key)}"] input[type="checkbox"]`
+            )?.focus();
+          }
+        });
+        destInput.addEventListener("input", () => {
+          const gmailFlagOnly = gmailSource && ["spam", "trash"].includes(row.kind);
+          const special = ["spam", "trash", "important"].includes(row.kind);
+          if (special && !gmailFlagOnly && includeBox.checked && !destInput.value.trim()) {
+            const option = {
+              spam: "include_spam",
+              trash: "include_trash",
+              important: "gmail_important_as_folder"
+            }[row.kind];
+            checkbox(option).checked = true;
+          }
+          syncTextareas();
+          refreshChecks();
+        });
+      }
+      table.append(body);
+      result.append(table);
+    };
+
+    loadButton.addEventListener("click", async () => {
+      loadButton.disabled = true;
+      status.className = "test-result";
+      destStatus.className = "test-result";
+      status.textContent = "Loading source folders…";
+      destStatus.textContent = "";
+      try {
+        const response = await fetch("/api/folders", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({
+            source: endpointFromForm(form, "mail_source"),
+            dest: endpointFromForm(form, "mail_dest"),
+            job_id: form.dataset.jobId || null,
+            options: folderOptionsFromForm(form)
+          })
+        });
+        const data = await response.json();
+        status.textContent = data.detail || "Could not load source folders.";
+        status.classList.add(data.ok ? "success" : "failure");
+        destStatus.textContent = data.dest_detail || (
+          data.dest_folders?.length ? `Loaded ${data.dest_folders.length} destination folders.` : ""
+        );
+        if (data.dest_detail) destStatus.classList.add("failure");
+        sourceRows = data.ok ? (data.rows || []).filter(row => !row.missing) : null;
+        destFolders = data.dest_folders || [];
+        if (!data.ok) result.replaceChildren();
+        renderRows();
+      } catch (_) {
+        sourceRows = null;
+        result.replaceChildren();
+        status.className = "test-result failure";
+        status.textContent = "Could not reach the folder service.";
+        destStatus.textContent = "";
+      } finally {
+        loadButton.disabled = false;
+      }
+    });
+
+    folderMap.addEventListener("input", renderRows);
+    excludeFolders.addEventListener("input", renderRows);
+    ["include_spam", "include_trash", "gmail_important_as_folder"].forEach(name => {
+      checkbox(name).addEventListener("change", () => {
+        refreshChecks();
+      });
+    });
+    checkbox("two_way")?.addEventListener("change", renderRows);
+    form.querySelector('[name="mail_source_type"]').addEventListener("change", renderRows);
+    renderRows();
+  }
 
   function value(name) { return document.querySelector(`[name="${name}"]`)?.value || ""; }
 });

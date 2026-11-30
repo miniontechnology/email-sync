@@ -359,6 +359,42 @@ def test_excluding_gmail_label_drops_pair_without_trashing(tmp_path):
     assert state.destination.get("Trash") is None
 
 
+def test_excluding_mapped_gmail_label_keeps_shared_copy_without_trashing(tmp_path):
+    store, job_id = make_store(tmp_path)
+    key = "mid:gmail-excluded-project"
+    message = FakeMail(key, b"project", ["Projects"])
+    state = FakeMailState({"All Mail": [message]}, gmail=True)
+    mapped_options = Options(
+        two_way=True,
+        sync_interval_minutes=15,
+        verify=False,
+        workers=1,
+        max_deletion_percent=100,
+        archive_target="",
+        folder_map={"Projects": "Shared"},
+    )
+
+    assert run_migration(store, job_id, state, mapped_options).status == "completed"
+    assert state.destination["Shared"] == [key]
+
+    excluded_options = Options(
+        two_way=True,
+        sync_interval_minutes=15,
+        verify=False,
+        workers=1,
+        max_deletion_percent=100,
+        archive_target="",
+        folder_map={"Projects": "Shared"},
+        exclude_folders=["Projects"],
+    )
+    result = run_migration(store, job_id, state, excluded_options)
+
+    assert result.status == "completed"
+    assert state.destination["Shared"] == [key]
+    assert state.destination.get("Trash") is None
+    assert not store.get_pending_deletions(job_id, "mail")
+
+
 def test_disabling_gmail_spam_drops_pair_without_trashing(tmp_path):
     store, job_id = make_store(tmp_path)
     spam = FakeMail("mid:gmail-spam", b"spam", ["@junk"])
@@ -383,6 +419,71 @@ def test_disabling_gmail_spam_drops_pair_without_trashing(tmp_path):
     assert "mid:gmail-spam" not in store.pairs_get_all(job_id)
     assert state.destination["Junk"] == ["mid:gmail-spam"]
     assert state.destination.get("Trash") is None
+
+
+def test_disabling_mapped_gmail_spam_drops_tracking_without_trashing(tmp_path):
+    store, job_id = make_store(tmp_path)
+    spam = FakeMail("mid:gmail-spam-mapped", b"spam", ["\\Spam"])
+    remaining = FakeMail("mid:gmail-spam-mapped-other", b"other", ["INBOX"])
+    state = FakeMailState({"All Mail": [remaining], "[Gmail]/Spam": [spam]}, gmail=True)
+    options = Options(
+        two_way=True,
+        sync_interval_minutes=15,
+        verify=False,
+        workers=1,
+        max_deletion_percent=100,
+        include_spam=True,
+        folder_map={"[Gmail]/Spam": "MySpam"},
+    )
+
+    assert run_migration(store, job_id, state, options).status == "completed"
+    assert store.pairs_get_all(job_id)["mid:gmail-spam-mapped"]["src_folders"] == ["MySpam"]
+    assert state.destination["MySpam"] == ["mid:gmail-spam-mapped"]
+    options.include_spam = False
+
+    result = run_migration(store, job_id, state, options)
+
+    assert result.status == "completed"
+    assert "mid:gmail-spam-mapped" not in store.pairs_get_all(job_id)
+    assert state.destination["MySpam"] == ["mid:gmail-spam-mapped"]
+    assert state.destination.get("Trash") is None
+    assert not store.get_pending_deletions(job_id, "mail")
+
+    all_mail_keys = [message.key for message in state.messages["All Mail"]]
+    result = run_migration(store, job_id, state, options)
+
+    assert result.status == "completed"
+    assert [message.key for message in state.messages["All Mail"]] == all_mail_keys
+    assert "mid:gmail-spam-mapped" not in store.pairs_get_all(job_id)
+    assert state.destination["MySpam"] == ["mid:gmail-spam-mapped"]
+
+
+def test_gmail_destination_junk_copy_with_mapped_spam_is_not_copied_back(tmp_path):
+    store, job_id = make_store(tmp_path)
+    spam = FakeMail("mid:gmail-spam-junk-target", b"spam", ["\\Spam"])
+    remaining = FakeMail("mid:gmail-spam-junk-target-other", b"other", ["INBOX"])
+    state = FakeMailState({"All Mail": [remaining], "[Gmail]/Spam": [spam]}, gmail=True)
+    options = Options(
+        two_way=True,
+        sync_interval_minutes=15,
+        verify=False,
+        workers=1,
+        max_deletion_percent=100,
+        include_spam=True,
+        folder_map={"[Gmail]/Spam": "MySpam"},
+    )
+
+    assert run_migration(store, job_id, state, options).status == "completed"
+    key = "mid:gmail-destination-junk-only"
+    add_destination_only(state, key, folder="Junk", raw=b"junk-only")
+    all_mail_keys = [message.key for message in state.messages["All Mail"]]
+
+    result = run_migration(store, job_id, state, options)
+
+    assert result.status == "completed"
+    assert [message.key for message in state.messages["All Mail"]] == all_mail_keys
+    assert state.destination["Junk"] == [key]
+    assert key not in store.pairs_get_all(job_id)
 
 
 def test_destination_mixed_flag_baseline_is_stable_until_copies_agree(tmp_path):
