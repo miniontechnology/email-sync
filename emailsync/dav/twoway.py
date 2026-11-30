@@ -828,6 +828,8 @@ class DavTwoWayReconciler:
                     deletions.append(self._deletion_entry(key, "source", scope, pair_target, src_record))
                 continue
             if dst_record and not src_record and pair["state"] == "synced":
+                if (dst_href, uid) in paused_destination_items:
+                    continue
                 if any(
                     record["key"] != key
                     for record in snapshot["source_by_target_uid"].get((dst_href, uid), [])

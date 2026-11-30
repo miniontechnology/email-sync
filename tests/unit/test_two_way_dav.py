@@ -568,6 +568,47 @@ def test_unticked_shared_address_book_pauses_pairs_and_resumes_after_reticking(t
     assert source.put_calls == []
 
 
+def test_paused_shared_destination_copy_is_not_deleted_by_an_active_pair(tmp_path):
+    store = db.Store(tmp_path / "paused-shared-copy.db")
+    job_id = store.create_job("DAV", {}, None)
+    moved = _with_ref(_contact("moved", "Moved"), "source:A/moved.vcf", '"source-a"')
+    anchor = _with_ref(_contact("anchor", "Anchor"), "source:A/anchor.vcf", '"source-anchor"')
+    dest_moved = _with_ref(_contact("moved", "Moved"), "dest:Shared/moved.vcf", '"dest-moved"')
+    dest_anchor = _with_ref(_contact("anchor", "Anchor"), "dest:Shared/anchor.vcf", '"dest-anchor"')
+    options = Options(
+        address_book_map={"A": "Shared", "B": "Shared"},
+        two_way=True,
+        max_deletions=50,
+        max_deletion_percent=100,
+    )
+    reconciler, source, dest, _progress, _logs = _reconciler(
+        store,
+        job_id,
+        "contacts",
+        {"A": [moved, anchor], "B": []},
+        {"dest:Shared": [dest_moved, dest_anchor]},
+        options=options,
+        dest=_FakeDest(
+            "contacts",
+            {"dest:Shared": [dest_moved, dest_anchor]},
+            collections=[{"href": "dest:Shared", "displayname": "Shared"}],
+        ),
+    )
+
+    reconciler.reconcile(baseline=True)
+    source.items_by_scope["A"] = [anchor]
+    source.items_by_scope["B"] = [_with_ref(_contact("moved", "Moved"), "source:B/moved.vcf", '"source-b"')]
+    reconciler.reconcile()
+    assert {"A|moved", "B|moved"} <= set(store.dav_pairs_get_all(job_id, "contacts"))
+
+    options.exclude_address_books = ["B"]
+    reconciler.reconcile()
+
+    assert dest.delete_calls == []
+    assert any(item.uid == "moved" for item in dest.destination["dest:Shared"])
+    assert "B|moved" in store.dav_pairs_get_all(job_id, "contacts")
+
+
 def test_removed_ignored_collection_does_not_guard_other_deletions(tmp_path):
     store = db.Store(tmp_path / "ignored-collection-removed.db")
     job_id = store.create_job("DAV", {}, None)
