@@ -192,6 +192,19 @@ document.addEventListener("DOMContentLoaded", () => {
       if (!sourceRows) return;
       const mapping = parseMap();
       const excluded = parseExcluded();
+      const gmailSource = value("mail_source_type") === "gmail";
+      const effectiveIncluded = row => {
+        if (gmailSource && ["spam", "trash"].includes(row.kind)) {
+          const option = row.kind === "spam" ? "include_spam" : "include_trash";
+          return Boolean(checkbox(option)?.checked);
+        }
+        if (excluded.has(row.key)) return false;
+        if (mapping.has(row.key)) return Boolean(mapping.get(row.key));
+        if (row.kind === "spam") return Boolean(checkbox("include_spam")?.checked);
+        if (row.kind === "trash") return Boolean(checkbox("include_trash")?.checked);
+        if (row.kind === "important") return Boolean(checkbox("gmail_important_as_folder")?.checked);
+        return true;
+      };
       const rows = [...sourceRows];
       const sourceKeys = new Set(sourceRows.map(row => row.key));
       for (const key of new Set([...mapping.keys(), ...excluded])) {
@@ -212,7 +225,6 @@ document.addEventListener("DOMContentLoaded", () => {
       table.className = "folder-picker-table";
       table.innerHTML = "<thead><tr><th>Include</th><th>Source folder</th><th>Destination</th></tr></thead>";
       const body = document.createElement("tbody");
-      const gmailSource = value("mail_source_type") === "gmail";
       const twoWay = Boolean(checkbox("two_way")?.checked);
       for (const row of rows) {
         const tr = document.createElement("tr");
@@ -224,19 +236,7 @@ document.addEventListener("DOMContentLoaded", () => {
         includeLabel.className = "check-field folder-include";
         const includeBox = document.createElement("input");
         includeBox.type = "checkbox";
-        includeBox.checked = row.kind === "spam"
-          ? Boolean(checkbox("include_spam")?.checked)
-            && !excluded.has(row.key)
-            && !(mapping.has(row.key) && !mapping.get(row.key))
-          : row.kind === "trash"
-            ? Boolean(checkbox("include_trash")?.checked)
-              && !excluded.has(row.key)
-              && !(mapping.has(row.key) && !mapping.get(row.key))
-            : row.kind === "important"
-              ? Boolean(checkbox("gmail_important_as_folder")?.checked)
-                && !excluded.has(row.key)
-                && !(mapping.has(row.key) && !mapping.get(row.key))
-              : !excluded.has(row.key) && !(mapping.has(row.key) && !mapping.get(row.key));
+        includeBox.checked = effectiveIncluded(row);
         includeBox.disabled = row.kind === "trash" && twoWay;
         includeBox.setAttribute("aria-label", `Include ${row.name}`);
         includeLabel.append(includeBox);
@@ -281,8 +281,15 @@ document.addEventListener("DOMContentLoaded", () => {
             }[row.kind];
             checkbox(option).checked = includeBox.checked;
           }
-          syncTextareas(special ? row.key : null, includeBox.checked);
-          if (special) renderRows();
+          const toggleExclusion = special
+            && (includeBox.checked || !gmailSource || row.kind === "important");
+          syncTextareas(toggleExclusion ? row.key : null, includeBox.checked);
+          if (special) {
+            renderRows();
+            result.querySelector(
+              `tr[data-folder-key="${CSS.escape(row.key)}"] input[type="checkbox"]`
+            )?.focus();
+          }
         });
         destInput.addEventListener("input", syncTextareas);
       }

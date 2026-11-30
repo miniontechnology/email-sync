@@ -133,35 +133,40 @@ def folder_rows(folders: list[Folder], options: Options, gmail: bool) -> list[di
                 key = "\\Important"
                 kind = "important"
                 default_target = "Important"
-                included = options.gmail_important_as_folder and key not in excluded
+                if key in excluded:
+                    included = False
+                elif key in options.folder_map:
+                    included = bool(options.folder_map[key].strip())
+                else:
+                    included = options.gmail_important_as_folder
             elif role == "junk":
                 key = folder.name
                 kind = "spam"
                 default_target = GMAIL_SYSTEM_LABELS["\\spam"]
-                included = options.include_spam and key not in excluded
+                included = options.include_spam
             elif role == "trash":
                 key = folder.name
                 kind = "trash"
                 default_target = GMAIL_SYSTEM_LABELS["\\trash"]
-                included = options.include_trash and key not in excluded
+                included = options.include_trash
             else:
                 label = gmail_folder_label(folder) or folder.name
                 key = label
                 kind = "normal"
                 default_target = GMAIL_SYSTEM_LABELS.get(label.lower(), label)
-                included = key not in excluded
+                if key in excluded:
+                    included = False
+                elif key in options.folder_map:
+                    included = bool(options.folder_map[key].strip())
+                else:
+                    included = True
         else:
             if role in ("all", "flagged", "important"):
                 continue
             key = folder.name
             kind = "spam" if role == "junk" else "trash" if role == "trash" else "normal"
             default_target = map_source_folder(folder, neutral_options) or ""
-            if kind == "spam":
-                included = options.include_spam and key not in excluded
-            elif kind == "trash":
-                included = options.include_trash and key not in excluded
-            else:
-                included = key not in excluded
+            included = map_source_folder(folder, options) is not None
 
         rows.append(
             {
@@ -178,13 +183,19 @@ def folder_rows(folders: list[Folder], options: Options, gmail: bool) -> list[di
 
     saved_keys = excluded | set(options.folder_map)
     for key in saved_keys - keys:
+        if key in excluded:
+            included = False
+        elif key in options.folder_map:
+            included = bool(options.folder_map[key].strip())
+        else:
+            included = True
         rows.append(
             {
                 "key": key,
                 "name": key,
                 "kind": "normal",
                 "default_target": "",
-                "included": key not in excluded,
+                "included": included,
                 "dest": options.folder_map.get(key, ""),
                 "missing": True,
             }
