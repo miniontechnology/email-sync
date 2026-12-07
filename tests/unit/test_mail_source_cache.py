@@ -100,3 +100,30 @@ def test_imap_source_loads_cached_items_once_per_scope_and_updates_after_changes
     assert connection.flag_fetches == 1005
     assert states[1].flags == ("\\Flagged",)
     assert states[2].flags == ("\\Seen",)
+
+
+def test_imap_source_keeps_only_current_scope_and_fetches_evicted_scope_from_server(tmp_path):
+    store = db.Store(tmp_path / "scope-cache.db")
+    job_id = store.create_job("source scope cache", {}, None)
+    connection = FakeSourceConnection(2)
+    source = ImapSource(Endpoint("imap", host="source.example"), Options())
+    source.conn = connection
+    source.cache = MailCache(store, job_id, "source", full=True)
+    scope_a = Scope("A", "A")
+    scope_b = Scope("B", "B")
+
+    source.open_scope(scope_a)
+    source.fetch_state(scope_a, [1])
+    assert source._cache_items_by_scope["A"]
+
+    source.open_scope(scope_b)
+    assert source._cache_items_by_scope == {"B": {}}
+    assert source._cache_validated["A"]
+
+    connection.messages[1]["flags"] = ("\\Flagged",)
+    flag_fetches = connection.flag_fetches
+    state = source.fetch_state(scope_a, [1])
+
+    assert state[1].flags == ("\\Flagged",)
+    assert connection.flag_fetches == flag_fetches + 1
+    assert source._cache_items_by_scope == {"B": {}}

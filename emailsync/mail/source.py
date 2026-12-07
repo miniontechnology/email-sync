@@ -112,7 +112,7 @@ class ImapSource:
             )
             with self._cache_items_lock:
                 cached_items = cache.items(scope.name) if can_delta else {}
-                self._cache_items_by_scope[scope.name] = cached_items
+                self._cache_items_by_scope = {scope.name: cached_items}
             if rebuild:
                 if changed_ids:
                     cache.fallback(scope.name, "folder IDs reset")
@@ -170,7 +170,7 @@ class ImapSource:
                 self._cache_validated[scope.name] = validated
         else:
             with self._cache_items_lock:
-                self._cache_items_by_scope.pop(scope.name, None)
+                self._cache_items_by_scope = {}
                 self._cache_validated[scope.name] = False
         since = dt.date.fromisoformat(self.options.since) if self.options.since else None
         return info["uidvalidity"], self.conn.search_uids(since)
@@ -245,9 +245,11 @@ class ImapSource:
                         highestmodseq=previous.get("highestmodseq", selected.get("highestmodseq")),
                         items=items,
                     )
-                    self._cache_items_by_scope.setdefault(scope.name, {}).update(
-                        {item: {"match_key": match_key, "data": data} for item, match_key, data in items}
-                    )
+                    cached_items = self._cache_items_by_scope.get(scope.name)
+                    if cached_items is not None:
+                        cached_items.update(
+                            {item: {"match_key": match_key, "data": data} for item, match_key, data in items}
+                        )
         out = {}
         for uid, data in raw.items():
             flags = data["flags"]
