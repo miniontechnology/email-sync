@@ -226,37 +226,49 @@ class JmapClient:
     def iter_email_index(self, page: int | None = None):
         """Yield every email's identity fields, paging through Email/query."""
         page = min(page or self.max_objects_in_get, self.max_objects_in_get)
-        position = 0
-        while True:
-            resp = self.call(
-                [
-                    [
-                        "Email/query",
-                        {
-                            "accountId": self.account_id,
-                            "position": position,
-                            "limit": page,
-                            "sort": [{"property": "receivedAt", "isAscending": True}],
-                            "collapseThreads": False,
-                        },
-                        "q",
-                    ],
-                    [
-                        "Email/get",
-                        {
-                            "accountId": self.account_id,
-                            "properties": EMAIL_INDEX_PROPERTIES,
-                            "#ids": {"resultOf": "q", "name": "Email/query", "path": "/ids"},
-                        },
-                        "g",
-                    ],
-                ]
-            )
-            ids = resp[0][1].get("ids", [])
-            yield from resp[1][1].get("list", [])
-            if len(ids) < page:
-                return
-            position += len(ids)
+        for attempt in range(3):
+            items = []
+            anchor = None
+            try:
+                while True:
+                    query = {
+                        "accountId": self.account_id,
+                        "position": 0,
+                        "limit": page,
+                        "sort": [{"property": "receivedAt", "isAscending": True}],
+                        "collapseThreads": False,
+                    }
+                    if anchor is not None:
+                        query.update({"anchor": anchor, "anchorOffset": 1})
+                    resp = self.call(
+                        [
+                            ["Email/query", query, "q"],
+                            [
+                                "Email/get",
+                                {
+                                    "accountId": self.account_id,
+                                    "properties": EMAIL_INDEX_PROPERTIES,
+                                    "#ids": {"resultOf": "q", "name": "Email/query", "path": "/ids"},
+                                },
+                                "g",
+                            ],
+                        ]
+                    )
+                    ids = resp[0][1].get("ids", [])
+                    items.extend(resp[1][1].get("list", []))
+                    if len(ids) < page:
+                        break
+                    anchor = ids[-1]
+            except JmapError as exc:
+                if "anchornotfound" not in str(exc).lower():
+                    raise
+                if attempt == 2:
+                    raise TransientError(
+                        f"JMAP Email/query anchorNotFound after {attempt + 1} scan attempts"
+                    ) from exc
+                continue
+            yield from items
+            return
 
     def email_state(self) -> str:
         response = self.call(
