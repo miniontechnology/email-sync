@@ -1,3 +1,5 @@
+import imaplib
+
 from emailsync.crypto import SecretBox
 from emailsync.db import DONE, FAILED, Store
 from emailsync.errors import (
@@ -8,6 +10,7 @@ from emailsync.errors import (
     TransientError,
     backoff,
     classify,
+    wrap,
 )
 from emailsync.mail.fingerprint import key_from_jmap, normalize_message_id, summary_from_headers
 from emailsync.mail.folders import Folder, gmail_targets, map_source_folder, parse_folder_map
@@ -69,6 +72,20 @@ def test_error_classification_and_backoff():
     assert classify(RuntimeError("bad message")) is PermanentError
     assert classify(RuntimeError("rate limit")) is ThrottledError
     assert [backoff(i) for i in range(1, 5)] == [2, 4, 8, 16]
+
+
+def test_stalwart_limit_classification_and_retry_after():
+    cases = [
+        ("[LIMIT] Too many requests, retry in 17 seconds", 17),
+        ("[LIMIT] Too many requests, try again in 1 second", 1),
+        ("[LIMIT] Too many requests, retry in 0 seconds", 1),
+        ("[LIMIT] Too many requests, try again in 900 seconds", 600),
+        ("[LIMIT] Too many requests", 300),
+    ]
+    for message, retry_after in cases:
+        error = imaplib.IMAP4.error(message)
+        assert classify(error) is ThrottledError
+        assert wrap(error).retry_after == retry_after
 
 
 def test_options_split_secret_roundtrip_and_validation(tmp_path):

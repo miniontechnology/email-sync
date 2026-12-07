@@ -52,6 +52,8 @@ class FakeMailState:
         self.drop_uploads = False
         self.append_failures = 0
         self.append_after_write_failures = 0
+        self.append_errors = []
+        self.dest_reconnects = 0
         self.has_message_override = None
         self.has_message_calls = 0
         self.source_trash_enabled = True
@@ -296,6 +298,7 @@ class FakeDest:
         return self
 
     def reconnect(self):
+        self.state.dest_reconnects += 1
         return self
 
     def close(self):
@@ -337,6 +340,8 @@ class FakeDest:
     def upload(self, raw, folders, flags, internaldate, key, index):
         with self.state.lock:
             self.state.upload_count += 1
+            if self.state.append_errors:
+                raise self.state.append_errors.pop(0)
             refs = []
             remaining = self.state.upload_fail_after.get(key)
             if remaining is not None:
