@@ -17,6 +17,7 @@ from emailsync.options import Endpoint
 HEADER_ITEM = ("BODY.PEEK[HEADER.FIELDS (" + " ".join(HEADER_FIELDS) + ")]").encode()
 APPENDUID_RE = re.compile(rb"APPENDUID (\d+) (\d+)", re.I)
 UNSETTABLE_FLAGS = {"\\recent", "\\deleted"}
+UID_BATCH = 500
 
 
 def ssl_context(insecure: bool) -> ssl.SSLContext:
@@ -195,6 +196,11 @@ class ImapConnection:
         return self.ensure_selected(name, readonly=False)
 
     # -- messages ----------------------------------------------------------------------------
+    @staticmethod
+    def _uid_batches(uids: list[int]) -> list[list[int]]:
+        ordered = sorted(uids)
+        return [ordered[i : i + UID_BATCH] for i in range(0, len(ordered), UID_BATCH)]
+
     def search_uids(self, since: dt.date | None = None) -> list[int]:
         criteria = ["SINCE", since] if since else ["ALL"]
         return sorted(int(u) for u in self.c.search(criteria))
@@ -206,7 +212,9 @@ class ImapConnection:
         items = [HEADER_ITEM, b"FLAGS", b"INTERNALDATE", b"RFC822.SIZE"]
         if gmail:
             items += [b"X-GM-LABELS", b"X-GM-MSGID"]
-        resp = self.c.fetch(uids, items)
+        resp = {}
+        for batch in self._uid_batches(uids):
+            resp.update(self.c.fetch(batch, items))
         out: dict[int, dict] = {}
         for uid, data in resp.items():
             header = b""
@@ -227,7 +235,9 @@ class ImapConnection:
         items = [b"FLAGS"]
         if gmail:
             items.append(b"X-GM-LABELS")
-        resp = self.c.fetch(uids, items)
+        resp = {}
+        for batch in self._uid_batches(uids):
+            resp.update(self.c.fetch(batch, items))
         return {
             int(uid): {
                 "flags": tuple(_str(flag) for flag in data.get(b"FLAGS", ())),
@@ -237,7 +247,9 @@ class ImapConnection:
         }
 
     def fetch_bodies(self, uids: list[int]) -> dict[int, bytes]:
-        resp = self.c.fetch(uids, [b"BODY.PEEK[]"])
+        resp = {}
+        for batch in self._uid_batches(uids):
+            resp.update(self.c.fetch(batch, [b"BODY.PEEK[]"]))
         out = {}
         for uid, data in resp.items():
             body = data.get(b"BODY[]")
@@ -246,25 +258,36 @@ class ImapConnection:
         return out
 
     def add_flags(self, uids: list[int], flags) -> None:
-        self.c.add_flags(uids, flags, silent=True)
+        flags = list(flags)
+        for batch in self._uid_batches(uids):
+            self.c.add_flags(batch, flags, silent=True)
 
     def remove_flags(self, uids: list[int], flags) -> None:
-        self.c.remove_flags(uids, flags, silent=True)
+        flags = list(flags)
+        for batch in self._uid_batches(uids):
+            self.c.remove_flags(batch, flags, silent=True)
 
     def copy(self, uids: list[int], folder: str) -> None:
-        self.c.copy(uids, folder)
+        for batch in self._uid_batches(uids):
+            self.c.copy(batch, folder)
 
     def move(self, uids: list[int], folder: str) -> None:
-        self.c.move(uids, folder)
+        for batch in self._uid_batches(uids):
+            self.c.move(batch, folder)
 
     def add_gmail_labels(self, uids: list[int], labels) -> None:
-        self.c.add_gmail_labels(uids, labels)
+        labels = list(labels)
+        for batch in self._uid_batches(uids):
+            self.c.add_gmail_labels(batch, labels)
 
     def remove_gmail_labels(self, uids: list[int], labels) -> None:
-        self.c.remove_gmail_labels(uids, labels)
+        labels = list(labels)
+        for batch in self._uid_batches(uids):
+            self.c.remove_gmail_labels(batch, labels)
 
     def uid_expunge(self, uids: list[int]) -> None:
-        self.c.expunge(uids)
+        for batch in self._uid_batches(uids):
+            self.c.expunge(batch)
 
     def append(self, folder: str, raw: bytes, flags, internaldate) -> str | None:
         clean = [f for f in flags if f.lower() not in UNSETTABLE_FLAGS]
