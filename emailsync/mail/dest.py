@@ -171,7 +171,7 @@ class ImapDest:
                     key = summary_from_headers(data["header"])["key"]
                     items.append((str(uid), key, {"flags": list(data["flags"])}))
 
-            retained = [int(uid) for uid in known]
+            retained = sorted(int(uid) for uid in known)
             modseq = selected["highestmodseq"]
             old_modseq = previous.get("highestmodseq")
             changed_tracking = (
@@ -202,9 +202,12 @@ class ImapDest:
                     cache.fallback(name, "server change counter went backwards")
                 else:
                     cache.fallback(name, "server doesn't support change tracking")
-                changed = self.conn.fetch_state(retained)
-                for uid, data in changed.items():
-                    items.append((str(uid), cached[str(uid)]["match_key"], {"flags": list(data["flags"])}))
+                for start in range(0, len(retained), INDEX_BATCH):
+                    changed = self.conn.fetch_state(retained[start : start + INDEX_BATCH])
+                    for uid, data in changed.items():
+                        items.append(
+                            (str(uid), cached[str(uid)]["match_key"], {"flags": list(data["flags"])})
+                        )
             cache.commit(
                 name,
                 uidvalidity=uidvalidity,

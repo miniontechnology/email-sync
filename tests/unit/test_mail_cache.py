@@ -5,10 +5,11 @@ from emailsync.connectors.jmap import JmapError
 from emailsync.crypto import SecretBox
 from emailsync.jobs.manager import JobManager
 from emailsync.mail.cache import MailCache
-from emailsync.mail.dest import ImapDest, JmapDest
+from emailsync.mail.dest import INDEX_BATCH, ImapDest, JmapDest
 from emailsync.mail.folders import Folder
 from emailsync.mail.index import DestIndex
 from emailsync.mail.source import ImapSource, Scope
+from emailsync.mail.state import normalize_flags
 from emailsync.options import Endpoint, JobConfig, Options
 
 
@@ -37,6 +38,7 @@ class FakeImap:
         }
         self.header_fetches = 0
         self.flag_fetches = 0
+        self.flag_fetch_calls = []
         self.changed_fetches = 0
         self.selected_info = {}
         self.selected = None
@@ -69,6 +71,7 @@ class FakeImap:
 
     def fetch_state(self, uids, gmail=False):
         self.flag_fetches += len(uids)
+        self.flag_fetch_calls.append(list(uids))
         return {
             uid: {"flags": self.messages[uid]["flags"], "labels": self.messages[uid]["labels"]}
             for uid in uids
@@ -198,6 +201,36 @@ def test_imap_destination_uses_full_flags_fetch_when_modseq_is_untrusted(tmp_pat
         assert reason in events[0]
 
 
+def test_imap_destination_batches_untracked_flag_fetches_in_uid_order(tmp_path):
+    store = db.Store(tmp_path / "cache.db")
+    job_id = _job(store)
+    count = INDEX_BATCH + 17
+    conn = FakeImap(condstore=False)
+    conn.messages = {
+        uid: {
+            "header": _header(f"message-{uid}@example.test"),
+            "flags": ("\\Seen",) if uid % 2 == 0 else ("\\Flagged",),
+            "labels": [],
+            "modseq": 1,
+        }
+        for uid in range(1, count + 1)
+    }
+    _dest(store, job_id, conn, True).index_folder("INBOX", DestIndex())
+
+    index = DestIndex()
+    _dest(store, job_id, conn, False).index_folder("INBOX", index)
+
+    assert conn.flag_fetch_calls
+    assert all(0 < len(batch) <= INDEX_BATCH for batch in conn.flag_fetch_calls)
+    assert all(batch == sorted(batch) for batch in conn.flag_fetch_calls)
+    assert [uid for batch in conn.flag_fetch_calls for uid in batch] == list(range(1, count + 1))
+    assert index.size() == count
+    for uid in range(1, count + 1):
+        expected_flags = ("\\Seen",) if uid % 2 == 0 else ("\\Flagged",)
+        key = f"mid:message-{uid}@example.test"
+        assert index.copies(key)[0].flags == normalize_flags(expected_flags)
+
+
 def test_imap_source_falls_back_when_change_tracking_is_untrusted(tmp_path):
     cases = (
         ({"highestmodseq": 0}, "server change counter went backwards"),
@@ -224,6 +257,22 @@ def test_imap_source_falls_back_when_change_tracking_is_untrusted(tmp_path):
         assert conn.changed_fetches == 0
         assert len(events) == 1
         assert reason in events[0]
+
+
+def test_imap_source_does_not_cache_state_without_condstore(tmp_path):
+    store = db.Store(tmp_path / "source-no-condstore.db")
+    job_id = _job(store)
+    conn = FakeImap(condstore=False)
+    source = ImapSource(Endpoint("imap", host="source.example"), Options())
+    source.conn = conn
+    source.cache = MailCache(store, job_id, "source", full=False)
+    scope = Scope("INBOX", "INBOX")
+
+    source.open_scope(scope)
+    states = source.fetch_state(scope, [1])
+
+    assert states[1].flags == ("\\Seen",)
+    assert store.get_mail_cache_items(job_id, "source", "INBOX") == {}
 
 
 def test_imap_source_drops_cached_entries_after_modseq_regression(tmp_path):

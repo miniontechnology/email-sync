@@ -201,7 +201,7 @@ class ImapSource:
         if missing:
             fetched = self.conn.fetch_state(missing, gmail=scope.gmail_labels)
             raw.update(fetched)
-            if cache is not None:
+            if cache is not None and self._cache_validated.get(scope.name):
                 selected = self.conn.selected_info
                 previous = cache.folder(scope.name) or {}
                 cache.commit(
