@@ -55,6 +55,20 @@ def test_full_copy_then_rerun_is_idempotent(tmp_path):
     assert task["updated"] == 0
 
 
+def test_verify_reuses_destination_cache_for_known_and_new_messages(tmp_path):
+    store, job_id = make_store(tmp_path)
+    messages = [FakeMail(f"mid:{number}", str(number).encode(), ["INBOX"]) for number in range(4)]
+    state = FakeMailState({"INBOX": messages})
+    options = Options(verify=True, workers=1)
+
+    assert run_migration(store, job_id, state, options).status == "completed"
+    assert state.dest_instances[-1].header_fetch_count == 4
+
+    state.dest_instances.clear()
+    assert run_migration(store, job_id, state, options).status == "completed"
+    assert state.dest_instances[-1].header_fetch_count == 0
+
+
 def test_full_check_schedule_logs_and_updates_only_successful_full_runs(tmp_path, monkeypatch):
     clock = [1000.0]
     monkeypatch.setattr("emailsync.mail.pipeline.time.time", lambda: clock[0])
@@ -77,9 +91,7 @@ def test_full_check_schedule_logs_and_updates_only_successful_full_runs(tmp_path
         run_migration(store, job_id, state, Options(full_check_hours=0, verify=False)).status == "completed"
     )
     assert store.get_job(job_id)["last_full_check_at"] == clock[0]
-    assert (
-        store.get_events(job_id)[0]["message"] == "Full check: re-reading all folders (scheduled every 0 h)"
-    )
+    assert store.get_events(job_id)[0]["message"] == "Full check: re-reading all folders (every run)"
 
 
 def test_full_check_timestamp_is_not_updated_for_paused_cancelled_or_failed_runs(tmp_path):
@@ -211,6 +223,19 @@ def test_verify_marks_disappeared_destination_item_failed(tmp_path):
     state = FakeMailState({"INBOX": [FakeMail("mid:a", b"a", ["INBOX"])]})
     state.drop_uploads = True
     result = run_migration(store, job_id, state, Options(verify=True, workers=1))
+    assert result.status == "completed_with_errors"
+    row = store.ledger_items(job_id, "mail")[0]
+    assert row["status"] == db.FAILED
+    assert row["error"] == "missing in destination after copy (verify)"
+
+
+def test_verify_detects_message_expunge_after_upload(tmp_path):
+    store, job_id = make_store(tmp_path)
+    state = FakeMailState({"INBOX": [FakeMail("mid:a", b"a", ["INBOX"])]})
+    state.expunge_after_upload = True
+
+    result = run_migration(store, job_id, state, Options(verify=True, workers=1))
+
     assert result.status == "completed_with_errors"
     row = store.ledger_items(job_id, "mail")[0]
     assert row["status"] == db.FAILED

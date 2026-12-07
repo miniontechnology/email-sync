@@ -145,7 +145,7 @@ class ImapSource:
                     scope.name,
                     uidvalidity=uidvalidity,
                     highestmodseq=modseq,
-                    replace=changed_ids,
+                    replace=True,
                 )
             self._cache_validated[scope.name] = validated
         since = dt.date.fromisoformat(self.options.since) if self.options.since else None

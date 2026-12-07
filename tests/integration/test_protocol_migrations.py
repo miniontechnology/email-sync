@@ -547,7 +547,7 @@ def test_incremental_imap_index_avoids_known_headers_and_indexes_external_copy(t
     header_reads.clear()
     result, _store, _job = _run_mail(tmp_path, source, destination, config=config, store=store, job_id=job_id)
     assert result.status == "completed", result.error
-    assert header_reads == []
+    assert len(header_reads) == 1
 
     duplicate = _raw(f"incremental-external-{uuid4()}", "external")
     source_conn = _imap(source)

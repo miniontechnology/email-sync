@@ -241,39 +241,8 @@ class ImapDest:
         refs = []
         for name in folders:
             uid = self.conn.append(name, raw, flags, internaldate)
-            if uid and self.cache is not None:
-                try:
-                    validity, message_uid = (int(part) for part in uid.split(":", 1))
-                except (TypeError, ValueError):
-                    pass
-                else:
-                    cached_folder = self.cache.folder(name)
-                    if cached_folder and cached_folder.get("uidvalidity") == validity:
-                        self.cache.commit(
-                            name,
-                            uidvalidity=validity,
-                            highestmodseq=cached_folder.get("highestmodseq"),
-                            items=[(str(message_uid), key, {"flags": list(flags)})],
-                        )
             refs.append(f"{name}:{uid}" if uid else f"{name}:?")
         return ";".join(refs)
-
-    def cache_uploaded_ref(self, refs: str, key: str, flags=()) -> None:
-        if self.cache is None:
-            return
-        for ref in str(refs or "").split(";"):
-            try:
-                folder, validity, uid = self._parse_ref(ref)
-            except PermanentError:
-                continue
-            cached_folder = self.cache.folder(folder)
-            if cached_folder and cached_folder.get("uidvalidity") == validity:
-                self.cache.commit(
-                    folder,
-                    uidvalidity=validity,
-                    highestmodseq=cached_folder.get("highestmodseq"),
-                    items=[(str(uid), key, {"flags": list(flags)})],
-                )
 
     def fetch_raw(self, ref: str) -> bytes:
         folder, validity, uid = self._parse_ref(ref)
@@ -583,11 +552,12 @@ class JmapDest:
                             },
                         )
                     )
+                missing = set(changed) - {item for item, _match_key, _data in items}
                 cache.commit(
                     "*",
                     token=current_state,
                     items=items,
-                    deleted=destroyed,
+                    deleted=destroyed | missing,
                 )
         if rebuild:
             state = self.client.email_state()

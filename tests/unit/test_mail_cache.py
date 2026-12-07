@@ -226,6 +226,30 @@ def test_imap_source_falls_back_when_change_tracking_is_untrusted(tmp_path):
         assert reason in events[0]
 
 
+def test_imap_source_drops_cached_entries_after_modseq_regression(tmp_path):
+    store = db.Store(tmp_path / "cache.db")
+    job_id = _job(store)
+    conn = FakeImap(highestmodseq=10)
+    source = ImapSource(Endpoint("imap", host="source.example"), Options())
+    source.conn = conn
+    source.cache = MailCache(store, job_id, "source", full=True)
+    scope = Scope("INBOX", "INBOX")
+    source.open_scope(scope)
+    source.fetch_state(scope, [1])
+
+    conn.highestmodseq = 5
+    conn.messages[1]["flags"] = ("\\Flagged",)
+    conn.messages[1]["modseq"] = 5
+    source.cache = MailCache(store, job_id, "source", full=False)
+    source.open_scope(scope)
+    assert store.get_mail_cache_items(job_id, "source", "INBOX") == {}
+
+    conn.highestmodseq = 6
+    source.cache = MailCache(store, job_id, "source", full=False)
+    source.open_scope(scope)
+    assert source.fetch_state(scope, [1])[1].flags == ("\\Flagged",)
+
+
 def test_imap_source_uses_changed_state_and_then_serves_cached_state(tmp_path):
     store = db.Store(tmp_path / "cache.db")
     job_id = _job(store)
@@ -419,6 +443,32 @@ def test_jmap_cache_rebuilds_when_changes_cannot_be_listed(tmp_path, monkeypatch
     assert index.count("Renamed", "mid:two@example.test") == 1
     assert len(events) == 1
     assert "JMAP server couldn't list changes" in events[0]
+
+
+def test_jmap_cache_drops_ids_missing_from_email_get(tmp_path, monkeypatch):
+    from emailsync.mail import dest as dest_module
+
+    monkeypatch.setattr(dest_module, "key_from_jmap", lambda item: f"mid:{item['key']}")
+    store = db.Store(tmp_path / "cache.db")
+    job_id = _job(store)
+    client = FakeJmap()
+    _jmap_dest(store, job_id, client, True).index_all(DestIndex())
+
+    del client.items["one"]
+    client.changes = [
+        {
+            "created": [],
+            "updated": ["one"],
+            "destroyed": [],
+            "newState": "S1",
+            "hasMoreChanges": False,
+        }
+    ]
+    index = DestIndex()
+    _jmap_dest(store, job_id, client, False).index_all(index)
+
+    assert not index.copies("mid:one@example.test")
+    assert "one" not in store.get_mail_cache_items(job_id, "dest", "*")
 
 
 def test_job_edit_and_forget_progress_invalidate_mail_cache(tmp_path):

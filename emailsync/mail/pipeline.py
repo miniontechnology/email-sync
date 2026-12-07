@@ -630,6 +630,16 @@ class MailMigration:
         endpoint = self.config.endpoints["mail"]["dest"]
         dest = self.dest_factory(endpoint, self.options)
         try:
+            dest.cache = MailCache(
+                self.store,
+                self.job_id,
+                "dest",
+                full=False,
+                log=getattr(self, "_cache_log", self._say),
+            )
+        except AttributeError:
+            pass
+        try:
             self._connect(dest)
             index = DestIndex(scope=self.options.dedup_scope)
             rows = self.store.ledger_items(self.job_id, "mail", limit=None)
@@ -681,21 +691,6 @@ class MailMigration:
         finally:
             dest.close()
 
-    def _remember_cached_destinations(self):
-        remember = getattr(self._coordinator_dest, "cache_uploaded_ref", None)
-        if not remember:
-            return
-        for row in self.store.ledger_items(self.job_id, "mail", limit=None):
-            if row["status"] not in db.SETTLED or not row.get("dest_ref"):
-                continue
-            info = row.get("info") or {}
-            if isinstance(info, str):
-                try:
-                    info = json.loads(info)
-                except json.JSONDecodeError:
-                    info = {}
-            remember(row["dest_ref"], row.get("match_key") or "", info.get("flags") or ())
-
     def run(self) -> TaskResult:
         self._run_started_at = time.time()
         job = self.store.get_job(self.job_id) or {}
@@ -704,11 +699,12 @@ class MailMigration:
         self._full_check = (
             not last_full_check or hours == 0 or self._run_started_at - last_full_check >= hours * 3600
         )
-        self._say(
-            f"Full check: re-reading all folders (scheduled every {hours} h)"
-            if self._full_check
-            else "Quick check: only changes since the last run were read"
-        )
+        if self._full_check and hours == 0:
+            self._say("Full check: re-reading all folders (every run)")
+        elif self._full_check:
+            self._say(f"Full check: re-reading all folders (scheduled every {hours} h)")
+        else:
+            self._say("Quick check: only changes since the last run were read")
         self.store.reset_task(self.job_id, "mail", "running")
         self.progress.flush(force=True)
         self._coordinator_source = self.source_factory(self.config.endpoints["mail"]["source"], self.options)
@@ -723,6 +719,7 @@ class MailMigration:
                 unsupported_fallback_logged.add(reason)
             self._say(message)
 
+        self._cache_log = cache_log
         for obj, side in (
             (self._coordinator_source, "source"),
             (self._coordinator_dest, "dest"),
@@ -821,7 +818,6 @@ class MailMigration:
                             continue
                 for thread in workers:
                     thread.join()
-            self._remember_cached_destinations()
             if baseline_after_copy and not self.control.stopped and not self.control.aborted:
                 reconciler.reconcile(baseline=True)
                 self.store.update_job(self.job_id, twoway_baseline_at=time.time())
