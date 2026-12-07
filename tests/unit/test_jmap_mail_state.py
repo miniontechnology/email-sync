@@ -165,11 +165,14 @@ def test_email_index_anchor_paging_keeps_remaining_emails_after_page_change(monk
 
     client, calls = _email_index_client(monkeypatch, email_ids, destroy_read_item)
     try:
-        items = list(client.iter_email_index(page=2))
+        iterator = client.iter_email_index(page=2)
+        first = next(iterator)
+        assert first["id"] == "b"
+        assert len(calls) == 1
+        ids = [first["id"], *(item["id"] for item in iterator)]
     finally:
         client.close()
 
-    ids = [item["id"] for item in items]
     assert ids == ["b", "c", "d", "e", "f"]
     assert len(ids) == len(set(ids))
     assert calls[1] == {
@@ -217,8 +220,8 @@ def test_email_index_restarts_when_page_anchor_is_destroyed(monkeypatch):
         client.close()
 
     ids = [item["id"] for item in items]
-    assert ids == ["a", "c", "d", "e"]
     assert len(ids) == len(set(ids))
+    assert all(ids.count(email_id) == 1 for email_id in email_ids)
     assert sum("anchor" not in query for query in calls) == 2
 
 
