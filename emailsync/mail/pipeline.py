@@ -5,6 +5,7 @@ import queue
 import threading
 import time
 from dataclasses import dataclass
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from emailsync import db
 from emailsync.errors import AuthError, FatalError, ReauthRequired, wrap
@@ -178,6 +179,61 @@ class MailMigration:
                 f"Temporary server error; retry {attempt}: {exc}", "warning"
             ),
         )
+
+    @staticmethod
+    def _cache_endpoint_identity(endpoint):
+        if endpoint is None:
+            return None
+        port = endpoint.effective_port() if endpoint.type in ("imap", "gmail") else endpoint.port
+        identity = {
+            "type": endpoint.type,
+            "host": endpoint.host,
+            "port": int(port or 0),
+            "security": endpoint.security,
+            "insecure_tls": bool(endpoint.insecure_tls),
+            "username": endpoint.username,
+        }
+        if endpoint.type == "jmap":
+            url = str(endpoint.url or "").strip()
+            if url and not url.startswith(("http://", "https://")):
+                url = "https://" + url
+            parsed = urlsplit(url)
+            query = urlencode(
+                [
+                    (key, value)
+                    for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+                    if not any(
+                        marker in key.lower()
+                        for marker in (
+                            "password",
+                            "passwd",
+                            "token",
+                            "secret",
+                            "credential",
+                            "authorization",
+                            "auth",
+                            "api_key",
+                            "api-key",
+                        )
+                    )
+                ]
+            )
+            identity["url"] = urlunsplit(
+                (parsed.scheme, parsed.netloc.rsplit("@", 1)[-1], parsed.path, query, "")
+            )
+            identity["account_id"] = endpoint.account_id
+        return identity
+
+    def _prepare_mail_cache_identity(self):
+        endpoints = self.config.endpoints.get("mail", {})
+        identity = json.dumps(
+            {side: self._cache_endpoint_identity(endpoints.get(side)) for side in ("source", "dest")},
+            sort_keys=True,
+        )
+        job = self.store.get_job(self.job_id) or {}
+        if job.get("mail_cache_identity") != identity:
+            self.store.clear_mail_cache(self.job_id)
+            self.store.update_job(self.job_id, mail_cache_identity=identity)
 
     def _connect(self, obj):
         return self._retry(obj.connect, obj)
@@ -707,6 +763,7 @@ class MailMigration:
             self._say("Quick check: only changes since the last run were read")
         self.store.reset_task(self.job_id, "mail", "running")
         self.progress.flush(force=True)
+        self._prepare_mail_cache_identity()
         self._coordinator_source = self.source_factory(self.config.endpoints["mail"]["source"], self.options)
         self._coordinator_dest = self.dest_factory(self.config.endpoints["mail"]["dest"], self.options)
         unsupported_fallback_logged = set()

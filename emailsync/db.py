@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     next_run_at REAL,
     run_count INTEGER NOT NULL DEFAULT 0,
     last_full_check_at REAL,
+    mail_cache_identity TEXT,
     twoway_baseline_at REAL,
     pending_deletions TEXT,
     approved_deletions TEXT
@@ -218,6 +219,7 @@ class Store:
             job_columns = {row["name"] for row in conn.execute("PRAGMA table_info(jobs)")}
             for column, declaration in (
                 ("last_full_check_at", "REAL"),
+                ("mail_cache_identity", "TEXT"),
                 ("twoway_baseline_at", "REAL"),
                 ("pending_deletions", "TEXT"),
                 ("approved_deletions", "TEXT"),
