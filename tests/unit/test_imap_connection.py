@@ -26,6 +26,7 @@ class RecordingIMAPClient:
                 b"INTERNALDATE": None,
                 b"RFC822.SIZE": 1,
                 b"BODY[]": str(uid).encode(),
+                b"X-GM-LABELS": (b"Project",),
             }
             for uid in uids
         }
@@ -101,3 +102,24 @@ def test_uid_mutations_are_batched_in_sorted_chunks(method, args, client_method)
     getattr(connection, method)(UIDS[::-1], *args)
 
     assert_four_sorted_chunks(client, client_method)
+
+
+class UnsolicitedFetchIMAPClient(RecordingIMAPClient):
+    def fetch(self, uids, items):
+        response = super().fetch(uids, items)
+        if sum(name == "fetch" for name, _batch in self.calls) == 2:
+            response[UIDS[0]] = {b"FLAGS": (b"\\Flagged",)}
+        return response
+
+
+def test_batched_fetch_ignores_extra_uid_without_replacing_existing_data():
+    connection = ImapConnection(Endpoint("imap", host="imap.example.test"))
+    client = UnsolicitedFetchIMAPClient()
+    connection.client = client
+
+    result = connection.fetch_meta(UIDS[:501], gmail=True)
+
+    assert len(result) == 501
+    assert result[UIDS[0]]["header"] == b"Message-ID: <chunked@example.test>\r\n"
+    assert result[UIDS[0]]["labels"] == ["Project"]
+    assert result[UIDS[0]]["flags"] == ("\\Seen",)

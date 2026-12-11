@@ -208,13 +208,21 @@ class ImapConnection:
     def search_header(self, name: str, value: str) -> list[int]:
         return sorted(int(uid) for uid in self.c.search(["HEADER", name, value]))
 
+    def _fetch_batched(self, uids: list[int], items: list) -> dict[int, dict]:
+        resp = {}
+        for batch in self._uid_batches(uids):
+            batch_uids = set(batch)
+            for uid, data in self.c.fetch(batch, items).items():
+                uid = int(uid)
+                if uid in batch_uids:
+                    resp.setdefault(uid, {}).update(data)
+        return resp
+
     def fetch_meta(self, uids: list[int], gmail: bool = False) -> dict[int, dict]:
         items = [HEADER_ITEM, b"FLAGS", b"INTERNALDATE", b"RFC822.SIZE"]
         if gmail:
             items += [b"X-GM-LABELS", b"X-GM-MSGID"]
-        resp = {}
-        for batch in self._uid_batches(uids):
-            resp.update(self.c.fetch(batch, items))
+        resp = self._fetch_batched(uids, items)
         out: dict[int, dict] = {}
         for uid, data in resp.items():
             header = b""
@@ -235,9 +243,7 @@ class ImapConnection:
         items = [b"FLAGS"]
         if gmail:
             items.append(b"X-GM-LABELS")
-        resp = {}
-        for batch in self._uid_batches(uids):
-            resp.update(self.c.fetch(batch, items))
+        resp = self._fetch_batched(uids, items)
         return {
             int(uid): {
                 "flags": tuple(_str(flag) for flag in data.get(b"FLAGS", ())),
@@ -247,9 +253,7 @@ class ImapConnection:
         }
 
     def fetch_bodies(self, uids: list[int]) -> dict[int, bytes]:
-        resp = {}
-        for batch in self._uid_batches(uids):
-            resp.update(self.c.fetch(batch, [b"BODY.PEEK[]"]))
+        resp = self._fetch_batched(uids, [b"BODY.PEEK[]"])
         out = {}
         for uid, data in resp.items():
             body = data.get(b"BODY[]")
