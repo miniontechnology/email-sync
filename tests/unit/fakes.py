@@ -1,6 +1,6 @@
 import threading
 from collections import defaultdict
-from copy import copy
+from copy import copy as shallow_copy
 from dataclasses import dataclass
 
 from emailsync.mail.dest import StateApplyResult
@@ -237,7 +237,7 @@ class FakeSource:
         else:
             target = self.state.messages.setdefault(folder, [])
             if not any(item.key == message.key for item in target):
-                clone = copy(message)
+                clone = shallow_copy(message)
                 clone.uid = max((item.uid or 0 for item in target), default=0) + 1
                 target.append(clone)
         return True
