@@ -15,6 +15,16 @@ CONTACTS = "urn:ietf:params:jmap:contacts"
 CALENDARS = "urn:ietf:params:jmap:calendars"
 CONTACTS_PARSE = "urn:ietf:params:jmap:contacts:parse"
 CALENDARS_PARSE = "urn:ietf:params:jmap:calendars:parse"
+EMAIL_INDEX_PROPERTIES = [
+    "id",
+    "messageId",
+    "mailboxIds",
+    "keywords",
+    "sentAt",
+    "from",
+    "to",
+    "subject",
+]
 
 FLAG_TO_KEYWORD = {
     "\\seen": "$seen",
@@ -216,38 +226,98 @@ class JmapClient:
     def iter_email_index(self, page: int | None = None):
         """Yield every email's identity fields, paging through Email/query."""
         page = min(page or self.max_objects_in_get, self.max_objects_in_get)
-        position = 0
-        props = ["id", "messageId", "mailboxIds", "keywords", "sentAt", "from", "to", "subject"]
-        while True:
-            resp = self.call(
+        yielded_ids = set()
+        for attempt in range(3):
+            anchor = None
+            try:
+                while True:
+                    query = {
+                        "accountId": self.account_id,
+                        "position": 0,
+                        "limit": page,
+                        "sort": [{"property": "receivedAt", "isAscending": True}],
+                        "collapseThreads": False,
+                    }
+                    if anchor is not None:
+                        query.update({"anchor": anchor, "anchorOffset": 1})
+                    resp = self.call(
+                        [
+                            ["Email/query", query, "q"],
+                            [
+                                "Email/get",
+                                {
+                                    "accountId": self.account_id,
+                                    "properties": EMAIL_INDEX_PROPERTIES,
+                                    "#ids": {"resultOf": "q", "name": "Email/query", "path": "/ids"},
+                                },
+                                "g",
+                            ],
+                        ]
+                    )
+                    ids = resp[0][1].get("ids", [])
+                    for item in resp[1][1].get("list", []):
+                        email_id = item.get("id")
+                        if email_id is not None:
+                            if email_id in yielded_ids:
+                                continue
+                            yielded_ids.add(email_id)
+                        yield item
+                    if len(ids) < page:
+                        return
+                    anchor = ids[-1]
+            except JmapError as exc:
+                if "anchornotfound" not in str(exc).lower():
+                    raise
+                if attempt == 2:
+                    raise TransientError(
+                        f"JMAP Email/query anchorNotFound after {attempt + 1} scan attempts"
+                    ) from exc
+                continue
+
+    def email_state(self) -> str:
+        response = self.call(
+            [
                 [
-                    [
-                        "Email/query",
-                        {
-                            "accountId": self.account_id,
-                            "position": position,
-                            "limit": page,
-                            "sort": [{"property": "receivedAt", "isAscending": True}],
-                            "collapseThreads": False,
-                        },
-                        "q",
-                    ],
+                    "Email/get",
+                    {"accountId": self.account_id, "ids": [], "properties": ["id"]},
+                    "state",
+                ]
+            ]
+        )
+        return response[0][1]["state"]
+
+    def email_changes(self, since_state: str) -> dict:
+        response = self.call(
+            [
+                [
+                    "Email/changes",
+                    {
+                        "accountId": self.account_id,
+                        "sinceState": since_state,
+                        "maxChanges": self.max_objects_in_get,
+                    },
+                    "changes",
+                ]
+            ]
+        )
+        return response[0][1]
+
+    def get_email_index(self, ids):
+        for start in range(0, len(ids), self.max_objects_in_get):
+            response = self.call(
+                [
                     [
                         "Email/get",
                         {
                             "accountId": self.account_id,
-                            "properties": props,
-                            "#ids": {"resultOf": "q", "name": "Email/query", "path": "/ids"},
+                            "ids": ids[start : start + self.max_objects_in_get],
+                            "properties": EMAIL_INDEX_PROPERTIES,
                         },
-                        "g",
-                    ],
+                        "get",
+                    ]
                 ]
             )
-            ids = resp[0][1].get("ids", [])
-            yield from resp[1][1].get("list", [])
-            if len(ids) < page:
-                return
-            position += len(ids)
+            yield from response[0][1].get("list", [])
 
     def import_email(
         self, blob_id: str, mailbox_ids: list[str], keywords: dict, received_at: str | None

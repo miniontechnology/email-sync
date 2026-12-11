@@ -1,5 +1,5 @@
 import threading
-from collections import defaultdict
+from collections import defaultdict, deque
 from copy import copy as shallow_copy
 from dataclasses import dataclass
 
@@ -39,9 +39,14 @@ class FakeMailState:
                 if message.uid is None:
                     message.uid = uid
         self.destination = {}
+        self.destination_keys = {}
+        self.destination_uids = {}
+        self.next_destination_uid = {}
         self.dest_flags = {}
         self.destination_raw = {}
         self.raw_keys = {}
+        self.dest_instances = []
+        self.expunge_after_upload = False
         self.upload_count = 0
         self.body_fetch_count = 0
         self.apply_failures = {}
@@ -63,6 +68,26 @@ class FakeMailState:
         self.source_removed_locations = []
         self.unsupported_destination_flags = set()
         self.apply_state_count = 0
+
+    def destination_rows(self, folder):
+        keys = list(self.destination.get(folder, []))
+        previous_keys = self.destination_keys.get(folder, [])
+        previous_uids = self.destination_uids.get(folder, [])
+        uids_by_key = defaultdict(deque)
+        for key, uid in zip(previous_keys, previous_uids, strict=True):
+            uids_by_key[key].append(uid)
+        next_uid = self.next_destination_uid.get(folder, max(previous_uids, default=0) + 1)
+        uids = []
+        for key in keys:
+            if uids_by_key[key]:
+                uids.append(uids_by_key[key].popleft())
+            else:
+                uids.append(next_uid)
+                next_uid += 1
+        self.destination_keys[folder] = keys
+        self.destination_uids[folder] = uids
+        self.next_destination_uid[folder] = next_uid
+        return list(zip(uids, keys, strict=True))
 
 
 class FakeSource:
@@ -294,6 +319,9 @@ class FakeDest:
     def __init__(self, state, endpoint=None, options=None):
         self.state = state
         self.options = options
+        self.cache = None
+        self.header_fetch_count = 0
+        self.state.dest_instances.append(self)
 
     def connect(self):
         return self
@@ -323,14 +351,57 @@ class FakeDest:
         if index.is_indexed(name):
             return
         with self.state.lock:
-            for uid, key in enumerate(self.state.destination.get(name, []), start=1):
+            messages = self.state.destination_rows(name)
+            current = [(str(uid), key, self.state.dest_flags.get((name, key), ())) for uid, key in messages]
+            if self.cache is None:
+                self.header_fetch_count += len(current)
+                cached = {
+                    uid: {"match_key": key, "data": {"flags": list(flags)}} for uid, key, flags in current
+                }
+            else:
+                previous = self.cache.folder(name)
+                old_items = self.cache.items(name)
+                rebuild = self.cache.needs_full_rebuild(name) or previous is None
+                current_uids = {uid for uid, _key, _flags in current}
+                if rebuild:
+                    self.header_fetch_count += len(current)
+                    cached = {
+                        uid: {"match_key": key, "data": {"flags": list(flags)}} for uid, key, flags in current
+                    }
+                else:
+                    new_uids = current_uids - set(old_items)
+                    self.header_fetch_count += len(new_uids)
+                    cached = {uid: old_items.get(uid, {}).copy() for uid, _key, _flags in current}
+                    for uid, key, flags in current:
+                        if uid in new_uids:
+                            cached[uid] = {"match_key": key, "data": {"flags": list(flags)}}
+                        else:
+                            cached[uid]["data"] = {"flags": list(flags)}
+                    self.cache.commit(
+                        name,
+                        uidvalidity=1,
+                        highestmodseq=None,
+                        items=[(uid, cached[uid]["match_key"], cached[uid]["data"]) for uid in current_uids],
+                        deleted=set(old_items) - current_uids,
+                    )
+                if rebuild:
+                    self.cache.commit(
+                        name,
+                        uidvalidity=1,
+                        highestmodseq=None,
+                        items=[(uid, cached[uid]["match_key"], cached[uid]["data"]) for uid in current_uids],
+                        replace=True,
+                    )
+                    self.cache.mark_rebuilt(name)
+            for uid, _key, flags in current:
+                key = cached[uid]["match_key"]
                 index.add(name, key)
                 if self.options is None or self.options.sync_flags_labels or self.options.two_way:
                     index.add_ref(
                         key,
                         f"{name}:1:{uid}",
                         [name],
-                        self.state.dest_flags.get((name, key), ()),
+                        flags,
                     )
             index.mark_indexed(name)
 
@@ -362,18 +433,26 @@ class FakeDest:
                     if errors:
                         raise errors.pop(0)
                     messages = self.state.destination.setdefault(folder, [])
+                    self.state.destination_rows(folder)
                     messages.append(key)
+                    uid = self.state.destination_rows(folder)[-1][0]
                     self.state.dest_flags[(folder, key)] = normalize_flags(flags)
                     self.state.destination_raw[key] = raw
                     self.state.raw_keys[raw] = key
-                    ref = f"{folder}:1:{len(messages)}"
+                    ref = f"{folder}:1:{uid}"
                     done[folder] = ref
                     refs.append(ref)
+                    if self.state.expunge_after_upload:
+                        messages.pop()
+                        self.state.destination_rows(folder)
+                        self.state.dest_flags.pop((folder, key), None)
+                        self.state.destination_raw.pop(key, None)
         return ";".join(refs) or "fake-ref"
 
     def _key_for_ref(self, ref):
         folder, _validity, uid = ref.rsplit(":", 2)
-        return folder, int(uid), self.state.destination[folder][int(uid) - 1]
+        key = next(key for item_uid, key in self.state.destination_rows(folder) if item_uid == int(uid))
+        return folder, int(uid), key
 
     def fetch_raw(self, ref):
         _folder, _uid, key = self._key_for_ref(ref)

@@ -5,11 +5,13 @@ import queue
 import threading
 import time
 from dataclasses import dataclass
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from emailsync import db
 from emailsync.errors import AuthError, FatalError, ReauthRequired, wrap
 from emailsync.jobs.control import RunControl, TaskResult
 from emailsync.jobs.retry import retry_call
+from emailsync.mail.cache import MailCache
 from emailsync.mail.dest import make_dest
 from emailsync.mail.index import DestIndex
 from emailsync.mail.source import SourceState, make_source
@@ -177,6 +179,61 @@ class MailMigration:
                 f"Temporary server error; retry {attempt}: {exc}", "warning"
             ),
         )
+
+    @staticmethod
+    def _cache_endpoint_identity(endpoint):
+        if endpoint is None:
+            return None
+        port = endpoint.effective_port() if endpoint.type in ("imap", "gmail") else endpoint.port
+        identity = {
+            "type": endpoint.type,
+            "host": endpoint.host,
+            "port": int(port or 0),
+            "security": endpoint.security,
+            "insecure_tls": bool(endpoint.insecure_tls),
+            "username": endpoint.username,
+        }
+        if endpoint.type == "jmap":
+            url = str(endpoint.url or "").strip()
+            if url and not url.startswith(("http://", "https://")):
+                url = "https://" + url
+            parsed = urlsplit(url)
+            query = urlencode(
+                [
+                    (key, value)
+                    for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+                    if not any(
+                        marker in key.lower()
+                        for marker in (
+                            "password",
+                            "passwd",
+                            "token",
+                            "secret",
+                            "credential",
+                            "authorization",
+                            "auth",
+                            "api_key",
+                            "api-key",
+                        )
+                    )
+                ]
+            )
+            identity["url"] = urlunsplit(
+                (parsed.scheme, parsed.netloc.rsplit("@", 1)[-1], parsed.path, query, "")
+            )
+            identity["account_id"] = endpoint.account_id
+        return identity
+
+    def _prepare_mail_cache_identity(self):
+        endpoints = self.config.endpoints.get("mail", {})
+        identity = json.dumps(
+            {side: self._cache_endpoint_identity(endpoints.get(side)) for side in ("source", "dest")},
+            sort_keys=True,
+        )
+        job = self.store.get_job(self.job_id) or {}
+        if job.get("mail_cache_identity") != identity:
+            self.store.clear_mail_cache(self.job_id)
+            self.store.update_job(self.job_id, mail_cache_identity=identity)
 
     def _connect(self, obj):
         return self._retry(obj.connect, obj)
@@ -636,6 +693,16 @@ class MailMigration:
         endpoint = self.config.endpoints["mail"]["dest"]
         dest = self.dest_factory(endpoint, self.options)
         try:
+            dest.cache = MailCache(
+                self.store,
+                self.job_id,
+                "dest",
+                full=False,
+                log=getattr(self, "_cache_log", self._say),
+            )
+        except AttributeError:
+            pass
+        try:
             self._connect(dest)
             index = DestIndex(scope=self.options.dedup_scope)
             rows = self.store.ledger_items(self.job_id, "mail", limit=None)
@@ -689,10 +756,42 @@ class MailMigration:
 
     def run(self) -> TaskResult:
         self._run_started_at = time.time()
+        job = self.store.get_job(self.job_id) or {}
+        hours = self.options.full_check_hours
+        last_full_check = job.get("last_full_check_at")
+        self._full_check = (
+            not last_full_check or hours == 0 or self._run_started_at - last_full_check >= hours * 3600
+        )
+        if self._full_check and hours == 0:
+            self._say("Full check: re-reading all folders (every run)")
+        elif self._full_check:
+            self._say(f"Full check: re-reading all folders (scheduled every {hours} h)")
+        else:
+            self._say("Quick check: only changes since the last run were read")
         self.store.reset_task(self.job_id, "mail", "running")
         self.progress.flush(force=True)
+        self._prepare_mail_cache_identity()
         self._coordinator_source = self.source_factory(self.config.endpoints["mail"]["source"], self.options)
         self._coordinator_dest = self.dest_factory(self.config.endpoints["mail"]["dest"], self.options)
+        unsupported_fallback_logged = set()
+
+        def cache_log(message):
+            reason = "server doesn't support change tracking"
+            if reason in message:
+                if reason in unsupported_fallback_logged:
+                    return
+                unsupported_fallback_logged.add(reason)
+            self._say(message)
+
+        self._cache_log = cache_log
+        for obj, side in (
+            (self._coordinator_source, "source"),
+            (self._coordinator_dest, "dest"),
+        ):
+            try:
+                obj.cache = MailCache(self.store, self.job_id, side, full=self._full_check, log=cache_log)
+            except AttributeError:
+                pass
         workers = []
         try:
             self.progress.set_message("Connecting to source and destination")
@@ -816,6 +915,8 @@ class MailMigration:
                 message=error or self.progress.message,
                 finished_at=time.time(),
             )
+            if self._full_check and status in ("completed", "completed_with_errors"):
+                self.store.update_job(self.job_id, last_full_check_at=self._run_started_at)
             return TaskResult(status, error)
         except (AuthError, FatalError) as exc:
             error = str(exc)

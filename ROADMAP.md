@@ -19,7 +19,8 @@ Roughly in priority order; open an issue/PR to reprioritise.
 - Generic IMAP sources: a message moved to another source folder is copied again into the new
   destination folder; the old destination copy remains.
 - Fingerprint-only matches (different UID) aren't updated.
-- CONDSTORE/QRESYNC-based change detection to make large incremental syncs cheaper.
+- CONDSTORE-based change detection for incremental mail syncs — done. Contacts/calendars
+  change tracking with sync-collection/ctag remains to do.
 
 ## Performance
 - IMAP destination: `APPEND` once + server-side `COPY`/`MULTIAPPEND` for messages with several

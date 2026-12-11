@@ -107,6 +107,7 @@
       <label class="field"><span>Archive target</span><input name="archive_target" value="{{ values.get('archive_target','@archive') }}"></label>
       <label class="field"><span>Only messages since</span><input type="date" name="since" value="{{ values.get('since','') }}"></label>
       <label class="field"><span>Sync interval (minutes)</span><input type="number" name="sync_interval_minutes" min="0" value="{{ values.get('sync_interval_minutes','0') }}"></label>
+      <label class="field"><span>Full check every N hours</span><input type="number" name="full_check_hours" min="0" value="{{ values.get('full_check_hours','24') }}"><small class="muted">Repeat runs only read what changed; a full check re-reads everything to catch changes a server didn't report.</small></label>
       <label class="field"><span>Pause if more than this many messages move to Trash</span><input type="number" name="max_deletions" min="0" value="{{ values.get('max_deletions','50') }}"></label>
       <label class="field"><span>Pause if more than this percent of a folder moves to Trash</span><input type="number" name="max_deletion_percent" min="0" max="100" value="{{ values.get('max_deletion_percent','10') }}"></label>
     </div>

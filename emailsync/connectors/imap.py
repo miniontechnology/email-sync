@@ -50,6 +50,7 @@ class ImapConnection:
         self.selected_readonly: bool | None = None
         self.selected_info: dict = {}
         self.capabilities: set[str] = set()
+        self.condstore = False
 
     # -- lifecycle ---------------------------------------------------------------------------
     def connect(self) -> "ImapConnection":
@@ -107,6 +108,13 @@ class ImapConnection:
             raise AuthError(message) from exc
         self.client = client
         self.capabilities = {_str(c).upper() for c in client.capabilities()}
+        self.condstore = False
+        if {"ENABLE", "CONDSTORE"} <= self.capabilities:
+            try:
+                client.enable("CONDSTORE")
+                self.condstore = True
+            except Exception:
+                self.condstore = False
         self.selected = None
         self.selected_readonly = None
         self.selected_info = {}
@@ -179,11 +187,18 @@ class ImapConnection:
         info = self.c.select_folder(name, readonly=readonly)
         self.selected = name
         self.selected_readonly = readonly
+        highestmodseq = info.get(b"HIGHESTMODSEQ")
+        try:
+            highestmodseq = int(highestmodseq) if highestmodseq is not None else None
+        except (TypeError, ValueError):
+            highestmodseq = None
         self.selected_info = {
             "uidvalidity": int(info.get(b"UIDVALIDITY", 0) or 0),
             "exists": int(info.get(b"EXISTS", 0) or 0),
             "uidnext": int(info.get(b"UIDNEXT", 0) or 0),
             "permanentflags": {_str(flag).lower() for flag in info.get(b"PERMANENTFLAGS", ())},
+            "highestmodseq": highestmodseq,
+            "nomodseq": b"NOMODSEQ" in info or "NOMODSEQ" in info,
         }
         return self.selected_info
 
@@ -244,6 +259,17 @@ class ImapConnection:
         if gmail:
             items.append(b"X-GM-LABELS")
         resp = self._fetch_batched(uids, items)
+        return self._state_response(resp, gmail)
+
+    def fetch_changed_state(self, modseq: int, gmail: bool = False) -> dict[int, dict]:
+        items = [b"FLAGS"]
+        if gmail:
+            items.append(b"X-GM-LABELS")
+        resp = self.c.fetch("1:*", items, modifiers=[f"CHANGEDSINCE {int(modseq)}"])
+        return self._state_response(resp, gmail)
+
+    @staticmethod
+    def _state_response(resp: dict, gmail: bool) -> dict[int, dict]:
         return {
             int(uid): {
                 "flags": tuple(_str(flag) for flag in data.get(b"FLAGS", ())),
