@@ -85,10 +85,12 @@ class Options:
     two_way: bool = False
     max_deletions: int = 50
     max_deletion_percent: int = 10
+    full_check_hours: int = 24
 
     def __post_init__(self):
         self.max_deletions = max(0, int(self.max_deletions))
         self.max_deletion_percent = max(0, min(100, int(self.max_deletion_percent)))
+        self.full_check_hours = max(0, int(self.full_check_hours or 0))
 
     @classmethod
     def from_dict(cls, data: dict | None) -> "Options":

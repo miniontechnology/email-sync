@@ -11,6 +11,10 @@ Supported sources and destinations:
 - Calendars: CalDAV, JMAP destinations, and iCalendar files.
 - Takeout `.zip` archives containing `.vcf` or `.ics` files are supported.
 
+Mail migrations use incremental checks on repeat runs. The per-job **Full check every N hours**
+setting controls how often all folders are re-read (default 24 hours; set to `0` to re-read every
+run).
+
 The UI has no login and is intended for a trusted private LAN. Do not expose it directly to the
 public internet.
 

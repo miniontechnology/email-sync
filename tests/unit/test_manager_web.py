@@ -82,6 +82,7 @@ def edit_form_data(**overrides):
         "dedup_scope": "folder",
         "archive_target": "@archive",
         "sync_interval_minutes": "0",
+        "full_check_hours": "24",
         "folder_map": "INBOX => Work",
         "skip_deleted": "on",
         "verify": "on",
@@ -105,6 +106,7 @@ def test_options_default_state_sync_enabled_and_stale_removal_disabled():
     assert options.calendar_map == {}
     assert options.max_deletions == 50
     assert options.max_deletion_percent == 10
+    assert options.full_check_hours == 24
 
 
 def test_two_way_option_validation_and_edit_values(tmp_path):
@@ -120,9 +122,11 @@ def test_two_way_option_validation_and_edit_values(tmp_path):
     config.options.sync_interval_minutes = 15
     config.options.max_deletions = 7
     config.options.max_deletion_percent = 25
+    config.options.full_check_hours = 48
     values = _config_to_values(config.split()[0])
     assert values["two_way"] == "on"
     assert values["max_deletions"] == 7
+    assert values["full_check_hours"] == 48
     assert values["max_deletion_percent"] == 25
 
 
@@ -625,6 +629,11 @@ def test_web_dashboard_detail_validation_and_secret_redaction(tmp_path):
         assert form.status_code == 200
         assert 'name="sync_flags_labels" checked' in form.text
         assert 'name="update_changed_items" checked' in form.text
+        assert 'name="full_check_hours"' in form.text
+        assert (
+            "Repeat runs only read what changed; a full check re-reads everything to catch changes a server didn't report."
+            in form.text
+        )
         assert 'name="remove_stale_labels" checked' not in form.text
         assert 'name="two_way" checked' not in form.text
         assert "CardDAV/CalDAV" in form.text
@@ -650,6 +659,7 @@ def test_web_dashboard_detail_validation_and_secret_redaction(tmp_path):
                 "verify": "on",
                 "sync_flags_labels": "on",
                 "update_changed_items": "on",
+                "full_check_hours": "36",
             },
             follow_redirects=False,
         )
@@ -658,6 +668,7 @@ def test_web_dashboard_detail_validation_and_secret_redaction(tmp_path):
         options = store.get_job(job_id)["config"]["options"]
         assert options["sync_flags_labels"] is True
         assert options["update_changed_items"] is True
+        assert options["full_check_hours"] == 36
         assert options["remove_stale_labels"] is False
         for url in ("/", f"/jobs/{job_id}", f"/jobs/{job_id}/fragment", "/jobs/fragment"):
             page = client.get(url)
