@@ -53,6 +53,7 @@ class FakeMailState:
         self.append_failures = 0
         self.append_after_write_failures = 0
         self.append_errors = []
+        self.append_errors_by_folder = {}
         self.dest_reconnects = 0
         self.has_message_override = None
         self.has_message_calls = 0
@@ -337,7 +338,8 @@ class FakeDest:
         for name in self.state.destination:
             self.index_folder(name, index)
 
-    def upload(self, raw, folders, flags, internaldate, key, index):
+    def upload(self, raw, folders, flags, internaldate, key, index, done: dict[str, str] | None = None):
+        done = done if done is not None else {}
         with self.state.lock:
             self.state.upload_count += 1
             if self.state.append_errors:
@@ -353,12 +355,20 @@ class FakeDest:
                 self.state.upload_fail_after[key] = remaining - 1
             if not self.state.drop_uploads:
                 for folder in folders:
+                    if folder in done:
+                        refs.append(done[folder])
+                        continue
+                    errors = self.state.append_errors_by_folder.get(folder)
+                    if errors:
+                        raise errors.pop(0)
                     messages = self.state.destination.setdefault(folder, [])
                     messages.append(key)
                     self.state.dest_flags[(folder, key)] = normalize_flags(flags)
                     self.state.destination_raw[key] = raw
                     self.state.raw_keys[raw] = key
-                    refs.append(f"{folder}:1:{len(messages)}")
+                    ref = f"{folder}:1:{len(messages)}"
+                    done[folder] = ref
+                    refs.append(ref)
         return ";".join(refs) or "fake-ref"
 
     def _key_for_ref(self, ref):

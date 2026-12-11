@@ -580,9 +580,16 @@ class MailMigration:
                 count_attempt=True,
             )
             try:
+                done = {}
                 ref = self._retry(
-                    lambda item=item, raw=raw: dest.upload(
-                        raw, item.missing, item.flags, item.internaldate, item.key, self.index
+                    lambda item=item, raw=raw, done=done: dest.upload(
+                        raw,
+                        item.missing,
+                        item.flags,
+                        item.internaldate,
+                        item.key,
+                        self.index,
+                        done=done,
                     ),
                     dest,
                 )

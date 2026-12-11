@@ -170,6 +170,29 @@ def test_stalwart_rate_limit_retries_append_with_parsed_wait(tmp_path):
     assert control.throttle_waits == 1
 
 
+def test_multi_folder_append_retry_skips_completed_folder(tmp_path):
+    store, job_id = make_store(tmp_path)
+    state = FakeMailState({"All Mail": [FakeMail("mid:multi", b"mail", ["INBOX", "Work"])]})
+    state.append_errors_by_folder["Work"] = [
+        imaplib.IMAP4.error("[LIMIT] Too many requests, retry in 13 seconds")
+    ]
+    control = ImmediateThrottleControl()
+
+    result = run_migration(
+        store,
+        job_id,
+        state,
+        Options(verify=False, workers=1),
+        control=control,
+    )
+
+    assert result.status == "completed"
+    assert state.destination == {"INBOX": ["mid:multi"], "Work": ["mid:multi"]}
+    assert store.ledger_items(job_id, "mail")[0]["dest_ref"] == "INBOX:1:1;Work:1:1"
+    assert control.throttle_delays == [13]
+    assert control.throttle_waits == 1
+
+
 def test_eof_after_throttle_wait_reconnects_and_retries_append(tmp_path, monkeypatch):
     store, job_id = make_store(tmp_path)
     state = FakeMailState({"INBOX": [FakeMail("mid:a", b"a", ["INBOX"])]})

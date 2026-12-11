@@ -543,8 +543,8 @@ def test_greenmail_to_stalwart_jmap_and_resume_after_pause(tmp_path):
         def __getattr__(self, name):
             return getattr(self.inner, name)
 
-        def upload(self, *args):
-            result = self.inner.upload(*args)
+        def upload(self, raw, folders, flags, internaldate, key, index, done: dict[str, str] | None = None):
+            result = self.inner.upload(raw, folders, flags, internaldate, key, index, done=done)
             self.uploads += 1
             if self.uploads == 3:
                 control.stop("pause")

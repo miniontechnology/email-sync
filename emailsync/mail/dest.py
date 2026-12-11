@@ -142,11 +142,26 @@ class ImapDest:
             if f.selectable:
                 self.index_folder(f.name, index)
 
-    def upload(self, raw: bytes, folders: list[str], flags, internaldate, key: str, index: DestIndex) -> str:
+    def upload(
+        self,
+        raw: bytes,
+        folders: list[str],
+        flags,
+        internaldate,
+        key: str,
+        index: DestIndex,
+        done: dict[str, str] | None = None,
+    ) -> str:
+        done = done if done is not None else {}
         refs = []
         for name in folders:
+            if name in done:
+                refs.append(done[name])
+                continue
             uid = self.conn.append(name, raw, flags, internaldate)
-            refs.append(f"{name}:{uid}" if uid else f"{name}:?")
+            ref = f"{name}:{uid}" if uid else f"{name}:?"
+            done[name] = ref
+            refs.append(ref)
         return ";".join(refs)
 
     def fetch_raw(self, ref: str) -> bytes:
@@ -421,7 +436,16 @@ class JmapDest:
             ids.append(self.path_to_id[f])
         return ids
 
-    def upload(self, raw: bytes, folders: list[str], flags, internaldate, key: str, index: DestIndex) -> str:
+    def upload(
+        self,
+        raw: bytes,
+        folders: list[str],
+        flags,
+        internaldate,
+        key: str,
+        index: DestIndex,
+        done: dict[str, str] | None = None,
+    ) -> str:
         ids = self._ids(folders)
         existing = index.ref_for(key)
         if existing:
