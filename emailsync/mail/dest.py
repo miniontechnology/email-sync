@@ -127,12 +127,16 @@ class ImapDest:
         selected = self.conn.select(name, readonly=True)
         uids = self.conn.search_uids()
         if self.cache is None:
+            entries = []
             for i in range(0, len(uids), INDEX_BATCH):
                 for uid, data in self.conn.fetch_meta(uids[i : i + INDEX_BATCH]).items():
                     key = summary_from_headers(data["header"])["key"]
-                    index.add(name, key)
-                    if self.options.sync_flags_labels or self.options.two_way:
-                        index.add_ref(key, f"{name}:{selected['uidvalidity']}:{uid}", [name], data["flags"])
+                    ref = f"{name}:{selected['uidvalidity']}:{uid}"
+                    entries.append((key, ref, data["flags"]))
+            for key, ref, flags in entries:
+                index.add(name, key)
+                if self.options.sync_flags_labels or self.options.two_way:
+                    index.add_ref(key, ref, [name], flags)
         else:
             self._index_cached_folder(name, selected, uids, index)
         index.mark_indexed(name)
@@ -240,11 +244,26 @@ class ImapDest:
             if f.selectable:
                 self.index_folder(f.name, index)
 
-    def upload(self, raw: bytes, folders: list[str], flags, internaldate, key: str, index: DestIndex) -> str:
+    def upload(
+        self,
+        raw: bytes,
+        folders: list[str],
+        flags,
+        internaldate,
+        key: str,
+        index: DestIndex,
+        done: dict[str, str] | None = None,
+    ) -> str:
+        done = done if done is not None else {}
         refs = []
         for name in folders:
+            if name in done:
+                refs.append(done[name])
+                continue
             uid = self.conn.append(name, raw, flags, internaldate)
-            refs.append(f"{name}:{uid}" if uid else f"{name}:?")
+            ref = f"{name}:{uid}" if uid else f"{name}:?"
+            done[name] = ref
+            refs.append(ref)
         return ";".join(refs)
 
     def fetch_raw(self, ref: str) -> bytes:
@@ -497,12 +516,16 @@ class JmapDest:
     def index_all(self, index: DestIndex) -> None:
         self.refresh_folders()
         if self.cache is None:
+            entries = []
             for obj in self.client.iter_email_index():
                 key = key_from_jmap(obj)
                 paths = [self.id_to_path[m] for m in (obj.get("mailboxIds") or {}) if m in self.id_to_path]
+                flags = keywords_to_flags(obj.get("keywords") or {})
+                entries.append((key, obj["id"], paths, flags))
+            for key, email_id, paths, flags in entries:
                 for p in paths:
                     index.add(p, key)
-                index.add_ref(key, obj["id"], paths, keywords_to_flags(obj.get("keywords") or {}))
+                index.add_ref(key, email_id, paths, flags)
         else:
             self._index_cached_all(index)
         for p in self.path_to_id:
@@ -602,7 +625,16 @@ class JmapDest:
             ids.append(self.path_to_id[f])
         return ids
 
-    def upload(self, raw: bytes, folders: list[str], flags, internaldate, key: str, index: DestIndex) -> str:
+    def upload(
+        self,
+        raw: bytes,
+        folders: list[str],
+        flags,
+        internaldate,
+        key: str,
+        index: DestIndex,
+        done: dict[str, str] | None = None,
+    ) -> str:
         ids = self._ids(folders)
         existing = index.ref_for(key)
         if existing:

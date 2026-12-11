@@ -1,6 +1,7 @@
 """Error classification used by the retry logic."""
 
 import imaplib
+import re
 import socket
 import ssl
 
@@ -48,10 +49,13 @@ THROTTLE_MARKERS = (
     "bandwidth",
     "too many simultaneous",
     "too many connections",
+    "[limit]",
     "rate limit",
+    "too many requests",
     "try again later",
     "[unavailable]",
 )
+THROTTLE_RETRY_AFTER_RE = re.compile(r"(?:retry|try\s+again)\s+in\s+(\d+)\s+seconds?", re.I)
 AUTH_MARKERS = (
     "[authenticationfailed]",
     "invalid credentials",
@@ -102,7 +106,9 @@ def wrap(exc: BaseException) -> SyncError:
     cls = classify(exc)
     msg = f"{type(exc).__name__}: {exc}"
     if cls is ThrottledError:
-        return ThrottledError(msg)
+        match = THROTTLE_RETRY_AFTER_RE.search(str(exc))
+        retry_after = max(1, min(600, int(match.group(1)))) if match else 300
+        return ThrottledError(msg, retry_after)
     return cls(msg)
 
 

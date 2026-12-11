@@ -1,3 +1,4 @@
+import imaplib
 import json
 
 from emailsync import db
@@ -33,6 +34,27 @@ def run_migration(store, job_id, state, options=None, control=None):
         dest_factory=dest_factory,
     )
     return migration.run()
+
+
+class ImmediateThrottleControl(RunControl):
+    def __init__(self):
+        super().__init__()
+        self.throttle_delays = []
+        self.pending_waits = 0
+        self.throttle_waits = 0
+
+    def throttle(self, seconds):
+        self.throttle_delays.append(seconds)
+        self.pending_waits += 1
+
+    def wait_throttle(self, on_wait=None):
+        if self.pending_waits:
+            self.pending_waits -= 1
+            self.throttle_waits += 1
+        return self.stopped
+
+    def sleep(self, _seconds):
+        return self.stopped
 
 
 def make_store(tmp_path):
@@ -196,6 +218,94 @@ def test_transient_source_failure_retries(tmp_path):
     result = run_migration(store, job_id, state)
     assert result.status == "completed"
     assert state.destination["INBOX"] == ["mid:a"]
+
+
+def test_stalwart_rate_limit_retries_append_with_parsed_wait(tmp_path):
+    store, job_id = make_store(tmp_path)
+    state = FakeMailState({"INBOX": [FakeMail("mid:a", b"a", ["INBOX"])]})
+    state.append_errors = [imaplib.IMAP4.error("[LIMIT] Too many requests, retry in 23 seconds")]
+    control = ImmediateThrottleControl()
+
+    result = run_migration(
+        store,
+        job_id,
+        state,
+        Options(verify=False, workers=1),
+        control=control,
+    )
+
+    assert result.status == "completed"
+    assert store.ledger_items(job_id, "mail")[0]["status"] == db.DONE
+    assert state.destination["INBOX"] == ["mid:a"]
+    assert control.throttle_delays == [23]
+    assert control.throttle_waits == 1
+
+
+def test_multi_folder_append_retry_skips_completed_folder(tmp_path):
+    store, job_id = make_store(tmp_path)
+    state = FakeMailState({"All Mail": [FakeMail("mid:multi", b"mail", ["INBOX", "Work"])]})
+    state.append_errors_by_folder["Work"] = [
+        imaplib.IMAP4.error("[LIMIT] Too many requests, retry in 13 seconds")
+    ]
+    control = ImmediateThrottleControl()
+
+    result = run_migration(
+        store,
+        job_id,
+        state,
+        Options(verify=False, workers=1),
+        control=control,
+    )
+
+    assert result.status == "completed"
+    assert state.destination == {"INBOX": ["mid:multi"], "Work": ["mid:multi"]}
+    assert store.ledger_items(job_id, "mail")[0]["dest_ref"] == "INBOX:1:1;Work:1:1"
+    assert control.throttle_delays == [13]
+    assert control.throttle_waits == 1
+
+
+def test_eof_after_throttle_wait_reconnects_and_retries_append(tmp_path, monkeypatch):
+    store, job_id = make_store(tmp_path)
+    state = FakeMailState({"INBOX": [FakeMail("mid:a", b"a", ["INBOX"])]})
+    state.append_errors = [
+        imaplib.IMAP4.error("[LIMIT] Too many requests, try again in 9 seconds"),
+        EOFError("connection closed"),
+    ]
+    control = ImmediateThrottleControl()
+    monkeypatch.setattr("emailsync.jobs.retry.backoff", lambda _attempt: 0)
+
+    result = run_migration(
+        store,
+        job_id,
+        state,
+        Options(verify=False, workers=1),
+        control=control,
+    )
+
+    assert result.status == "completed"
+    assert store.ledger_items(job_id, "mail")[0]["status"] == db.DONE
+    assert state.dest_reconnects == 1
+    assert control.throttle_delays == [9]
+    assert control.throttle_waits == 1
+
+
+def test_server_permanent_append_rejection_remains_failed(tmp_path):
+    store, job_id = make_store(tmp_path)
+    state = FakeMailState({"INBOX": [FakeMail("mid:a", b"a", ["INBOX"])]})
+    state.append_errors = [imaplib.IMAP4.error("Message rejected")]
+    control = ImmediateThrottleControl()
+
+    result = run_migration(
+        store,
+        job_id,
+        state,
+        Options(verify=False, workers=1),
+        control=control,
+    )
+
+    assert result.status == "completed_with_errors"
+    assert store.ledger_items(job_id, "mail")[0]["status"] == db.FAILED
+    assert control.throttle_delays == []
 
 
 def test_permanent_item_error_does_not_stop_other_items_and_retries_later(tmp_path):

@@ -1,6 +1,6 @@
 import threading
 from collections import defaultdict, deque
-from copy import copy
+from copy import copy as shallow_copy
 from dataclasses import dataclass
 
 from emailsync.mail.dest import StateApplyResult
@@ -57,6 +57,9 @@ class FakeMailState:
         self.drop_uploads = False
         self.append_failures = 0
         self.append_after_write_failures = 0
+        self.append_errors = []
+        self.append_errors_by_folder = {}
+        self.dest_reconnects = 0
         self.has_message_override = None
         self.has_message_calls = 0
         self.source_trash_enabled = True
@@ -259,7 +262,7 @@ class FakeSource:
         else:
             target = self.state.messages.setdefault(folder, [])
             if not any(item.key == message.key for item in target):
-                clone = copy(message)
+                clone = shallow_copy(message)
                 clone.uid = max((item.uid or 0 for item in target), default=0) + 1
                 target.append(clone)
         return True
@@ -324,6 +327,7 @@ class FakeDest:
         return self
 
     def reconnect(self):
+        self.state.dest_reconnects += 1
         return self
 
     def close(self):
@@ -405,9 +409,12 @@ class FakeDest:
         for name in self.state.destination:
             self.index_folder(name, index)
 
-    def upload(self, raw, folders, flags, internaldate, key, index):
+    def upload(self, raw, folders, flags, internaldate, key, index, done: dict[str, str] | None = None):
+        done = done if done is not None else {}
         with self.state.lock:
             self.state.upload_count += 1
+            if self.state.append_errors:
+                raise self.state.append_errors.pop(0)
             refs = []
             remaining = self.state.upload_fail_after.get(key)
             if remaining is not None:
@@ -419,6 +426,12 @@ class FakeDest:
                 self.state.upload_fail_after[key] = remaining - 1
             if not self.state.drop_uploads:
                 for folder in folders:
+                    if folder in done:
+                        refs.append(done[folder])
+                        continue
+                    errors = self.state.append_errors_by_folder.get(folder)
+                    if errors:
+                        raise errors.pop(0)
                     messages = self.state.destination.setdefault(folder, [])
                     self.state.destination_rows(folder)
                     messages.append(key)
@@ -426,7 +439,9 @@ class FakeDest:
                     self.state.dest_flags[(folder, key)] = normalize_flags(flags)
                     self.state.destination_raw[key] = raw
                     self.state.raw_keys[raw] = key
-                    refs.append(f"{folder}:1:{uid}")
+                    ref = f"{folder}:1:{uid}"
+                    done[folder] = ref
+                    refs.append(ref)
                     if self.state.expunge_after_upload:
                         messages.pop()
                         self.state.destination_rows(folder)
