@@ -204,7 +204,7 @@ document.addEventListener("DOMContentLoaded", () => {
       const prefix = `${button.dataset.kind}_${button.dataset.side}`;
       const form = button.closest("form");
       const endpoint = endpointFromForm(form, prefix);
-      const result = button.closest(".endpoint-card").querySelector(".test-result");
+      const result = button.closest(".endpoint-card").querySelector(":scope > .test-result");
       button.disabled = true; result.textContent = "Testing connection…"; result.className = "test-result";
       try {
         const response = await fetch("/api/test", {method: "POST", headers: {"Content-Type": "application/json", "X-CSRF-Token": csrfToken},
