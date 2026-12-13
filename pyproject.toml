@@ -31,7 +31,10 @@ emailsync = ["web/templates/*.html", "web/static/*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 timeout = 120
-markers = ["integration: requires the docker-compose test servers (see tests/integration/README.md)"]
+markers = [
+    "integration: requires the docker-compose test servers (see tests/integration/README.md)",
+    "anonymous_client: TestClient instances are not signed in automatically",
+]
 addopts = "-m 'not integration'"
 
 [tool.ruff]

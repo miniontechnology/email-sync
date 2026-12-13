@@ -13,8 +13,8 @@
   {% for item in job.pending_deletions[:200] %}<tr><td>{{ item.kind|upper }}</td><td>{{ item.side }}</td><td>{{ item.folder }}</td><td class="scope-name">{{ item.subject or item.key }}</td><td>{% if item.kind == "mail" %}Move to Trash{% else %}Delete (saved copy available){% endif %}</td></tr>{% endfor %}
   </tbody></table></div>
   <div class="form-actions">
-    <form action="/jobs/{{ job.id }}/deletions/apply" method="post" data-confirm="Apply these reviewed deletions and resume the job?"><button class="button primary" type="submit">Apply and resume</button></form>
-    <form action="/jobs/{{ job.id }}/deletions/discard" method="post" data-confirm="{% if dav_pending and not mail_pending %}Keep these items where they are now?{% else %}Keep these messages where they are now?{% endif %} They won't be deleted on the other side."><button class="button secondary" type="submit">{% if dav_pending and not mail_pending %}Keep items where they are{% else %}Keep messages where they are{% endif %}</button></form>
+    <form action="/jobs/{{ job.id }}/deletions/apply" method="post" data-confirm="Apply these reviewed deletions and resume the job?"><input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}"><button class="button primary" type="submit">Apply and resume</button></form>
+    <form action="/jobs/{{ job.id }}/deletions/discard" method="post" data-confirm="{% if dav_pending and not mail_pending %}Keep these items where they are now?{% else %}Keep these messages where they are now?{% endif %} They won't be deleted on the other side."><input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}"><button class="button secondary" type="submit">{% if dav_pending and not mail_pending %}Keep items where they are{% else %}Keep messages where they are{% endif %}</button></form>
   </div>
 </section>
 {% endif %}

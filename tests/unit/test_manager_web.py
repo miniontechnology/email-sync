@@ -393,7 +393,10 @@ def test_edit_job_keeps_blank_password_for_same_server_and_rejects_changed_serve
 
     changed = mail_config(password="")
     changed.endpoints["mail"]["source"].host = "different.example"
-    with pytest.raises(ValueError, match="enter the password again because the server or username changed"):
+    with pytest.raises(
+        ValueError,
+        match="enter the password again because the server, username or connection security changed",
+    ):
         manager.edit_job(job_id, changed)
 
 
@@ -1666,3 +1669,41 @@ def test_api_test_fills_saved_password_for_matching_job_endpoint(tmp_path, monke
 
     assert response.status_code == 200
     assert tested[0].password == "super-secret"
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("security", "none"), ("security", "starttls"), ("port", 143), ("insecure_tls", True)],
+)
+def test_edit_job_rejects_saved_password_after_transport_downgrade(tmp_path, field, value):
+    _settings, store, manager = make_manager(tmp_path)
+    job_id = completed_job(manager, store, mail_config())
+
+    changed = mail_config(password="")
+    setattr(changed.endpoints["mail"]["source"], field, value)
+    with pytest.raises(ValueError, match="connection security changed"):
+        manager.edit_job(job_id, changed)
+    saved = manager._load_config(store.get_job(job_id), resolve=False)
+    assert saved.endpoints["mail"]["source"].security == "ssl"
+
+
+def test_edit_job_keeps_saved_password_when_default_port_is_made_explicit(tmp_path):
+    _settings, store, manager = make_manager(tmp_path)
+    job_id = completed_job(manager, store, mail_config())
+
+    changed = mail_config(password="")
+    changed.endpoints["mail"]["source"].port = 993
+    assert manager.edit_job(job_id, changed) == []
+    saved = manager._load_config(store.get_job(job_id), resolve=False)
+    assert saved.endpoints["mail"]["source"].password == "super-secret"
+
+
+def test_edit_job_accepts_new_password_with_transport_change(tmp_path):
+    _settings, store, manager = make_manager(tmp_path)
+    job_id = completed_job(manager, store, mail_config())
+
+    changed = mail_config(password="replacement")
+    changed.endpoints["mail"]["source"].security = "starttls"
+    assert manager.edit_job(job_id, changed) == []
+    saved = manager._load_config(store.get_job(job_id), resolve=False)
+    assert saved.endpoints["mail"]["source"].password == "replacement"

@@ -913,7 +913,7 @@ def test_notification_destination_changes_clear_database_secrets(tmp_path, monke
             ),
         )
         assert response.status_code == 200
-        assert "SMTP password was cleared because the SMTP host changed" in response.text
+        assert "SMTP password was cleared because the SMTP host, port or encryption changed" in response.text
         assert "Webhook header value was cleared because the URL changed" in response.text
         assert (
             load_notification_settings(store, secretbox, environ={}).webhook_url
@@ -994,3 +994,40 @@ def test_job_notification_checkbox_defaults_on_and_preserves_saved_value(tmp_pat
         assert 'name="notify" checked' in new_form.text
         edit_form = client.get(f"/jobs/{job_id}/edit")
         assert 'name="notify" >' in edit_form.text
+
+
+@pytest.mark.parametrize("change", [{"smtp_port": "25"}, {"smtp_security": "none"}])
+def test_notification_smtp_transport_change_clears_password(tmp_path, monkeypatch, change):
+    _clear_notification_env(monkeypatch)
+    settings, store, secretbox = _store(tmp_path)
+    save_notification_settings(
+        store,
+        secretbox,
+        NotificationSettings(
+            email_enabled=True,
+            smtp_host="smtp.test",
+            smtp_port=587,
+            smtp_security="starttls",
+            smtp_username="alice",
+            smtp_password="saved-smtp-password",
+            email_from="sync@example.test",
+            email_to="alice@example.test",
+        ),
+    )
+    form = _settings_form(
+        email_enabled="on",
+        smtp_host="smtp.test",
+        smtp_username="alice",
+        email_from="sync@example.test",
+        email_to="alice@example.test",
+        webhook_enabled="",
+        webhook_url="",
+    )
+    with TestClient(create_app(settings, store, JobManager(store, secretbox, settings))) as client:
+        same = client.post("/settings/notifications", data=form)
+        assert "SMTP password was cleared" not in same.text
+        assert load_notification_settings(store, secretbox, environ={}).smtp_password == "saved-smtp-password"
+        response = client.post("/settings/notifications", data={**form, **change})
+    assert response.status_code == 200
+    assert "SMTP password was cleared because the SMTP host, port or encryption changed" in response.text
+    assert load_notification_settings(store, secretbox, environ={}).smtp_password == ""

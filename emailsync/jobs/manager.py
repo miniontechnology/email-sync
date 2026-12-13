@@ -38,13 +38,16 @@ class ResetConfirmationRequired(ValueError):
         )
 
 
+def _same_transport(new, old):
+    if new.insecure_tls != old.insecure_tls:
+        return False
+    if new.type in ("imap", "gmail"):
+        return new.security == old.security and new.effective_port() == old.effective_port()
+    return True
+
+
 def _same_server(new, old):
-    return (
-        new.type == old.type
-        and new.host.lower() == old.host.lower()
-        and new.url.rstrip("/").lower() == old.url.rstrip("/").lower()
-        and new.username.lower() == old.username.lower()
-    )
+    return _same_server_ignoring_username(new, old) and new.username.lower() == old.username.lower()
 
 
 def _same_server_ignoring_username(new, old):
@@ -52,6 +55,7 @@ def _same_server_ignoring_username(new, old):
         new.type == old.type
         and new.host.lower() == old.host.lower()
         and new.url.rstrip("/").lower() == old.url.rstrip("/").lower()
+        and _same_transport(new, old)
     )
 
 
@@ -98,7 +102,7 @@ def merge_saved_settings(config: JobConfig, old: JobConfig) -> list[str]:
                 endpoint.token = previous.token
             else:
                 errors.append(
-                    f"{kind.capitalize()} {side}: enter the password again because the server or username changed."
+                    f"{kind.capitalize()} {side}: enter the password again because the server, username or connection security changed."
                 )
     return errors
 

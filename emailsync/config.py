@@ -17,6 +17,7 @@ class Settings:
     auto_resume: bool
     log_level: str
     import_dir: Path = Path("/import")
+    admin_password: str | None = None
 
     @property
     def db_path(self) -> Path:
@@ -35,4 +36,5 @@ def load_settings() -> Settings:
         auto_resume=_bool(os.environ.get("EMAIL_SYNC_AUTO_RESUME"), True),
         log_level=os.environ.get("EMAIL_SYNC_LOG_LEVEL", "INFO"),
         import_dir=Path(os.environ.get("EMAIL_SYNC_IMPORT_DIR", "/import")),
+        admin_password=os.environ.get("EMAIL_SYNC_PASSWORD") or None,
     )

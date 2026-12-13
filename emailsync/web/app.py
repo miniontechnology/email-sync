@@ -14,7 +14,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -41,6 +41,7 @@ from emailsync.notify.settings import (
 from emailsync.oauth import OAuthService, TokenManager
 from emailsync.options import Endpoint, JobConfig, Options
 from emailsync.providers import GOOGLE_CLIENT_REQUIRED, PROVIDER_PRESETS
+from emailsync.web.auth import SESSION_COOKIE, SESSION_MAX_AGE_SECONDS, WebAuth, require_auth, safe_next
 
 PACKAGE_DIR = Path(__file__).parent
 templates = Jinja2Templates(directory=str(PACKAGE_DIR / "templates"))
@@ -211,7 +212,7 @@ def _notification_locked_fields(env_fields):
 def _notification_settings_from_form(form, store, secretbox, env_fields):
     settings = load_notification_settings(store, secretbox, environ={})
     locked_fields = _notification_locked_fields(env_fields)
-    old_smtp_host = settings.smtp_host
+    old_smtp_target = (settings.smtp_host.lower(), settings.smtp_port, settings.smtp_security)
     old_smtp_password = settings.smtp_password
     old_webhook_url = settings.webhook_url
     old_webhook_header_value = settings.webhook_header_value
@@ -229,12 +230,13 @@ def _notification_settings_from_form(form, store, secretbox, env_fields):
     if (
         "smtp_password" not in env_fields
         and old_smtp_password
-        and old_smtp_host != settings.smtp_host
+        and old_smtp_target != (settings.smtp_host.lower(), settings.smtp_port, settings.smtp_security)
         and not form.get("smtp_password")
     ):
         settings.smtp_password = ""
         notices.append(
-            "SMTP password was cleared because the SMTP host changed; re-enter it to use SMTP authentication."
+            "SMTP password was cleared because the SMTP host, port or encryption changed; "
+            "re-enter it to use SMTP authentication."
         )
     if "webhook_url" not in locked_fields:
         if form.get("clear_webhook_url"):
@@ -270,6 +272,22 @@ def _notification_settings_from_form(form, store, secretbox, env_fields):
     settings.digest_time = str(form.get("digest_time") or "08:00")
     settings.digest_weekday = int(form.get("digest_weekday") or 0)
     return settings, notices
+
+
+ACCOUNT_SECRET_FIELDS = ("password", "token", "client_secret", "access_token", "refresh_token", "expires_at")
+
+
+def _account_target(config):
+    return (
+        config.get("type", ""),
+        str(config.get("url") or "").rstrip("/").lower(),
+        str(config.get("host") or "").lower(),
+        int(config.get("port") or 0),
+        config.get("security") or "ssl",
+        str(config.get("username") or "").lower(),
+        bool(config.get("insecure_tls")),
+        str(config.get("issuer_url") or "").rstrip("/").lower(),
+    )
 
 
 def _safe_form_values(form):
@@ -495,7 +513,15 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
         yield
         manager.stop()
 
-    app = FastAPI(title="Email Sync", lifespan=lifespan)
+    app = FastAPI(
+        title="Email Sync",
+        lifespan=lifespan,
+        dependencies=[Depends(require_auth)],
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
+    app.state.auth = WebAuth(settings.admin_password, settings.data_dir)
     app.state.settings = settings
     app.state.store = store
     app.state.manager = manager
@@ -520,6 +546,51 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
         for job in jobs:
             job["tasks"] = _progress(store.get_tasks(job["id"]))
         return templates.TemplateResponse(request=request, name="dashboard.html", context={"jobs": jobs})
+
+    def _render_login(request, next_path="/", error="", status_code=200):
+        return templates.TemplateResponse(
+            request=request,
+            name="login.html",
+            context={"next": safe_next(next_path), "error": error},
+            status_code=status_code,
+        )
+
+    @app.get("/login", response_class=HTMLResponse)
+    async def login_page(request: Request, next: str = "/"):
+        if app.state.auth.valid_session(request.cookies.get(SESSION_COOKIE)):
+            return RedirectResponse(safe_next(next), status_code=303)
+        return _render_login(request, next)
+
+    @app.post("/login", response_class=HTMLResponse)
+    async def login(request: Request):
+        form = await request.form()
+        next_path = safe_next(form.get("next"))
+        client = request.client.host if request.client else ""
+        auth = app.state.auth
+        if auth.login_blocked(client):
+            return _render_login(
+                request, next_path, "Too many failed sign-in attempts; wait a few minutes.", 429
+            )
+        if not auth.check_password(str(form.get("password") or "")):
+            auth.record_failure(client)
+            return _render_login(request, next_path, "Incorrect password.", 401)
+        auth.clear_failures(client)
+        response = RedirectResponse(next_path, status_code=303)
+        response.set_cookie(
+            SESSION_COOKIE,
+            auth.issue_session(),
+            max_age=SESSION_MAX_AGE_SECONDS,
+            httponly=True,
+            samesite="lax",
+            secure=request.url.scheme == "https",
+        )
+        return response
+
+    @app.post("/logout")
+    async def logout():
+        response = RedirectResponse("/login", status_code=303)
+        response.delete_cookie(SESSION_COOKIE)
+        return response
 
     @app.get("/", response_class=HTMLResponse)
     async def dashboard(request: Request):
@@ -1367,6 +1438,10 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
             if identity_changed:
                 for field in ("access_token", "refresh_token", "expires_at"):
                     secrets.pop(field, None)
+            target_changed = current is not None and _account_target(old_config) != _account_target(config)
+            dropped = [field for field in ACCOUNT_SECRET_FIELDS if target_changed and secrets.get(field)]
+            for field in dropped:
+                secrets.pop(field, None)
             if (
                 issuer_changed
                 and old_config.get("client_registered")
@@ -1380,20 +1455,25 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                 value = str(form.get(field) or "")
                 if value:
                     secrets[field] = value
+            cleared = any(field not in secrets for field in dropped)
             if preset and (not config["client_id"] or not secrets.get("client_secret")):
+                if cleared:
+                    raise ValueError(
+                        "Enter the client secret again because the server, username or connection security changed."
+                    )
                 raise ValueError(GOOGLE_CLIENT_REQUIRED)
             encrypted = secretbox.encrypt(secrets) if secrets else None
             if current:
                 store.update_account_config(account_id, name, config)
                 store.update_account_secrets(account_id, encrypted)
-                return account_id
-            return store.create_account(name, config, encrypted)
+                return account_id, cleared
+            return store.create_account(name, config, encrypted), False
 
     @app.post("/accounts")
     async def create_account(request: Request):
         form = await request.form()
         try:
-            account_id = _save_account(form)
+            account_id, _cleared = _save_account(form)
         except (ValueError, OSError) as exc:
             return templates.TemplateResponse(
                 request=request,
@@ -1420,13 +1500,19 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
         if not store.get_account(account_id):
             return HTMLResponse("Account not found", status_code=404)
         try:
-            _save_account(form, account_id)
+            _account_id, cleared = _save_account(form, account_id)
         except (ValueError, OSError) as exc:
             return RedirectResponse(
                 f"/accounts/{account_id}?error={urlencode({'error': str(exc)})[6:]}",
                 status_code=303,
             )
-        return RedirectResponse(f"/accounts/{account_id}?message=Account%20saved", status_code=303)
+        message = "Account saved"
+        if cleared:
+            message = (
+                "Account saved. The saved password, token and sign-in were cleared because the server, "
+                "username or connection security changed; enter them again or sign in again."
+            )
+        return RedirectResponse(f"/accounts/{account_id}?{urlencode({'message': message})}", status_code=303)
 
     @app.post("/accounts/{account_id}/delete")
     async def delete_account(account_id: int):
