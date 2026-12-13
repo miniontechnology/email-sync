@@ -262,7 +262,7 @@ class JmapClient:
                                 continue
                             yielded_ids.add(email_id)
                         yield item
-                    if len(ids) < page:
+                    if not ids:
                         return
                     anchor = ids[-1]
             except JmapError as exc:

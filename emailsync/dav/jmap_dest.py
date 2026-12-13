@@ -152,6 +152,7 @@ class JmapDavDestination:
                             "filter": query_filter,
                             "position": position,
                             "limit": page_size,
+                            "calculateTotal": True,
                         },
                         "q",
                     ],
@@ -188,9 +189,12 @@ class JmapDavDestination:
                     ]
                     fingerprint = contact_fingerprint(full_name, addresses)
                 items.append(DavItem(str(uid), b"", fingerprint, ref=str(row.get("id") or "")))
-            if len(ids) < page_size:
+            if not ids:
                 return items
             position += len(ids)
+            total = response[0][1].get("total")
+            if isinstance(total, int) and position >= total:
+                return items
 
     def put(self, collection, filename, data):
         content_type = "text/vcard" if self.kind == "contacts" else "text/calendar"

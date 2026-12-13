@@ -186,6 +186,37 @@ def test_email_index_anchor_paging_keeps_remaining_emails_after_page_change(monk
     }
 
 
+def test_email_index_continues_when_server_clamps_page_size(monkeypatch):
+    email_ids = ["a", "b", "c", "d", "e"]
+    client = JmapClient(Endpoint("jmap", url="https://jmap.example.test"))
+    client.account_id = "account"
+    client.max_objects_in_get = 5
+    queries = []
+
+    def call(method_calls):
+        query = method_calls[0][1]
+        queries.append(query)
+        if "anchor" in query:
+            start = email_ids.index(query["anchor"]) + query["anchorOffset"]
+        else:
+            start = query["position"]
+        page_ids = email_ids[start : start + 2]
+        return [
+            ["Email/query", {"ids": page_ids}, "q"],
+            ["Email/get", {"list": [{"id": item} for item in page_ids]}, "g"],
+        ]
+
+    monkeypatch.setattr(client, "call", call)
+    try:
+        items = list(client.iter_email_index(page=5))
+    finally:
+        client.close()
+
+    assert [item["id"] for item in items] == email_ids
+    assert len(queries) == 4
+    assert [query.get("anchor") for query in queries] == [None, "b", "d", "e"]
+
+
 def test_email_index_restarts_when_page_anchor_is_destroyed(monkeypatch):
     email_ids = ["a", "b", "c", "d", "e"]
     anchor_error_raised = False

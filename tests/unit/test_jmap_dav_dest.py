@@ -495,7 +495,7 @@ def test_empty_parse_result_raises_permanent_error(monkeypatch, kind, object_nam
 def test_items_pages_and_computes_contact_fingerprint(monkeypatch):
     page_one = [
         [
-            ["ContactCard/query", {"ids": ["a", "b"]}, "q"],
+            ["ContactCard/query", {"ids": ["a", "b"], "total": 3}, "q"],
             [
                 "ContactCard/get",
                 {
@@ -513,7 +513,7 @@ def test_items_pages_and_computes_contact_fingerprint(monkeypatch):
             ],
         ],
         [
-            ["ContactCard/query", {"ids": ["c"]}, "q"],
+            ["ContactCard/query", {"ids": ["c"], "total": 3}, "q"],
             [
                 "ContactCard/get",
                 {
@@ -537,6 +537,34 @@ def test_items_pages_and_computes_contact_fingerprint(monkeypatch):
     assert [entry[0][0][1]["position"] for entry in client.calls[1:]] == [0, 2]
     assert all(entry[0][0][1]["filter"] == {"inAddressBook": "book-1"} for entry in client.calls[1:])
     assert all(entry[0][0][1]["limit"] == client.max_objects_in_get for entry in client.calls[1:])
+    assert all(entry[0][0][1]["calculateTotal"] is True for entry in client.calls[1:])
+
+
+def test_items_handles_server_clamped_pages_and_stops_at_total(monkeypatch):
+    destination, client = _destination(monkeypatch, "contacts")
+    destination.connect()
+    client.max_objects_in_get = 5
+    values = [
+        {"id": f"id-{index}", "uid": f"person-{index}", "name": {"full": str(index)}, "emails": []}
+        for index in range(5)
+    ]
+    positions = []
+
+    def call(method_calls, using):
+        query = method_calls[0][1]
+        positions.append(query["position"])
+        assert query["calculateTotal"] is True
+        page = values[query["position"] : query["position"] + 2]
+        return [
+            ["ContactCard/query", {"ids": [item["id"] for item in page], "total": len(values)}, "q"],
+            ["ContactCard/get", {"list": page}, "g"],
+        ]
+
+    client.call = call
+    items = destination.items({"href": "book-1", "id": "book-1"})
+
+    assert [item.uid for item in items] == [f"person-{index}" for index in range(5)]
+    assert positions == [0, 2, 4]
 
 
 def test_create_collection_appends_and_returns_new_address_book(monkeypatch):
