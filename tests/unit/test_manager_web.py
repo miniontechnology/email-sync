@@ -826,6 +826,72 @@ def test_api_test_lists_jmap_dav_destination_collections(tmp_path, monkeypatch):
     assert response.json()["folders"] == [{"source": "Default", "target": "address-book-1"}]
 
 
+@pytest.mark.parametrize("path", ("/api/test", "/api/collections"))
+def test_unsaved_contacts_jmap_destination_inherits_mail_settings(tmp_path, monkeypatch, path):
+    captured = []
+
+    class FakeJmapDestination:
+        collections = [{"displayname": "Default", "id": "address-book-1"}]
+
+        def __init__(self, endpoint, _kind):
+            captured.append(endpoint)
+
+        def connect(self):
+            return self
+
+        def close(self):
+            return None
+
+    class FakeDavClient:
+        def __init__(self, _endpoint, _protocol):
+            pass
+
+        def discover(self):
+            return "home", [{"href": "source-book", "displayname": "Source"}]
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr("emailsync.web.app.JmapDavDestination", FakeJmapDestination)
+    if path == "/api/collections":
+        monkeypatch.setattr("emailsync.web.app.DavClient", FakeDavClient)
+    settings, store, manager = make_manager(tmp_path)
+    payload = {
+        "kind": "contacts",
+        "mail_endpoints": {
+            "dest": {
+                "type": "jmap",
+                "url": "https://mail.example.test",
+                "username": "  alice  ",
+                "token": "mail-token",
+            }
+        },
+    }
+    if path == "/api/test":
+        payload.update(
+            {
+                "side": "dest",
+                "endpoint": {"type": "jmap", "url": "", "username": "", "password": ""},
+            }
+        )
+    else:
+        payload.update(
+            {
+                "source": {"type": "carddav", "url": "https://contacts.example.test"},
+                "dest": {"type": "jmap", "url": "", "username": "", "password": ""},
+            }
+        )
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        response = client.post(path, json=payload)
+
+    assert response.status_code == 200
+    assert captured[0].url == "https://mail.example.test"
+    assert captured[0].username == "alice"
+    assert captured[0].password == ""
+    assert captured[0].token == "mail-token"
+
+
 def test_api_folders_returns_rows_and_destination_names(tmp_path, monkeypatch):
     class FakeSource:
         def __init__(self, _endpoint, _options):

@@ -208,6 +208,10 @@ document.addEventListener("DOMContentLoaded", () => {
       try {
         const response = await fetch("/api/test", {method: "POST", headers: {"Content-Type": "application/json"},
           body: JSON.stringify({kind: button.dataset.kind, side: button.dataset.side, endpoint,
+            mail_endpoints: {
+              source: endpointFromForm(form, "mail_source"),
+              dest: endpointFromForm(form, "mail_dest")
+            },
             options: folderOptionsFromForm(form), job_id: form.dataset.jobId || null})});
         const data = await response.json();
         result.classList.add(data.ok ? "success" : "failure");
@@ -647,6 +651,10 @@ document.addEventListener("DOMContentLoaded", () => {
             kind,
             source: endpointFromForm(form, `${kind}_source`),
             dest: endpointFromForm(form, `${kind}_dest`),
+            mail_endpoints: {
+              source: endpointFromForm(form, "mail_source"),
+              dest: endpointFromForm(form, "mail_dest")
+            },
             job_id: form.dataset.jobId || null,
             options: collectionOptionsFromForm(form)
           })
