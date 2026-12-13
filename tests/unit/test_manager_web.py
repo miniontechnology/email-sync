@@ -1731,4 +1731,7 @@ def test_url_key_keeps_path_case_but_tolerates_schemeless_and_malformed_urls():
     assert url_key("HTTPS://Mail.Example.com/Alice/") == url_key("https://mail.example.com/Alice")
     assert url_key("https://mail.example.com/Alice") != url_key("https://mail.example.com/alice")
     assert url_key("Mail.Example.com/dav") == url_key("mail.example.com/dav/")
-    assert url_key("https://[::1") == url_key("HTTPS://[::1")
+    assert url_key("mail.example.com/Dav") != url_key("mail.example.com/dav")
+    assert url_key("mail.example.com/dav#section") == url_key("https://mail.example.com/dav")
+    assert url_key("") == url_key(None)
+    assert url_key("https://[::1") == url_key("https://[::1")

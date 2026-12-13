@@ -41,12 +41,12 @@ class ResetConfirmationRequired(ValueError):
 
 def url_key(url):
     text = str(url or "").strip()
+    if text and "://" not in text:
+        text = "https://" + text
     try:
         parts = urlsplit(text)
     except ValueError:
-        return (text.lower(),)
-    if not parts.netloc:
-        return (text.rstrip("/").lower(),)
+        return (text,)
     return (parts.scheme.lower(), parts.netloc.lower(), parts.path.rstrip("/"), parts.query)
 
 
