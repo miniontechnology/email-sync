@@ -107,7 +107,7 @@ def _identity(endpoint):
     if endpoint is None:
         return None
     if endpoint.type == "file":
-        return ("file",)
+        return ("file", tuple(sorted(endpoint.files or [])))
     identity = (
         endpoint.type,
         endpoint.account_id,

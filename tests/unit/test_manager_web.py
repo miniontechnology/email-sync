@@ -446,6 +446,41 @@ def test_mbox_file_set_resets_ledger_but_name_edit_does_not(tmp_path):
     assert store.ledger_counts(job_id, "mail") == {}
 
 
+def test_file_contacts_source_set_resets_ledger_but_name_edit_does_not(tmp_path):
+    _settings, store, manager = make_manager(tmp_path)
+    config = JobConfig(
+        "Contacts migration",
+        {
+            "mail": {"source": None, "dest": None},
+            "contacts": {
+                "source": Endpoint("file", files=["/uploads/contacts.vcf"]),
+                "dest": Endpoint(
+                    "carddav",
+                    url="https://contacts.example.test",
+                    username="alice",
+                    password="secret",
+                ),
+            },
+            "calendars": {"source": None, "dest": None},
+        },
+        Options(verify=False),
+    )
+    job_id = completed_job(manager, store, config)
+    store.ledger_mark(job_id, "contacts", "Default|person-1", db.DONE)
+
+    renamed = manager._load_config(store.get_job(job_id), resolve=False)
+    renamed.name = "Renamed contacts migration"
+    manager.edit_job(job_id, renamed)
+    assert store.ledger_counts(job_id, "contacts") == {db.DONE: 1}
+
+    changed_files = manager._load_config(store.get_job(job_id), resolve=False)
+    changed_files.endpoints["contacts"]["source"].files = ["/uploads/replacement.vcf"]
+    with pytest.raises(ResetConfirmationRequired):
+        manager.edit_job(job_id, changed_files)
+    assert manager.edit_job(job_id, changed_files, confirm_reset=True) == ["contacts"]
+    assert store.ledger_counts(job_id, "contacts") == {}
+
+
 def test_edit_job_requires_confirmation_and_resets_only_changed_kind(tmp_path):
     _settings, store, manager = make_manager(tmp_path)
     job_id = completed_job(manager, store, config_with_contacts())
