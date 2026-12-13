@@ -1723,3 +1723,12 @@ def test_edit_job_rejects_saved_password_after_url_path_case_change(tmp_path):
     changed.endpoints["mail"]["dest"].url = "https://mail.example.com/alice"
     with pytest.raises(ValueError, match="enter the password again"):
         manager.edit_job(job_id, changed)
+
+
+def test_url_key_keeps_path_case_but_tolerates_schemeless_and_malformed_urls():
+    from emailsync.jobs.manager import url_key
+
+    assert url_key("HTTPS://Mail.Example.com/Alice/") == url_key("https://mail.example.com/Alice")
+    assert url_key("https://mail.example.com/Alice") != url_key("https://mail.example.com/alice")
+    assert url_key("Mail.Example.com/dav") == url_key("mail.example.com/dav/")
+    assert url_key("https://[::1") == url_key("HTTPS://[::1")

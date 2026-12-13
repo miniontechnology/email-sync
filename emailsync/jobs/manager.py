@@ -40,7 +40,13 @@ class ResetConfirmationRequired(ValueError):
 
 
 def url_key(url):
-    parts = urlsplit(str(url or "").strip())
+    text = str(url or "").strip()
+    try:
+        parts = urlsplit(text)
+    except ValueError:
+        return (text.lower(),)
+    if not parts.netloc:
+        return (text.rstrip("/").lower(),)
     return (parts.scheme.lower(), parts.netloc.lower(), parts.path.rstrip("/"), parts.query)
 
 
