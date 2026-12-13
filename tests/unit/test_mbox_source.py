@@ -2,6 +2,8 @@ import gc
 import hashlib
 import io
 import json
+import os
+import sqlite3
 import tarfile
 import threading
 import weakref
@@ -14,10 +16,10 @@ import pytest
 
 from emailsync import db
 from emailsync.config import Settings, load_settings
-from emailsync.errors import PermanentError
+from emailsync.errors import FatalError, PermanentError
 from emailsync.jobs.control import RunControl
 from emailsync.mail.folders import mbox_label_rows
-from emailsync.mail.mbox import MboxSource, translate_labels
+from emailsync.mail.mbox import MboxSource, mbox_fingerprint, translate_labels
 from emailsync.mail.pipeline import MailMigration
 from emailsync.mail.source import make_source
 from emailsync.options import Endpoint, JobConfig, Options
@@ -258,12 +260,184 @@ def test_split_parts_join_leading_bytes_and_keep_stable_validity(tmp_path):
     assert b"Message crosses the part boundary\r\ncontinued in next part\r\n" in bodies[1]
     again.close()
 
+    del source, again
+    gc.collect()
     part_two.write_bytes(part_two.read_bytes() + b" ")
     changed = MboxSource(endpoint, Options(), work_dir)
     changed.connect()
     changed_validity, _uids = changed.open_scope(changed.scopes()[0])
     assert changed_validity != validity
     changed.close()
+
+
+def test_split_part_message_bytes_trim_only_at_logical_ends(tmp_path):
+    cases = (
+        (
+            "headers",
+            [
+                ("Split_001.mbox", _separator(newline=b"\n") + b"Subject: split\n\n"),
+                ("Split_002.mbox", b"body\n"),
+            ],
+            [b"Subject: split\r\n\r\nbody\r\n"],
+        ),
+        (
+            "three-part",
+            [
+                (
+                    "Split_001.mbox",
+                    _separator(newline=b"\n") + b"Subject: split\n\npart one\n",
+                ),
+                ("Split_002.mbox", b"part two\n"),
+                (
+                    "Split_003.mbox",
+                    b"part three\n\n"
+                    + _separator("Tue Jan  2 00:00:00 +0000 2024", newline=b"\n")
+                    + b"Subject: next\n\nnext\n\n",
+                ),
+            ],
+            [
+                b"Subject: split\r\n\r\npart one\r\npart two\r\npart three\r\n",
+                b"Subject: next\r\n\r\nnext\r\n",
+            ],
+        ),
+        (
+            "separator",
+            [
+                (
+                    "Split_001.mbox",
+                    _separator(newline=b"\n") + b"Subject: first\n\nbody\n\n",
+                ),
+                (
+                    "Split_002.mbox",
+                    _separator("Tue Jan  2 00:00:00 +0000 2024", newline=b"\n")
+                    + b"Subject: second\n\nother\n\n",
+                ),
+            ],
+            [b"Subject: first\r\n\r\nbody\r\n", b"Subject: second\r\n\r\nother\r\n"],
+        ),
+    )
+
+    for case_name, parts, expected in cases:
+        directory = tmp_path / case_name
+        paths = []
+        for filename, content in parts:
+            path = directory / filename
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+            paths.append(path)
+        source = _source(tmp_path, paths[0], work_dir=tmp_path / f"takeout-{case_name}")
+        source.endpoint.files = [str(path) for path in paths]
+        source.connect()
+        scope = source.scopes()[0]
+        _validity, uids = source.open_scope(scope)
+        bodies = source.fetch_bodies(scope, uids)
+        assert [bodies[uid] for uid in uids] == expected
+        source.close()
+
+
+def test_empty_and_whitespace_mboxes_are_valid_but_junk_is_rejected(tmp_path):
+    for name, content in (("empty.mbox", b""), ("whitespace.mbox", b" \n\t\r\n")):
+        path = tmp_path / name
+        path.write_bytes(content)
+        source = _source(tmp_path, path, work_dir=tmp_path / f"takeout-{name}")
+        source.connect()
+        scope = source.scopes()[0]
+        assert source.open_scope(scope)[1] == []
+        source.close()
+
+    junk = tmp_path / "junk.mbox"
+    junk.write_bytes(b"not an mbox file\n")
+    with pytest.raises(
+        PermanentError,
+        match=r"junk doesn't look like an mbox file \(no messages found\)\.",
+    ):
+        _source(tmp_path, junk).connect()
+
+
+def test_workers_reuse_coordinator_snapshot_and_detect_file_replacement(tmp_path):
+    path = _write_mbox(
+        tmp_path / "export.mbox",
+        [("Mon Jan  1 00:00:00 +0000 2024", _message("original", ["Work"]))],
+    )
+    coordinator = _source(tmp_path, path)
+    coordinator.connect()
+    coordinator_scope = coordinator.scopes()[0]
+    coordinator_validity, coordinator_uids = coordinator.open_scope(coordinator_scope)
+    replacement = tmp_path / "replacement.mbox"
+    _write_mbox(
+        replacement,
+        [("Mon Jan  1 00:00:00 +0000 2024", _message("replacement", ["Other"]))],
+    )
+    os.replace(replacement, path)
+
+    worker = _source(tmp_path, path)
+    worker.connect()
+    worker_scope = worker.scopes()[0]
+    worker_validity, worker_uids = worker.open_scope(worker_scope)
+    assert worker._groups_holder is coordinator._groups_holder
+    assert (worker_validity, worker_uids) == (coordinator_validity, coordinator_uids)
+    with pytest.raises(FatalError) as error:
+        worker.fetch_bodies(worker_scope, worker_uids)
+    assert str(error.value) == "Takeout file export.mbox changed during the import; run the job again."
+    worker.close()
+    coordinator.close()
+
+
+def test_pipeline_aborts_without_copying_after_takeout_replacement(tmp_path):
+    path = _write_mbox(
+        tmp_path / "export.mbox",
+        [("Mon Jan  1 00:00:00 +0000 2024", _message("original", ["Work"]))],
+    )
+    replacement = tmp_path / "replacement.mbox"
+    _write_mbox(
+        replacement,
+        [("Mon Jan  1 00:00:00 +0000 2024", _message("wrong-copy", ["Other"]))],
+    )
+    state = FakeMailState()
+    _, dest_factory = factories(state)
+    work_dir = tmp_path / "takeout"
+    options = Options(verify=False, workers=1, archive_target="Work")
+    config = JobConfig(
+        "Takeout source replacement",
+        {
+            "mail": {
+                "source": Endpoint("mbox", files=[str(path)]),
+                "dest": Endpoint("imap", host="destination"),
+            },
+            "contacts": {"source": None, "dest": None},
+            "calendars": {"source": None, "dest": None},
+        },
+        options,
+    )
+    store = db.Store(tmp_path / "replacement.db")
+    job_id = store.create_job("Takeout source replacement", {}, None)
+    sources = []
+
+    def source_factory(endpoint, opts):
+        source = MboxSource(endpoint, opts, work_dir=work_dir)
+        if not sources:
+            connect = source.connect
+
+            def connect_then_replace():
+                connect()
+                os.replace(replacement, path)
+
+            source.connect = connect_then_replace
+        sources.append(source)
+        return source
+
+    result = MailMigration(
+        store,
+        job_id,
+        config,
+        RunControl(),
+        source_factory=source_factory,
+        dest_factory=dest_factory,
+    ).run()
+    assert result.status == "failed"
+    assert result.error == "Takeout file export.mbox changed during the import; run the job again."
+    assert not any(state.destination.values())
+    assert store.ledger_counts(job_id, "mail") == {}
 
 
 def test_first_part_nonmessage_bytes_are_skipped_and_logged(tmp_path):
@@ -306,6 +480,7 @@ def test_archive_extraction_is_safe_reused_and_indexes_reused(tmp_path, monkeypa
     source.close()
 
     monkeypatch.setattr("emailsync.mail.mbox._PARSED_GROUP_CACHE", weakref.WeakValueDictionary())
+    monkeypatch.setattr("emailsync.mail.mbox._PATH_PARSED_GROUP_CACHE", weakref.WeakValueDictionary())
     scans = []
     original_scan = MboxSource._scan_mbox
 
@@ -373,6 +548,7 @@ def test_index_requires_first_read_then_reuses_sidecar(tmp_path, monkeypatch):
     assert source.labels() == {"Work": 1}
     source.close()
     monkeypatch.setattr("emailsync.mail.mbox._PARSED_GROUP_CACHE", weakref.WeakValueDictionary())
+    monkeypatch.setattr("emailsync.mail.mbox._PATH_PARSED_GROUP_CACHE", weakref.WeakValueDictionary())
 
     def unexpected_scan(_self, _path, *_args):
         raise AssertionError("the existing index should be reused")
@@ -382,6 +558,33 @@ def test_index_requires_first_read_then_reuses_sidecar(tmp_path, monkeypatch):
     reused.connect()
     assert reused.labels() == {"Work": 1}
     reused.close()
+
+
+def test_old_index_format_is_rebuilt(tmp_path, monkeypatch):
+    path = _write_mbox(
+        tmp_path / "versioned.mbox",
+        [("Mon Jan  1 00:00:00 +0000 2024", _message("versioned", ["Work"]))],
+    )
+    source = _source(tmp_path, path)
+    source.connect()
+    index = source.work_dir / "index" / f"{mbox_fingerprint(path)}.db"
+    with sqlite3.connect(index) as connection:
+        connection.execute("UPDATE metadata SET value = '1' WHERE key = 'format_version'")
+    monkeypatch.setattr("emailsync.mail.mbox._PARSED_GROUP_CACHE", weakref.WeakValueDictionary())
+    monkeypatch.setattr("emailsync.mail.mbox._PATH_PARSED_GROUP_CACHE", weakref.WeakValueDictionary())
+    scans = []
+    original_scan = MboxSource._scan_mbox
+
+    def scan_spy(self, filename, *args):
+        scans.append(filename)
+        return original_scan(self, filename, *args)
+
+    monkeypatch.setattr(MboxSource, "_scan_mbox", scan_spy)
+    rebuilt = _source(tmp_path, path)
+    rebuilt.connect()
+    assert scans == [path.resolve()]
+    rebuilt.close()
+    source.close()
 
 
 def test_parsed_groups_are_shared_between_concurrent_sources(tmp_path, monkeypatch):
@@ -554,6 +757,8 @@ def test_mbox_pipeline_is_idempotent_and_copies_only_new_export_messages(tmp_pat
     assert len(state.destination["Work"]) == 2
     assert sources[0].on_status is not None
     assert sources[0].on_log is not None
+    sources.clear()
+    gc.collect()
     chat_logs = [
         event for event in store.get_events(job_id) if "Skipped 1 Google Chat message(s)" in event["message"]
     ]
@@ -563,6 +768,8 @@ def test_mbox_pipeline_is_idempotent_and_copies_only_new_export_messages(tmp_pat
     assert task["already"] == 2
     assert task["copied"] == 0
 
+    sources.clear()
+    gc.collect()
     _write_mbox(
         path,
         [

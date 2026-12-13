@@ -81,9 +81,10 @@ def _format_job(job, store=None):
     }
 
 
-def _config_to_values(public_config):
+def _config_to_values(public_config, import_dir=None):
     values = {"name": public_config.get("name", "")}
     endpoints = public_config.get("endpoints") or {}
+    import_root = Path(import_dir).expanduser().resolve() if import_dir is not None else None
     endpoint_fields = ("type", "account_id", "host", "port", "security", "url", "username")
     for kind in ("mail", "contacts", "calendars"):
         pair = endpoints.get(kind) or {}
@@ -99,7 +100,20 @@ def _config_to_values(public_config):
                 Path(filename).name for filename in endpoint.get("files") or []
             )
             if kind == "mail" and side == "source" and endpoint.get("type") == "mbox":
-                values[prefix + "import_files"] = endpoint.get("files") or []
+                files = endpoint.get("files") or []
+                if import_root is None:
+                    values[prefix + "import_files"] = files
+                else:
+                    import_files = []
+                    kept_files = []
+                    for filename in files:
+                        try:
+                            Path(filename).expanduser().resolve().relative_to(import_root)
+                            import_files.append(filename)
+                        except (OSError, RuntimeError, ValueError):
+                            kept_files.append({"path": filename, "name": Path(filename).name})
+                    values[prefix + "import_files"] = import_files
+                    values[prefix + "kept_files"] = kept_files
 
     options = Options.from_dict(public_config.get("options"))
     values.update(
@@ -269,6 +283,11 @@ def _safe_form_values(form):
         selected = form.getlist("mail_source_import_files")
         if selected:
             values["mail_source_import_files"] = selected
+        kept = form.getlist("mail_source_kept_files")
+        if kept:
+            values["mail_source_kept_files"] = [
+                {"path": str(path), "name": Path(str(path)).name} for path in kept
+            ]
     return values
 
 
@@ -306,12 +325,22 @@ def _endpoint_from_form(
     upload_dirs=None,
     inherit_mail_credentials=True,
     import_dir=None,
+    previous_endpoint=None,
 ):
     prefix = f"{kind}_{side}_"
     endpoint_type = str(form.get(prefix + "type") or "").strip()
     if endpoint_type in ("", "none"):
         return None
     files = []
+    previous_files = (
+        list(previous_endpoint.files or [])
+        if kind == "mail" and side == "source" and endpoint_type == "mbox" and previous_endpoint
+        else []
+    )
+    for value in form.getlist(prefix + "kept_files"):
+        value = str(value)
+        if value in previous_files and value not in files:
+            files.append(value)
     upload = form.getlist(prefix + "files")
     for item in upload:
         if not isinstance(item, StarletteUploadFile) or not item.filename:
@@ -340,6 +369,8 @@ def _endpoint_from_form(
                         files.append(filename)
             except (OSError, RuntimeError, ValueError):
                 continue
+    if previous_files and not files:
+        files.extend(previous_files)
     username = str(form.get(prefix + "username") or "").strip()
     password = str(form.get(prefix + "password") or "")
     if (
@@ -359,6 +390,7 @@ def _endpoint_from_form(
         url = url or mail_endpoint.url
         if inherit_mail_credentials and not password:
             token = token or mail_endpoint.token
+    files = list(dict.fromkeys(files))
     return Endpoint(
         type=endpoint_type,
         account_id=account_id,
@@ -374,7 +406,9 @@ def _endpoint_from_form(
     )
 
 
-async def _build_config(request, settings, upload_dirs=None, inherit_mail_credentials=True):
+async def _build_config(
+    request, settings, upload_dirs=None, inherit_mail_credentials=True, previous_config=None
+):
     form = await request.form()
     upload_dir = settings.uploads_dir
     upload_dirs = upload_dirs if upload_dirs is not None else set()
@@ -382,6 +416,7 @@ async def _build_config(request, settings, upload_dirs=None, inherit_mail_creden
     for kind in endpoints:
         for side in ("source", "dest"):
             mail_endpoint = endpoints["mail"][side] if kind != "mail" else None
+            previous_pair = previous_config.endpoints.get(kind, {}) if previous_config else {}
             endpoints[kind][side] = _endpoint_from_form(
                 form,
                 kind,
@@ -391,6 +426,7 @@ async def _build_config(request, settings, upload_dirs=None, inherit_mail_creden
                 upload_dirs,
                 inherit_mail_credentials=inherit_mail_credentials,
                 import_dir=settings.import_dir,
+                previous_endpoint=previous_pair.get(side),
             )
     sync_interval_minutes = int(form.get("sync_interval_minutes") or 0)
     mail_source = endpoints["mail"]["source"]
@@ -562,7 +598,7 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
             name="new_job.html",
             context={
                 "errors": [],
-                "values": _config_to_values(job["config"]),
+                "values": _config_to_values(job["config"], settings.import_dir),
                 "accounts": store.list_accounts(),
                 "editing": True,
                 "form_action": f"/jobs/{job_id}/edit",
@@ -577,6 +613,10 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
         values = {}
         form = await request.form()
         values = _safe_form_values(form)
+        saved_job = store.get_job(job_id)
+        if not saved_job:
+            return HTMLResponse("Job not found", status_code=404)
+        previous_config = manager._load_config(saved_job, resolve=False)
         context = {
             "accounts": store.list_accounts(),
             "editing": True,
@@ -585,7 +625,11 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
         }
         try:
             config, values, _upload_dirs = await _build_config(
-                request, settings, upload_dirs, inherit_mail_credentials=False
+                request,
+                settings,
+                upload_dirs,
+                inherit_mail_credentials=False,
+                previous_config=previous_config,
             )
             form = await request.form()
             then_run = bool(form.get("then_run"))
@@ -653,7 +697,7 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                 name="new_job.html",
                 context={
                     "errors": [str(exc)],
-                    "values": _config_to_values(pending.config.split()[0]),
+                    "values": _config_to_values(pending.config.split()[0], settings.import_dir),
                     "accounts": store.list_accounts(),
                     "editing": True,
                     "form_action": f"/jobs/{job_id}/edit",

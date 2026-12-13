@@ -170,6 +170,123 @@ def test_import_paths_are_restricted_and_contact_sources_keep_interval(tmp_path)
         assert second_config["options"]["sync_interval_minutes"] == 75
 
 
+def test_edit_keeps_uploaded_files_and_allows_unticking_them(tmp_path):
+    import_dir = tmp_path / "mounted"
+    import_dir.mkdir()
+    selected = import_dir / "selected.mbox"
+    selected.write_bytes(_sample_mbox())
+    settings, store, _manager, app = _application(tmp_path, import_dir)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/jobs",
+            data=_mail_form(mail_source_import_files=[str(selected)]),
+            files={"mail_source_files": ("uploaded.mbox", _sample_mbox(), "application/mbox")},
+            follow_redirects=False,
+        )
+        assert response.status_code == 303
+        job_id = int(response.headers["location"].rsplit("/", 1)[-1])
+        store.update_job(job_id, status="paused")
+        initial_files = store.get_job(job_id)["config"]["endpoints"]["mail"]["source"]["files"]
+        uploaded, mounted = initial_files
+
+        page = client.get(f"/jobs/{job_id}/edit")
+        assert "Uploaded earlier: uploaded.mbox" in page.text
+        assert f'name="mail_source_kept_files" value="{uploaded}" checked' in page.text
+
+        response = client.post(
+            f"/jobs/{job_id}/edit",
+            data=_mail_form(
+                name="Renamed Takeout",
+                mail_source_kept_files=[uploaded],
+                mail_source_import_files=[mounted],
+            ),
+            follow_redirects=False,
+        )
+        assert response.status_code == 303
+        saved_files = store.get_job(job_id)["config"]["endpoints"]["mail"]["source"]["files"]
+        assert saved_files == [uploaded, mounted]
+        assert Path(uploaded).is_file()
+
+        response = client.post(
+            f"/jobs/{job_id}/edit",
+            data=_mail_form(),
+            follow_redirects=False,
+        )
+        assert response.status_code == 303
+        assert store.get_job(job_id)["config"]["endpoints"]["mail"]["source"]["files"] == [
+            uploaded,
+            mounted,
+        ]
+
+        response = client.post(
+            f"/jobs/{job_id}/edit",
+            data=_mail_form(
+                mail_source_kept_files=[uploaded],
+                mail_source_import_files=[mounted],
+            ),
+            files={"mail_source_files": ("split-part.mbox", _sample_mbox(), "application/mbox")},
+            follow_redirects=False,
+        )
+        assert response.status_code == 303
+        saved_files = store.get_job(job_id)["config"]["endpoints"]["mail"]["source"]["files"]
+        assert [Path(filename).name for filename in saved_files] == [
+            "uploaded.mbox",
+            "split-part.mbox",
+            "selected.mbox",
+        ]
+        added_part = saved_files[1]
+
+        store.ledger_reset(job_id, "mail")
+        response = client.post(
+            f"/jobs/{job_id}/edit",
+            data=_mail_form(
+                mail_source_kept_files=[added_part],
+                mail_source_import_files=[mounted],
+            ),
+            follow_redirects=False,
+        )
+        assert response.status_code == 303
+        saved_files = store.get_job(job_id)["config"]["endpoints"]["mail"]["source"]["files"]
+        assert saved_files == [added_part, mounted]
+        assert not Path(uploaded).exists()
+        assert Path(added_part).is_file()
+        assert settings.import_dir == import_dir
+
+
+def test_edit_ignores_forged_kept_takeout_path(tmp_path):
+    import_dir = tmp_path / "mounted"
+    import_dir.mkdir()
+    selected = import_dir / "selected.mbox"
+    selected.write_bytes(_sample_mbox())
+    forged = tmp_path / "forged.mbox"
+    forged.write_bytes(_sample_mbox())
+    _settings, store, _manager, app = _application(tmp_path, import_dir)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/jobs",
+            data=_mail_form(mail_source_import_files=[str(selected)]),
+            follow_redirects=False,
+        )
+        assert response.status_code == 303
+        job_id = int(response.headers["location"].rsplit("/", 1)[-1])
+        store.update_job(job_id, status="paused")
+
+        response = client.post(
+            f"/jobs/{job_id}/edit",
+            data=_mail_form(
+                mail_source_kept_files=[str(forged)],
+                mail_source_import_files=[str(selected)],
+            ),
+            follow_redirects=False,
+        )
+        assert response.status_code == 303
+        assert store.get_job(job_id)["config"]["endpoints"]["mail"]["source"]["files"] == [
+            str(selected.resolve())
+        ]
+
+
 def test_import_file_listing_and_missing_folder_response(tmp_path):
     import_dir = tmp_path / "mounted"
     nested = import_dir / "Takeout" / "Mail"

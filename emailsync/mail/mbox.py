@@ -20,7 +20,7 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 
-from emailsync.errors import PermanentError, TransientError
+from emailsync.errors import FatalError, PermanentError, TransientError
 from emailsync.mail.fingerprint import summary_from_headers
 from emailsync.mail.folders import gmail_real_targets
 
@@ -28,6 +28,7 @@ MBOX_FILE_SUFFIXES = (".mbox", ".zip", ".tgz", ".tar.gz")
 
 _BUFFER_SIZE = 1024 * 1024
 _HEADER_LIMIT = 256 * 1024
+_INDEX_FORMAT_VERSION = 2
 _SEPARATOR_RE = re.compile(
     rb"^From \S+ +(Mon|Tue|Wed|Thu|Fri|Sat|Sun) "
     rb"(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) "
@@ -51,6 +52,7 @@ _ARCHIVE_LOCKS: dict[str, threading.Lock] = {}
 _INDEX_LOCKS: dict[str, threading.Lock] = {}
 _PARSED_GROUP_GUARD = threading.Lock()
 _PARSED_GROUP_CACHE: weakref.WeakValueDictionary = weakref.WeakValueDictionary()
+_PATH_PARSED_GROUP_CACHE: weakref.WeakValueDictionary = weakref.WeakValueDictionary()
 _PARSED_GROUP_BUILD_LOCKS = {}
 
 
@@ -63,6 +65,8 @@ class _MboxRecord:
     subject: str
     labels: tuple[str, ...]
     internaldate: str | None
+    trim_length: int
+    ends_at_eof: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,6 +78,7 @@ class _MboxGroup:
 @dataclass(frozen=True, slots=True, weakref_slot=True)
 class _ParsedGroupsHolder:
     groups: Mapping[str, _MboxGroup]
+    file_stats: Mapping[str, tuple[int, int, int]]
 
 
 def _parsed_group_lock(key: tuple) -> threading.Lock:
@@ -94,6 +99,10 @@ def archive_key(path: str | Path) -> str:
 
 def mbox_fingerprint(path: str | Path) -> str:
     return _content_key(Path(path))
+
+
+def _stat_identity(stat_result) -> tuple[int, int, int]:
+    return stat_result.st_size, stat_result.st_mtime_ns, stat_result.st_ino
 
 
 def extract_directory(work_dir: str | Path, key: str) -> Path:
@@ -325,35 +334,54 @@ class MboxSource:
         files = self._input_files(prepare=True)
         if not files:
             raise PermanentError("No .mbox files found in the Takeout input.")
-        file_fingerprints = tuple((str(path.resolve()), mbox_fingerprint(path)) for path in files)
-        cache_key = (str(self.work_dir.resolve()), file_fingerprints)
-        with _parsed_group_lock(cache_key):
+        resolved_files = tuple(path.resolve() for path in files)
+        work_dir_key = str(self.work_dir.resolve())
+        path_key = (work_dir_key, tuple(str(path) for path in resolved_files))
+        with _parsed_group_lock(("paths", path_key)):
             with _PARSED_GROUP_GUARD:
-                holder = _PARSED_GROUP_CACHE.get(cache_key)
+                holder = _PATH_PARSED_GROUP_CACHE.get(path_key)
             if holder is None:
-                index_root = _safe_index_directory(self.work_dir)
-                if index_root is None:
-                    raise PermanentError("Unsafe Takeout index directory")
-                index_root.mkdir(parents=True, exist_ok=True)
-                indexed = []
-                for path, (_resolved, fingerprint) in zip(files, file_fingerprints, strict=True):
-                    index_path = index_root / f"{fingerprint}.db"
-                    records, leading = self._load_or_build_index(path, fingerprint, index_path)
-                    indexed.append(
-                        {
-                            "path": path.resolve(),
-                            "fingerprint": fingerprint,
-                            "records": records,
-                            "leading": leading,
-                        }
-                    )
-                holder = _ParsedGroupsHolder(MappingProxyType(self._build_groups(indexed)))
-                with _PARSED_GROUP_GUARD:
-                    existing = _PARSED_GROUP_CACHE.get(cache_key)
-                    if existing is None:
-                        _PARSED_GROUP_CACHE[cache_key] = holder
-                    else:
-                        holder = existing
+                file_fingerprints = tuple((str(path), mbox_fingerprint(path)) for path in resolved_files)
+                cache_key = (work_dir_key, file_fingerprints)
+                with _parsed_group_lock(("fingerprints", cache_key)):
+                    with _PARSED_GROUP_GUARD:
+                        holder = _PARSED_GROUP_CACHE.get(cache_key)
+                    if holder is None:
+                        index_root = _safe_index_directory(self.work_dir)
+                        if index_root is None:
+                            raise PermanentError("Unsafe Takeout index directory")
+                        index_root.mkdir(parents=True, exist_ok=True)
+                        indexed = []
+                        for path, (_resolved, fingerprint) in zip(
+                            resolved_files, file_fingerprints, strict=True
+                        ):
+                            index_path = index_root / f"{fingerprint}.db"
+                            records, leading, file_stat = self._load_or_build_index(
+                                path, fingerprint, index_path
+                            )
+                            indexed.append(
+                                {
+                                    "path": path,
+                                    "fingerprint": fingerprint,
+                                    "records": records,
+                                    "leading": leading,
+                                    "file_stat": file_stat,
+                                }
+                            )
+                        file_stats = MappingProxyType(
+                            {str(item["path"]): item["file_stat"] for item in indexed}
+                        )
+                        holder = _ParsedGroupsHolder(
+                            MappingProxyType(self._build_groups(indexed)), file_stats
+                        )
+                        with _PARSED_GROUP_GUARD:
+                            existing = _PARSED_GROUP_CACHE.get(cache_key)
+                            if existing is None:
+                                _PARSED_GROUP_CACHE[cache_key] = holder
+                            else:
+                                holder = existing
+                    with _PARSED_GROUP_GUARD:
+                        _PATH_PARSED_GROUP_CACHE[path_key] = holder
             self._files = files
             self._groups_holder = holder
             self._groups = holder.groups
@@ -367,6 +395,8 @@ class MboxSource:
                 except OSError:
                     pass
             self._handles.clear()
+        self._groups_holder = None
+        self._groups = MappingProxyType({})
 
     def reconnect(self) -> None:
         return None
@@ -536,8 +566,10 @@ class MboxSource:
         os.replace(partial, destination)
         return destination.resolve()
 
-    def _scan_mbox(self, path: Path, write_record) -> tuple[tuple[int, int], int]:
+    def _scan_mbox(self, path: Path, write_record):
         leading_length = 0
+        leading_trim = 0
+        leading_last_line = None
         count = 0
         current_start = None
         current_separator = b""
@@ -557,6 +589,7 @@ class MboxSource:
                 if is_separator:
                     if current_start is None:
                         leading_length = line_start
+                        leading_trim = len(leading_last_line) if leading_last_line in (b"\n", b"\r\n") else 0
                     else:
                         count += 1
                         write_record(
@@ -568,6 +601,7 @@ class MboxSource:
                                 last_line,
                                 current_separator,
                                 bytes(header),
+                                ends_at_eof=False,
                             )
                         )
                     current_start = line_end
@@ -575,6 +609,9 @@ class MboxSource:
                     header = bytearray()
                     header_done = False
                     last_line = None
+                    continue
+                if current_start is None:
+                    leading_last_line = line
                     continue
                 if current_start is not None:
                     if not header_done:
@@ -594,32 +631,30 @@ class MboxSource:
                         last_line,
                         current_separator,
                         bytes(header),
+                        ends_at_eof=True,
                     )
                 )
             elif not leading_length:
                 leading_length = source.tell()
+                leading_trim = len(leading_last_line) if leading_last_line in (b"\n", b"\r\n") else 0
         final_stat = path.stat()
-        if (initial_stat.st_size, initial_stat.st_mtime_ns) != (
-            final_stat.st_size,
-            final_stat.st_mtime_ns,
-        ):
+        if _stat_identity(initial_stat) != _stat_identity(final_stat):
             raise TransientError(f"Takeout file changed while it was being indexed: {path.name}")
-        return (0, leading_length), count
+        return (0, leading_length, leading_trim), count, _stat_identity(final_stat)
 
     @staticmethod
-    def _record(path, sequence, start, boundary, last_line, separator, header):
-        end = boundary
-        if last_line in (b"\n", b"\r\n"):
-            end -= len(last_line)
+    def _record(path, sequence, start, boundary, last_line, separator, header, ends_at_eof):
         summary, labels, internaldate = _headers_for_message(header, separator)
         return _MboxRecord(
             seq=sequence,
-            segments=((str(path.resolve()), start, max(start, end)),),
-            size=max(0, end - start),
+            segments=((str(path.resolve()), start, boundary),),
+            size=max(0, boundary - start),
             match_key=summary["key"],
             subject=summary["subject"],
             labels=tuple(labels),
             internaldate=internaldate.isoformat() if internaldate else None,
+            trim_length=len(last_line) if last_line in (b"\n", b"\r\n") else 0,
+            ends_at_eof=ends_at_eof,
         )
 
     def _load_or_build_index(self, path: Path, fingerprint: str, index_path: Path):
@@ -631,9 +666,12 @@ class MboxSource:
                 raise PermanentError(f"Unsafe Takeout index path {index_path.name}")
             if index_path.is_file():
                 try:
-                    return self._read_index(index_path, fingerprint)
+                    records, leading, file_stat = self._read_index(index_path, fingerprint)
+                    if file_stat == _stat_identity(path.stat()):
+                        return records, leading, file_stat
                 except (OSError, sqlite3.DatabaseError, ValueError, TypeError, KeyError):
-                    index_path.unlink(missing_ok=True)
+                    pass
+                index_path.unlink(missing_ok=True)
             index_path.parent.mkdir(parents=True, exist_ok=True)
             partial = index_path.with_name(index_path.name + ".partial")
             if partial.is_symlink():
@@ -645,7 +683,7 @@ class MboxSource:
                 self._status(f"Indexing {path.name}")
             connection = sqlite3.connect(partial)
             batch = []
-            insert_sql = "INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?)"
+            insert_sql = "INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
 
             def write_record(record):
                 batch.append(
@@ -657,6 +695,8 @@ class MboxSource:
                         record.subject,
                         json.dumps(record.labels, ensure_ascii=False),
                         record.internaldate,
+                        record.trim_length,
+                        int(record.ends_at_eof),
                     )
                 )
                 if len(batch) >= 1000:
@@ -668,23 +708,33 @@ class MboxSource:
                 connection.execute(
                     "CREATE TABLE messages ("
                     "seq INTEGER PRIMARY KEY, segments TEXT NOT NULL, size INTEGER NOT NULL, "
-                    "match_key TEXT NOT NULL, subject TEXT NOT NULL, labels TEXT NOT NULL, internaldate TEXT)"
+                    "match_key TEXT NOT NULL, subject TEXT NOT NULL, labels TEXT NOT NULL, "
+                    "internaldate TEXT, trim_length INTEGER NOT NULL, ends_at_eof INTEGER NOT NULL)"
                 )
                 connection.execute("CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
-                leading, count = self._scan_mbox(path, write_record)
+                leading, count, file_stat = self._scan_mbox(path, write_record)
                 if batch:
                     connection.executemany(insert_sql, batch)
+                if file_stat != _stat_identity(path.stat()):
+                    raise TransientError(f"Takeout file changed while it was being indexed: {path.name}")
                 connection.executemany(
                     "INSERT INTO metadata VALUES (?, ?)",
                     (
                         ("leading_offset", str(leading[0])),
                         ("leading_length", str(leading[1])),
+                        ("leading_trim", str(leading[2])),
                         ("fingerprint", fingerprint),
+                        ("format_version", str(_INDEX_FORMAT_VERSION)),
+                        ("file_stat_size", str(file_stat[0])),
+                        ("file_stat_mtime_ns", str(file_stat[1])),
+                        ("file_stat_inode", str(file_stat[2])),
                     ),
                 )
                 connection.commit()
             finally:
                 connection.close()
+            if file_stat != _stat_identity(path.stat()):
+                raise TransientError(f"Takeout file changed while it was being indexed: {path.name}")
             os.replace(partial, index_path)
             if self.on_status:
                 self._status(f"Indexing {path.name} ({count} messages)")
@@ -697,7 +747,8 @@ class MboxSource:
         try:
             records = []
             for row in connection.execute(
-                "SELECT seq, segments, size, match_key, subject, labels, internaldate "
+                "SELECT seq, segments, size, match_key, subject, labels, internaldate, "
+                "trim_length, ends_at_eof "
                 "FROM messages ORDER BY seq"
             ):
                 segments = tuple(
@@ -712,6 +763,8 @@ class MboxSource:
                         subject=row[4],
                         labels=tuple(json.loads(row[5])),
                         internaldate=row[6],
+                        trim_length=int(row[7]),
+                        ends_at_eof=bool(row[8]),
                     )
                 )
             metadata = dict(connection.execute("SELECT key, value FROM metadata"))
@@ -719,8 +772,19 @@ class MboxSource:
             connection.close()
         if fingerprint is not None and metadata.get("fingerprint") != fingerprint:
             raise ValueError("Mbox index fingerprint does not match its path")
-        leading = (int(metadata["leading_offset"]), int(metadata["leading_length"]))
-        return records, leading
+        if metadata.get("format_version") != str(_INDEX_FORMAT_VERSION):
+            raise ValueError("Mbox index format version does not match")
+        leading = (
+            int(metadata["leading_offset"]),
+            int(metadata["leading_length"]),
+            int(metadata["leading_trim"]),
+        )
+        file_stat = (
+            int(metadata["file_stat_size"]),
+            int(metadata["file_stat_mtime_ns"]),
+            int(metadata["file_stat_inode"]),
+        )
+        return records, leading, file_stat
 
     def _build_groups(self, indexed: list[dict]) -> dict[str, _MboxGroup]:
         grouped = {}
@@ -741,8 +805,13 @@ class MboxSource:
             for part_number, (_number, _sort_name, item) in enumerate(parts):
                 path = item["path"]
                 validity_fingerprints.append(item["fingerprint"])
-                leading_offset, leading_length = item["leading"]
-                if leading_length and not self._range_is_whitespace(path, leading_offset, leading_length):
+                leading_offset, leading_length, leading_trim = item["leading"]
+                has_continuation = leading_length and not self._range_is_whitespace(
+                    path, leading_offset, leading_length
+                )
+                if part_number and last_uid is not None and not has_continuation:
+                    messages[last_uid] = self._trim_record(messages[last_uid])
+                if has_continuation:
                     if part_number == 0:
                         self._log(
                             f"{leading_length} bytes before the first message in {path.name} were skipped",
@@ -750,11 +819,16 @@ class MboxSource:
                         )
                     elif last_uid is not None:
                         previous = messages[last_uid]
-                        messages[last_uid] = replace(
+                        continued = replace(
                             previous,
                             segments=previous.segments
                             + ((str(path), leading_offset, leading_offset + leading_length),),
                             size=previous.size + leading_length,
+                            trim_length=leading_trim,
+                            ends_at_eof=not item["records"],
+                        )
+                        messages[last_uid] = (
+                            continued if not item["records"] else self._trim_record(continued)
                         )
                     else:
                         self._log(
@@ -762,15 +836,38 @@ class MboxSource:
                             "warning",
                         )
                 for record in item["records"]:
-                    messages[next_uid] = record
+                    messages[next_uid] = record if record.ends_at_eof else self._trim_record(record)
                     last_uid = next_uid
                     next_uid += 1
+            if last_uid is not None:
+                messages[last_uid] = self._trim_record(messages[last_uid])
+            if not messages and any(
+                item["leading"][1]
+                and not self._range_is_whitespace(item["path"], item["leading"][0], item["leading"][1])
+                for _number, _sort_name, item in parts
+            ):
+                raise PermanentError(f"{name} doesn't look like an mbox file (no messages found).")
             validity = int(
                 hashlib.sha256(json.dumps(sorted(validity_fingerprints)).encode()).hexdigest()[:8],
                 16,
             )
             result[name] = _MboxGroup(validity, MappingProxyType(messages))
         return result
+
+    @staticmethod
+    def _trim_record(record: _MboxRecord) -> _MboxRecord:
+        trim_length = min(record.trim_length, record.segments[-1][2] - record.segments[-1][1])
+        if not trim_length:
+            return replace(record, trim_length=0, ends_at_eof=False)
+        filename, start, end = record.segments[-1]
+        segments = record.segments[:-1] + ((filename, start, end - trim_length),)
+        return replace(
+            record,
+            segments=segments,
+            size=max(0, record.size - trim_length),
+            trim_length=0,
+            ends_at_eof=False,
+        )
 
     @staticmethod
     def _range_is_whitespace(path: Path, start: int, length: int) -> bool:
@@ -903,8 +1000,28 @@ class MboxSource:
                 with self._handles_lock:
                     handle = self._handles.get(path)
                     if handle is None or handle.closed:
-                        handle = path.open("rb", buffering=_BUFFER_SIZE)
+                        try:
+                            handle = path.open("rb", buffering=_BUFFER_SIZE)
+                        except OSError as exc:
+                            raise FatalError(
+                                f"Takeout file {path.name} changed during the import; run the job again."
+                            ) from exc
                         self._handles[path] = handle
+                    expected_stat = self._groups_holder.file_stats.get(str(path))
+                    try:
+                        actual_stat = _stat_identity(os.fstat(handle.fileno()))
+                    except OSError as exc:
+                        self._handles.pop(path, None)
+                        handle.close()
+                        raise FatalError(
+                            f"Takeout file {path.name} changed during the import; run the job again."
+                        ) from exc
+                    if actual_stat != expected_stat:
+                        self._handles.pop(path, None)
+                        handle.close()
+                        raise FatalError(
+                            f"Takeout file {path.name} changed during the import; run the job again."
+                        )
                     handle.seek(start)
                     chunks.append(handle.read(end - start))
             result[uid] = re.sub(rb"\r?\n", b"\r\n", b"".join(chunks))
@@ -939,7 +1056,9 @@ class MboxSource:
             if not index_path.is_file():
                 return None
             try:
-                records, _leading = self._read_index(index_path, mbox_fingerprint(_path))
+                records, _leading, _file_stat = self._read_index(index_path, mbox_fingerprint(_path))
+                if _file_stat != _stat_identity(_path.stat()):
+                    return None
             except (OSError, sqlite3.DatabaseError, ValueError, TypeError, KeyError):
                 return None
             for record in records:

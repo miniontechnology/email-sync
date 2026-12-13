@@ -108,7 +108,7 @@ def _identity(endpoint):
         return None
     if endpoint.type == "file":
         return ("file",)
-    return (
+    identity = (
         endpoint.type,
         endpoint.account_id,
         endpoint.host.lower(),
@@ -116,6 +116,9 @@ def _identity(endpoint):
         endpoint.username.lower(),
         endpoint.url.rstrip("/").lower(),
     )
+    if endpoint.type == "mbox":
+        return (*identity, tuple(sorted(endpoint.files or [])))
+    return identity
 
 
 class JobManager:

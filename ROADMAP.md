@@ -22,7 +22,9 @@ Roughly in priority order; open an issue/PR to reprioritise.
 - CONDSTORE-based change detection for incremental mail syncs — done. Contacts/calendars
   change tracking with sync-collection/ctag remains to do.
 - Takeout mbox `>From` unescaping is not applied; pause/cancel is not honored during unpack/index;
-  the label picker needs an initial read (for example, a dry run).
+  the label picker needs an initial read (for example, a dry run). Re-importing a newer export
+  copies new mail and adds new labels/flags, but does not remove labels or clear read/starred state
+  that changed since the earlier import (new export = new copy records).
 
 ## Performance
 - IMAP destination: `APPEND` once + server-side `COPY`/`MULTIAPPEND` for messages with several

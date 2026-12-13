@@ -77,6 +77,9 @@
               <div class="test-result" data-import-files-status aria-live="polite"></div>
               <div data-import-files-list></div>
             </div>
+            {% for file in values.get('mail_source_kept_files', []) %}
+            <label class="check-field"><input type="checkbox" name="mail_source_kept_files" value="{{ file.path }}" checked><span>Uploaded earlier: {{ file.name }}</span></label>
+            {% endfor %}
           </div>
           {% endif %}
           <label class="check-field"><input type="checkbox" name="{{ kind }}_{{ side }}_insecure_tls" {% if values.get(kind ~ '_' ~ side ~ '_insecure_tls') %}checked{% endif %}><span>Allow self-signed TLS certificates</span></label>

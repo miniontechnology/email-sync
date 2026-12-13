@@ -410,6 +410,42 @@ def test_options_only_edit_keeps_ledger(tmp_path):
     assert store.ledger_counts(job_id, "mail") == {db.DONE: 1}
 
 
+def test_mbox_file_set_resets_ledger_but_name_edit_does_not(tmp_path):
+    _settings, store, manager = make_manager(tmp_path)
+    config = JobConfig(
+        "Takeout migration",
+        {
+            "mail": {
+                "source": Endpoint("mbox", files=["/imports/part_2.mbox", "/imports/part_1.mbox"]),
+                "dest": Endpoint(
+                    "imap",
+                    host="destination.example.test",
+                    username="alice",
+                    password="super-secret",
+                ),
+            },
+            "contacts": {"source": None, "dest": None},
+            "calendars": {"source": None, "dest": None},
+        },
+        Options(verify=False),
+    )
+    job_id = completed_job(manager, store, config)
+    store.ledger_mark(job_id, "mail", "message-1", db.DONE)
+
+    renamed = manager._load_config(store.get_job(job_id), resolve=False)
+    renamed.name = "Renamed Takeout"
+    manager.edit_job(job_id, renamed)
+    assert store.ledger_counts(job_id, "mail") == {db.DONE: 1}
+
+    changed_files = manager._load_config(store.get_job(job_id), resolve=False)
+    changed_files.endpoints["mail"]["source"].files = [
+        "/imports/part_1.mbox",
+        "/imports/part_3.mbox",
+    ]
+    assert manager.edit_job(job_id, changed_files, confirm_reset=True) == ["mail"]
+    assert store.ledger_counts(job_id, "mail") == {}
+
+
 def test_edit_job_requires_confirmation_and_resets_only_changed_kind(tmp_path):
     _settings, store, manager = make_manager(tmp_path)
     job_id = completed_job(manager, store, config_with_contacts())
