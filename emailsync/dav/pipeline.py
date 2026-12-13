@@ -391,9 +391,9 @@ class DavMigration:
                 return
             fingerprint = self._get_fingerprint(item)
             digest = source_hash or content_hash(item.data)
-            if settled_row and self._two_way_active and self._two_way_baseline:
+            if settled_row and self._two_way_active:
                 self.progress.update(scope.name, "already")
-                if settled_row["status"] == db.SKIPPED:
+                if self._two_way_baseline and settled_row["status"] == db.SKIPPED:
                     self._pair_for_indexed_item(source_key, item, indexed, digest)
                 return
             if settled_row:
@@ -608,9 +608,13 @@ class DavMigration:
                     source_key = f"{scope.name}|{item.uid}"
                     row = self.store.ledger_get_many(self.job_id, self.kind, [source_key]).get(source_key)
                     if row and row["status"] in db.SETTLED:
-                        if self._two_way_active and self._two_way_baseline:
+                        if self._two_way_active:
                             self.progress.update(scope.name, "already")
-                            if row["status"] == db.SKIPPED and item.uid in indexed["uids"]:
+                            if (
+                                self._two_way_baseline
+                                and row["status"] == db.SKIPPED
+                                and item.uid in indexed["uids"]
+                            ):
                                 self._pair_for_indexed_item(
                                     source_key, item, indexed, content_hash(item.data)
                                 )

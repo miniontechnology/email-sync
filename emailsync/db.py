@@ -589,6 +589,13 @@ class Store:
                 (name, json.dumps(config), time.time(), account_id),
             )
 
+    def update_account(self, account_id: int, name: str, config: dict, secrets_enc: str | None) -> None:
+        with self.write() as conn:
+            conn.execute(
+                "UPDATE accounts SET name=?, config_json=?, secrets_enc=?, updated_at=? WHERE id=?",
+                (name, json.dumps(config), secrets_enc, time.time(), account_id),
+            )
+
     def update_account_secrets(self, account_id: int, secrets_enc: str | None) -> None:
         with self.write() as conn:
             conn.execute(

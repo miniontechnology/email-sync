@@ -9,7 +9,7 @@
   <p>Changing the source or destination clears the copy records for: {{ kinds|join(", ") }}. Already-copied items will be matched against the destination again; nothing is deleted.</p>
 </div>
 <div class="form-actions">
-  <form method="post" action="/jobs/{{ job_id }}/edit/confirm">
+  <form method="post" action="/jobs/{{ job_id }}/edit/confirm"><input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}">
     <input type="hidden" name="token" value="{{ token }}">
     <button class="button primary" type="submit">Confirm and save</button>
   </form>

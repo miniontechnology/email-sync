@@ -60,7 +60,12 @@ class JmapDavDestination:
         return (CORE, self.capability, self.parse_capability)
 
     def connect(self):
-        self.client = JmapClient(self.endpoint).connect(self.capability)
+        client = JmapClient(self.endpoint)
+        try:
+            self.client = client.connect(self.capability)
+        except BaseException:
+            client.close()
+            raise
         if self.parse_capability not in self.client.session.get("capabilities", {}):
             raise PermanentError(
                 f"JMAP server cannot import vCard/iCalendar data (missing {self.parse_capability}); "
@@ -152,6 +157,7 @@ class JmapDavDestination:
                             "filter": query_filter,
                             "position": position,
                             "limit": page_size,
+                            "calculateTotal": True,
                         },
                         "q",
                     ],
@@ -188,9 +194,12 @@ class JmapDavDestination:
                     ]
                     fingerprint = contact_fingerprint(full_name, addresses)
                 items.append(DavItem(str(uid), b"", fingerprint, ref=str(row.get("id") or "")))
-            if len(ids) < page_size:
+            if not ids:
                 return items
             position += len(ids)
+            total = response[0][1].get("total")
+            if isinstance(total, int) and position >= total:
+                return items
 
     def put(self, collection, filename, data):
         content_type = "text/vcard" if self.kind == "contacts" else "text/calendar"

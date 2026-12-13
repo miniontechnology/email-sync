@@ -9,7 +9,7 @@
 {% if result %}<div class="alert success">{{ result }}</div>{% endif %}
 {% if error %}<div class="alert error">{{ error }}</div>{% endif %}
 {% if notices %}<div class="alert success">{% for notice in notices %}<p>{{ notice }}</p>{% endfor %}</div>{% endif %}
-<form action="/settings/notifications" method="post" class="form-stack">
+<form action="/settings/notifications" method="post" class="form-stack"><input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}">
   <section class="panel">
     <div class="section-heading"><div><h2>General</h2><p>Used for links to migration pages in notifications.</p></div></div>
     <label class="field"><span>Application base URL {% if 'base_url' in env_fields %}<small class="muted">set by environment</small>{% endif %}</span><input name="base_url" value="{{ values.base_url }}" {% if 'base_url' in env_fields %}readonly{% endif %} placeholder="https://sync.example.com"></label>

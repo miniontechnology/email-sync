@@ -393,7 +393,10 @@ def test_edit_job_keeps_blank_password_for_same_server_and_rejects_changed_serve
 
     changed = mail_config(password="")
     changed.endpoints["mail"]["source"].host = "different.example"
-    with pytest.raises(ValueError, match="enter the password again because the server or username changed"):
+    with pytest.raises(
+        ValueError,
+        match="enter the password again because the server, username or connection security changed",
+    ):
         manager.edit_job(job_id, changed)
 
 
@@ -824,6 +827,72 @@ def test_api_test_lists_jmap_dav_destination_collections(tmp_path, monkeypatch):
         )
     assert response.status_code == 200
     assert response.json()["folders"] == [{"source": "Default", "target": "address-book-1"}]
+
+
+@pytest.mark.parametrize("path", ("/api/test", "/api/collections"))
+def test_unsaved_contacts_jmap_destination_inherits_mail_settings(tmp_path, monkeypatch, path):
+    captured = []
+
+    class FakeJmapDestination:
+        collections = [{"displayname": "Default", "id": "address-book-1"}]
+
+        def __init__(self, endpoint, _kind):
+            captured.append(endpoint)
+
+        def connect(self):
+            return self
+
+        def close(self):
+            return None
+
+    class FakeDavClient:
+        def __init__(self, _endpoint, _protocol):
+            pass
+
+        def discover(self):
+            return "home", [{"href": "source-book", "displayname": "Source"}]
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr("emailsync.web.app.JmapDavDestination", FakeJmapDestination)
+    if path == "/api/collections":
+        monkeypatch.setattr("emailsync.web.app.DavClient", FakeDavClient)
+    settings, store, manager = make_manager(tmp_path)
+    payload = {
+        "kind": "contacts",
+        "mail_endpoints": {
+            "dest": {
+                "type": "jmap",
+                "url": "https://mail.example.test",
+                "username": "  alice  ",
+                "token": "mail-token",
+            }
+        },
+    }
+    if path == "/api/test":
+        payload.update(
+            {
+                "side": "dest",
+                "endpoint": {"type": "jmap", "url": "", "username": "", "password": ""},
+            }
+        )
+    else:
+        payload.update(
+            {
+                "source": {"type": "carddav", "url": "https://contacts.example.test"},
+                "dest": {"type": "jmap", "url": "", "username": "", "password": ""},
+            }
+        )
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        response = client.post(path, json=payload)
+
+    assert response.status_code == 200
+    assert captured[0].url == "https://mail.example.test"
+    assert captured[0].username == "alice"
+    assert captured[0].password == ""
+    assert captured[0].token == "mail-token"
 
 
 def test_api_folders_returns_rows_and_destination_names(tmp_path, monkeypatch):
@@ -1666,6 +1735,74 @@ def test_api_test_fills_saved_password_for_matching_job_endpoint(tmp_path, monke
 
     assert response.status_code == 200
     assert tested[0].password == "super-secret"
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("security", "none"), ("security", "starttls"), ("port", 143), ("insecure_tls", True)],
+)
+def test_edit_job_rejects_saved_password_after_transport_downgrade(tmp_path, field, value):
+    _settings, store, manager = make_manager(tmp_path)
+    job_id = completed_job(manager, store, mail_config())
+
+    changed = mail_config(password="")
+    setattr(changed.endpoints["mail"]["source"], field, value)
+    with pytest.raises(ValueError, match="connection security changed"):
+        manager.edit_job(job_id, changed)
+    saved = manager._load_config(store.get_job(job_id), resolve=False)
+    assert saved.endpoints["mail"]["source"].security == "ssl"
+
+
+def test_edit_job_keeps_saved_password_when_default_port_is_made_explicit(tmp_path):
+    _settings, store, manager = make_manager(tmp_path)
+    job_id = completed_job(manager, store, mail_config())
+
+    changed = mail_config(password="")
+    changed.endpoints["mail"]["source"].port = 993
+    assert manager.edit_job(job_id, changed) == []
+    saved = manager._load_config(store.get_job(job_id), resolve=False)
+    assert saved.endpoints["mail"]["source"].password == "super-secret"
+
+
+def test_edit_job_accepts_new_password_with_transport_change(tmp_path):
+    _settings, store, manager = make_manager(tmp_path)
+    job_id = completed_job(manager, store, mail_config())
+
+    changed = mail_config(password="replacement")
+    changed.endpoints["mail"]["source"].security = "starttls"
+    assert manager.edit_job(job_id, changed) == []
+    saved = manager._load_config(store.get_job(job_id), resolve=False)
+    assert saved.endpoints["mail"]["source"].password == "replacement"
+
+
+def test_edit_job_rejects_saved_password_after_url_path_case_change(tmp_path):
+    _settings, store, manager = make_manager(tmp_path)
+    config = mail_config()
+    config.endpoints["mail"]["dest"].url = "https://mail.example.com/Alice"
+    job_id = completed_job(manager, store, config)
+
+    same = mail_config(password="")
+    same.endpoints["mail"]["dest"].url = "https://MAIL.example.com/Alice/"
+    assert manager.edit_job(job_id, same) == []
+
+    changed = mail_config(password="")
+    changed.endpoints["mail"]["dest"].url = "https://mail.example.com/alice"
+    with pytest.raises(ValueError, match="enter the password again"):
+        manager.edit_job(job_id, changed)
+
+
+def test_url_key_keeps_path_case_but_tolerates_schemeless_and_malformed_urls():
+    from emailsync.jobs.manager import url_key
+
+    assert url_key("https://Mail.Example.com/Alice/") == url_key("https://mail.example.com/Alice")
+    assert url_key("HTTPS://mail.example.com") != url_key("mail.example.com")
+    assert url_key("https://mail.example.com/Alice") != url_key("https://mail.example.com/alice")
+    assert url_key("Mail.Example.com/dav") == url_key("mail.example.com/dav/")
+    assert url_key("mail.example.com/Dav") != url_key("mail.example.com/dav")
+    assert url_key("mail.example.com/dav#section") != url_key("https://mail.example.com/dav")
+    assert url_key("mail.example.com/dav") == url_key("https://mail.example.com/dav")
+    assert url_key("") == url_key(None)
+    assert url_key("https://[::1") == url_key("https://[::1")
 
 
 def test_endpoint_apis_reject_file_paths_outside_uploads(tmp_path, monkeypatch):

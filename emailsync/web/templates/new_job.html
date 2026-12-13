@@ -10,7 +10,7 @@
 {% if errors %}
 <div class="alert error"><strong>Please review these details</strong><ul>{% for error in errors %}<li>{{ error }}</li>{% endfor %}</ul></div>
 {% endif %}
-<form action="{{ form_action }}" method="post" enctype="multipart/form-data" class="form-stack" {% if editing %}data-job-id="{{ job_id }}"{% endif %}>
+<form action="{{ form_action }}" method="post" enctype="multipart/form-data" class="form-stack" {% if editing %}data-job-id="{{ job_id }}"{% endif %}><input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}">
   <section class="panel">
     <div class="section-heading"><div><h2>Basics</h2><p>Name this migration so it’s easy to find later.</p></div></div>
     <label class="field narrow"><span>Migration name</span><input name="name" required value="{{ values.get('name','') }}" placeholder="Gmail to Stalwart"></label>

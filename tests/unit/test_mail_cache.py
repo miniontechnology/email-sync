@@ -395,7 +395,7 @@ class FakeJmap:
     def email_state(self):
         return self.state
 
-    def iter_email_index(self):
+    def iter_email_index(self, page=None, *, on_restart=None):
         self.full_reads += 1
         yield from self.items.values()
 
