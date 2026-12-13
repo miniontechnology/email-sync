@@ -1,6 +1,5 @@
 """DAV and Takeout-file sources for contacts and calendars."""
 
-import os
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -104,9 +103,11 @@ class DavSource:
 MAX_TAKEOUT_ENTRY_BYTES = 200 * 1024 * 1024
 MAX_TAKEOUT_TOTAL_BYTES = 500 * 1024 * 1024
 MAX_TAKEOUT_ENTRIES = 10_000
+MAX_ZIP_ENTRIES = 100_000
+ZIP_METHODS = (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
 
 
-class TakeoutLimitError(ValueError):
+class TakeoutFileError(ValueError):
     pass
 
 
@@ -121,50 +122,79 @@ class _ReadBudget:
 
     def reserve(self, label: str, size: int):
         if size > MAX_TAKEOUT_ENTRY_BYTES:
-            raise TakeoutLimitError(
+            raise TakeoutFileError(
                 f"{label} is larger than the {_megabytes(MAX_TAKEOUT_ENTRY_BYTES)} limit per file"
             )
         self.entries += 1
         if self.entries > MAX_TAKEOUT_ENTRIES:
-            raise TakeoutLimitError(f"Takeout files contain more than {MAX_TAKEOUT_ENTRIES} files to import")
+            raise TakeoutFileError(f"Takeout files contain more than {MAX_TAKEOUT_ENTRIES} files to import")
         self.total += size
         if self.total > MAX_TAKEOUT_TOTAL_BYTES:
-            raise TakeoutLimitError(
+            raise TakeoutFileError(
                 f"Takeout files expand to more than the {_megabytes(MAX_TAKEOUT_TOTAL_BYTES)} total limit"
             )
 
 
-def _read_limited(handle, label: str, declared: int) -> bytes:
-    data = handle.read(declared + 1)
-    if len(data) > declared:
-        raise TakeoutLimitError(f"{label} is larger than its recorded size")
-    return data
+def _open_zip(handle, name: str) -> zipfile.ZipFile:
+    try:
+        end_record = zipfile._EndRecData(handle)
+        if end_record is None:
+            raise zipfile.BadZipFile(name)
+        if end_record[zipfile._ECD_ENTRIES_TOTAL] > MAX_ZIP_ENTRIES:
+            raise TakeoutFileError(f"{name} contains more than {MAX_ZIP_ENTRIES} entries")
+        return zipfile.ZipFile(handle)
+    except zipfile.BadZipFile as exc:
+        raise TakeoutFileError(f"{name} is not a valid zip file") from exc
 
 
-def _file_collections(paths: list[str], kind: str):
+def _takeout_entries(paths: list[str], kind: str):
+    """Yield every importable Takeout file after checking its recorded size, without reading it."""
     wanted = ".vcf" if kind == "contacts" else ".ics"
     budget = _ReadBudget()
     for path in paths:
         source = Path(path)
         if source.suffix.lower() == ".zip":
-            with zipfile.ZipFile(source) as archive:
-                grouped = {}
+            with source.open("rb") as handle, _open_zip(handle, source.name) as archive:
                 for info in archive.infolist():
-                    name = info.filename
-                    if info.is_dir() or Path(name).suffix.lower() != wanted:
+                    if info.is_dir() or Path(info.filename).suffix.lower() != wanted:
                         continue
-                    label = f"{source.name}: {name}"
+                    label = f"{source.name}: {info.filename}"
+                    if info.compress_type not in ZIP_METHODS:
+                        raise TakeoutFileError(f"{label} uses an unsupported zip compression method")
                     budget.reserve(label, info.file_size)
-                    with archive.open(info) as handle:
-                        data = _read_limited(handle, label, info.file_size)
-                    grouped.setdefault(Path(name).stem, []).append((Path(name).name, data))
-                yield from grouped.items()
+                    yield source, archive, info, label, info.file_size
         elif source.suffix.lower() == wanted:
+            size = source.stat().st_size
+            budget.reserve(source.name, size)
+            yield source, None, None, source.name, size
+
+
+def check_takeout_files(paths: list[str], kind: str):
+    for _entry in _takeout_entries(paths, kind):
+        pass
+
+
+def _read_limited(handle, label: str, declared: int) -> bytes:
+    data = handle.read(declared + 1)
+    if len(data) > declared:
+        raise TakeoutFileError(f"{label} is larger than its recorded size")
+    return data
+
+
+def _file_collections(paths: list[str], kind: str):
+    collections = {}
+    for source, archive, info, label, size in _takeout_entries(paths, kind):
+        if archive is None:
             with source.open("rb") as handle:
-                size = os.fstat(handle.fileno()).st_size
-                budget.reserve(source.name, size)
-                data = _read_limited(handle, source.name, size)
-            yield source.stem, [(source.name, data)]
+                data = _read_limited(handle, label, size)
+            collections.setdefault((str(source), source.stem), []).append((source.name, data))
+            continue
+        with archive.open(info) as handle:
+            data = _read_limited(handle, label, size)
+        name = Path(info.filename)
+        collections.setdefault((str(source), name.stem), []).append((name.name, data))
+    for (_source, stem), files in collections.items():
+        yield stem, files
 
 
 def _decode_objects(data: str | bytes, kind: str):

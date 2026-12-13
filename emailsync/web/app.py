@@ -26,7 +26,7 @@ from emailsync.connectors.dav import DavClient
 from emailsync.crypto import SecretBox
 from emailsync.dav.collections import collection_rows
 from emailsync.dav.jmap_dest import JmapDavDestination
-from emailsync.dav.source import DavSource
+from emailsync.dav.source import DavSource, check_takeout_files
 from emailsync.db import Store
 from emailsync.jobs.manager import JobManager, ResetConfirmationRequired, merge_saved_settings
 from emailsync.mail.dest import make_dest
@@ -385,6 +385,8 @@ def _endpoint_from_form(
                 continue
     if previous_files and not files:
         files.extend(previous_files)
+    if kind in ("contacts", "calendars") and endpoint_type == "file":
+        check_takeout_files(files, kind)
     username = str(form.get(prefix + "username") or "").strip()
     password = str(form.get(prefix + "password") or "")
     if (
