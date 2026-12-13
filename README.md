@@ -6,7 +6,7 @@ the browser, and can be paused, resumed, and retried.
 
 Supported sources and destinations:
 
-- Mail: generic IMAP, Gmail over IMAP, and JMAP destinations.
+- Mail: generic IMAP, Gmail over IMAP, Google Takeout mbox files, and JMAP destinations.
 - Contacts: CardDAV, JMAP destinations, and vCard files.
 - Calendars: CalDAV, JMAP destinations, and iCalendar files.
 - Takeout `.zip` archives containing `.vcf` or `.ics` files are supported.
@@ -87,6 +87,28 @@ Gmail settings.
 Google Account app passwords and Google Takeout exports remain supported alternatives. App
 passwords can be used for Gmail IMAP; Takeout `.vcf`, `.ics`, or `.zip` files can be used as
 contacts and calendar sources.
+
+## Google Takeout mail (mbox)
+
+Choose **Google Takeout (mbox)** as the mail source to import `.mbox`, `.zip`, `.tgz`, or
+`.tar.gz` exports into an IMAP or JMAP destination. This is a one-way migration. Uploaded archives
+are unpacked and indexed under the data directory; the original `.mbox` files are read in place.
+The label picker becomes available after a dry run has read the files once.
+
+For large exports, place the files in the project’s `import` directory and select them from the
+Import folder list in the migration form. Compose mounts it read-only at `/import`, and the
+container reads it as UID `10001`; the files and every parent directory must be readable/traversable
+by that UID. If you change the mount path, set `EMAIL_SYNC_IMPORT_DIR` and update the Compose bind
+mount target together. For example:
+
+```sh
+mkdir -p import
+chmod -R a+rX import
+```
+
+Chat exports are skipped. Gmail’s Spam and Trash labels are excluded unless their respective
+options are enabled. Mboxrd `>From` unescaping is not applied, and pause/cancel requests take effect
+after unpacking and indexing finish.
 
 ## Gmail to Stalwart
 

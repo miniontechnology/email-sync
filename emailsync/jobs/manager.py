@@ -1,5 +1,7 @@
 """Background job lifecycle and scheduling."""
 
+import functools
+import json
 import shutil
 import threading
 import time
@@ -12,6 +14,7 @@ from emailsync.config import Settings
 from emailsync.dav.pipeline import DavMigration
 from emailsync.jobs.control import RunControl, TaskResult
 from emailsync.mail.pipeline import MailMigration
+from emailsync.mail.source import make_source
 from emailsync.notify.dispatcher import NotificationService
 from emailsync.oauth import TokenManager
 from emailsync.options import JobConfig
@@ -62,7 +65,7 @@ def merge_saved_settings(config: JobConfig, old: JobConfig) -> list[str]:
             previous = old_pair.get(side)
             if endpoint is None or previous is None or endpoint.account_id is not None:
                 continue
-            if endpoint.type == "file":
+            if endpoint.type in ("file", "mbox"):
                 if not endpoint.files:
                     endpoint.files = list(previous.files)
                 continue
@@ -105,7 +108,7 @@ def _identity(endpoint):
         return None
     if endpoint.type == "file":
         return ("file",)
-    return (
+    identity = (
         endpoint.type,
         endpoint.account_id,
         endpoint.host.lower(),
@@ -113,6 +116,9 @@ def _identity(endpoint):
         endpoint.username.lower(),
         endpoint.url.rstrip("/").lower(),
     )
+    if endpoint.type == "mbox":
+        return (*identity, tuple(sorted(endpoint.files or [])))
+    return identity
 
 
 class JobManager:
@@ -210,6 +216,7 @@ class JobManager:
         return upload_dirs
 
     def _sweep_unreferenced_upload_dirs(self):
+        self._sweep_unreferenced_takeout_artifacts()
         upload_root = self.settings.uploads_dir.resolve()
         if not upload_root.is_dir():
             return
@@ -236,6 +243,163 @@ class JobManager:
                 if resolved not in referenced_children:
                     shutil.rmtree(resolved, ignore_errors=True)
             except (OSError, RuntimeError):
+                continue
+
+    def _sweep_unreferenced_takeout_artifacts(self):
+        from emailsync.mail.mbox import (
+            MBOX_FILE_SUFFIXES,
+            archive_key,
+            archive_lock_for,
+            extract_directory,
+            index_lock_for,
+            mbox_fingerprint,
+        )
+
+        data_root = self.settings.data_dir.resolve()
+        takeout_path = data_root / "takeout"
+        if takeout_path.is_symlink():
+            return
+        takeout_root = takeout_path.resolve()
+        try:
+            takeout_root.relative_to(data_root)
+        except ValueError:
+            return
+        if not takeout_root.is_dir():
+            return
+
+        referenced_extract = set()
+        referenced_indexes = set()
+        for job in self.store.list_jobs():
+            config = JobConfig.from_dict(job["config"])
+            endpoint = (config.endpoints.get("mail") or {}).get("source")
+            if not endpoint or endpoint.type != "mbox":
+                continue
+            for filename in endpoint.files:
+                path = Path(filename).expanduser()
+                try:
+                    if not path.is_file():
+                        continue
+                    resolved = path.resolve()
+                    lowered = resolved.name.lower()
+                    if lowered.endswith(".mbox"):
+                        referenced_indexes.add(mbox_fingerprint(resolved))
+                    elif lowered.endswith(MBOX_FILE_SUFFIXES[1:]):
+                        key = archive_key(resolved)
+                        referenced_extract.add(key)
+                        directory = extract_directory(takeout_root, key)
+                        extract_root = takeout_root / "extract"
+                        try:
+                            if (
+                                extract_root.is_symlink()
+                                or directory.is_symlink()
+                                or directory.resolve().parent != extract_root.resolve()
+                                or directory.resolve().parent.parent != takeout_root
+                            ):
+                                continue
+                        except (OSError, RuntimeError):
+                            continue
+                        marker = directory / "complete.json"
+                        if marker.is_symlink():
+                            continue
+                        try:
+                            names = json.loads(marker.read_text(encoding="utf-8")).get("files", [])
+                        except (OSError, ValueError, AttributeError):
+                            continue
+                        if not isinstance(names, list):
+                            continue
+                        root = directory.resolve()
+                        for name in names:
+                            if not isinstance(name, str) or Path(name).name != name:
+                                continue
+                            extracted = directory / name
+                            try:
+                                if (
+                                    not extracted.is_symlink()
+                                    and extracted.resolve().parent == root
+                                    and extracted.is_file()
+                                ):
+                                    referenced_indexes.add(mbox_fingerprint(extracted))
+                            except (OSError, RuntimeError):
+                                continue
+                except (OSError, RuntimeError, ValueError):
+                    continue
+
+        extract_root = takeout_root / "extract"
+        if extract_root.is_dir() and not extract_root.is_symlink():
+            try:
+                children = list(extract_root.iterdir())
+            except OSError:
+                children = []
+            for child in children:
+                key = child.name
+                if child.is_symlink():
+                    continue
+                try:
+                    resolved = child.resolve()
+                    if resolved.parent != extract_root.resolve() or not resolved.is_dir():
+                        continue
+                except (OSError, RuntimeError):
+                    continue
+                if key in referenced_extract:
+                    continue
+                lock = archive_lock_for(key)
+                if not lock.acquire(blocking=False):
+                    continue
+                try:
+                    shutil.rmtree(resolved, ignore_errors=True)
+                finally:
+                    lock.release()
+
+        index_root = takeout_root / "index"
+        if index_root.is_dir() and not index_root.is_symlink():
+            try:
+                indexes = list(index_root.glob("*.db"))
+            except OSError:
+                indexes = []
+            for index_path in indexes:
+                fingerprint = index_path.name.removesuffix(".db")
+                if fingerprint in referenced_indexes:
+                    continue
+                lock = index_lock_for(fingerprint)
+                if not lock.acquire(blocking=False):
+                    continue
+                try:
+                    index_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                finally:
+                    lock.release()
+
+        try:
+            partials = list(takeout_root.rglob("*.partial"))
+        except OSError:
+            partials = []
+        for partial in partials:
+            try:
+                resolved = partial.resolve()
+                resolved.relative_to(takeout_root)
+                if partial.is_symlink() or not partial.is_file():
+                    continue
+                relative = resolved.relative_to(takeout_root)
+                if relative.parts[:1] == ("extract",) and len(relative.parts) > 2:
+                    lock = archive_lock_for(relative.parts[1])
+                elif (
+                    relative.parts[:1] == ("index",)
+                    and len(relative.parts) == 2
+                    and relative.name.endswith(".db.partial")
+                ):
+                    lock = index_lock_for(relative.name.removesuffix(".db.partial"))
+                else:
+                    continue
+                if not lock.acquire(blocking=False):
+                    continue
+                try:
+                    partial.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                finally:
+                    lock.release()
+            except (OSError, RuntimeError, ValueError):
                 continue
 
     def _other_job_upload_dirs(self, job_id):
@@ -460,7 +624,12 @@ class JobManager:
             return self._log(job_id, level, message)
 
         if kind == "mail":
-            return self.mail_factory(self.store, job_id, config, control, log=log)
+            kwargs = {"log": log}
+            if self.mail_factory is MailMigration:
+                kwargs["source_factory"] = functools.partial(
+                    make_source, work_dir=self.settings.data_dir / "takeout"
+                )
+            return self.mail_factory(self.store, job_id, config, control, **kwargs)
         return self.dav_factory(self.store, job_id, kind, config, control, log=log)
 
     def _run_job(self, job_id):

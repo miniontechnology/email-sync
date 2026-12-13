@@ -30,7 +30,8 @@ from emailsync.dav.source import DavSource
 from emailsync.db import Store
 from emailsync.jobs.manager import JobManager, ResetConfirmationRequired, merge_saved_settings
 from emailsync.mail.dest import make_dest
-from emailsync.mail.folders import folder_rows, format_folder_map, parse_folder_map
+from emailsync.mail.folders import folder_rows, format_folder_map, mbox_label_rows, parse_folder_map
+from emailsync.mail.mbox import MBOX_FILE_SUFFIXES
 from emailsync.mail.source import make_source
 from emailsync.notify.settings import (
     environment_overrides,
@@ -80,9 +81,10 @@ def _format_job(job, store=None):
     }
 
 
-def _config_to_values(public_config):
+def _config_to_values(public_config, import_dir=None):
     values = {"name": public_config.get("name", "")}
     endpoints = public_config.get("endpoints") or {}
+    import_root = Path(import_dir).expanduser().resolve() if import_dir is not None else None
     endpoint_fields = ("type", "account_id", "host", "port", "security", "url", "username")
     for kind in ("mail", "contacts", "calendars"):
         pair = endpoints.get(kind) or {}
@@ -97,6 +99,21 @@ def _config_to_values(public_config):
             values[prefix + "files_existing"] = ", ".join(
                 Path(filename).name for filename in endpoint.get("files") or []
             )
+            if kind == "mail" and side == "source" and endpoint.get("type") == "mbox":
+                files = endpoint.get("files") or []
+                if import_root is None:
+                    values[prefix + "import_files"] = files
+                else:
+                    import_files = []
+                    kept_files = []
+                    for filename in files:
+                        try:
+                            Path(filename).expanduser().resolve().relative_to(import_root)
+                            import_files.append(filename)
+                        except (OSError, RuntimeError, ValueError):
+                            kept_files.append({"path": filename, "name": Path(filename).name})
+                    values[prefix + "import_files"] = import_files
+                    values[prefix + "kept_files"] = kept_files
 
     options = Options.from_dict(public_config.get("options"))
     values.update(
@@ -256,12 +273,22 @@ def _notification_settings_from_form(form, store, secretbox, env_fields):
 
 
 def _safe_form_values(form):
-    return {
+    values = {
         key: value
         for key, value in form.items()
         if not key.endswith(("_password", "_token", "_client_secret"))
         and not isinstance(value, StarletteUploadFile)
     }
+    if hasattr(form, "getlist"):
+        selected = form.getlist("mail_source_import_files")
+        if selected:
+            values["mail_source_import_files"] = selected
+        kept = form.getlist("mail_source_kept_files")
+        if kept:
+            values["mail_source_kept_files"] = [
+                {"path": str(path), "name": Path(str(path)).name} for path in kept
+            ]
+    return values
 
 
 def _reauth_account_id(job, store):
@@ -290,28 +317,60 @@ def _progress(tasks):
 
 
 def _endpoint_from_form(
-    form, kind, side, uploads_dir, mail_endpoint=None, upload_dirs=None, inherit_mail_credentials=True
+    form,
+    kind,
+    side,
+    uploads_dir,
+    mail_endpoint=None,
+    upload_dirs=None,
+    inherit_mail_credentials=True,
+    import_dir=None,
+    previous_endpoint=None,
 ):
     prefix = f"{kind}_{side}_"
     endpoint_type = str(form.get(prefix + "type") or "").strip()
     if endpoint_type in ("", "none"):
         return None
     files = []
+    previous_files = (
+        list(previous_endpoint.files or [])
+        if kind == "mail" and side == "source" and endpoint_type == "mbox" and previous_endpoint
+        else []
+    )
+    for value in form.getlist(prefix + "kept_files"):
+        value = str(value)
+        if value in previous_files and value not in files:
+            files.append(value)
     upload = form.getlist(prefix + "files")
     for item in upload:
         if not isinstance(item, StarletteUploadFile) or not item.filename:
             continue
-        extension = Path(item.filename).suffix.lower()
-        if extension not in (".vcf", ".ics", ".zip"):
+        allowed_suffixes = MBOX_FILE_SUFFIXES if kind == "mail" else (".vcf", ".ics", ".zip")
+        filename = Path(item.filename).name
+        if not filename.lower().endswith(allowed_suffixes):
             continue
         directory = uploads_dir / str(uuid.uuid4())
         directory.mkdir(parents=True, exist_ok=True)
         if upload_dirs is not None:
             upload_dirs.add(directory)
-        path = directory / (Path(item.filename).name or "upload")
+        path = directory / (filename or "upload")
         with path.open("wb") as output:
             shutil.copyfileobj(item.file, output)
         files.append(str(path))
+    if kind == "mail" and side == "source" and endpoint_type == "mbox" and import_dir is not None:
+        import_root = Path(import_dir).expanduser().resolve()
+        for value in form.getlist(prefix + "import_files"):
+            try:
+                path = Path(str(value)).expanduser().resolve()
+                path.relative_to(import_root)
+                if path.is_file() and path.name.lower().endswith(MBOX_FILE_SUFFIXES):
+                    filename = str(path)
+                    if filename not in files:
+                        files.append(filename)
+            except (OSError, RuntimeError, ValueError):
+                continue
+    if previous_files and not files:
+        files.extend(previous_files)
     username = str(form.get(prefix + "username") or "").strip()
     password = str(form.get(prefix + "password") or "")
     if (
@@ -331,6 +390,7 @@ def _endpoint_from_form(
         url = url or mail_endpoint.url
         if inherit_mail_credentials and not password:
             token = token or mail_endpoint.token
+    files = list(dict.fromkeys(files))
     return Endpoint(
         type=endpoint_type,
         account_id=account_id,
@@ -346,7 +406,9 @@ def _endpoint_from_form(
     )
 
 
-async def _build_config(request, settings, upload_dirs=None, inherit_mail_credentials=True):
+async def _build_config(
+    request, settings, upload_dirs=None, inherit_mail_credentials=True, previous_config=None
+):
     form = await request.form()
     upload_dir = settings.uploads_dir
     upload_dirs = upload_dirs if upload_dirs is not None else set()
@@ -354,6 +416,7 @@ async def _build_config(request, settings, upload_dirs=None, inherit_mail_creden
     for kind in endpoints:
         for side in ("source", "dest"):
             mail_endpoint = endpoints["mail"][side] if kind != "mail" else None
+            previous_pair = previous_config.endpoints.get(kind, {}) if previous_config else {}
             endpoints[kind][side] = _endpoint_from_form(
                 form,
                 kind,
@@ -362,7 +425,18 @@ async def _build_config(request, settings, upload_dirs=None, inherit_mail_creden
                 mail_endpoint,
                 upload_dirs,
                 inherit_mail_credentials=inherit_mail_credentials,
+                import_dir=settings.import_dir,
+                previous_endpoint=previous_pair.get(side),
             )
+    sync_interval_minutes = int(form.get("sync_interval_minutes") or 0)
+    mail_source = endpoints["mail"]["source"]
+    other_sources = [endpoints[kind]["source"] for kind in ("contacts", "calendars")]
+    if (
+        mail_source
+        and mail_source.type == "mbox"
+        and all(source is None or source.type == "file" for source in other_sources)
+    ):
+        sync_interval_minutes = 0
     options = Options(
         workers=int(form.get("workers") or 4),
         dedup_scope=str(form.get("dedup_scope") or "folder"),
@@ -389,7 +463,7 @@ async def _build_config(request, settings, upload_dirs=None, inherit_mail_creden
         sync_flags_labels=bool(form.get("sync_flags_labels")),
         remove_stale_labels=bool(form.get("remove_stale_labels")),
         update_changed_items=bool(form.get("update_changed_items")),
-        sync_interval_minutes=int(form.get("sync_interval_minutes") or 0),
+        sync_interval_minutes=sync_interval_minutes,
         full_check_hours=int(form.get("full_check_hours") or 24),
         notify=bool(form.get("notify")),
         two_way=bool(form.get("two_way")),
@@ -524,7 +598,7 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
             name="new_job.html",
             context={
                 "errors": [],
-                "values": _config_to_values(job["config"]),
+                "values": _config_to_values(job["config"], settings.import_dir),
                 "accounts": store.list_accounts(),
                 "editing": True,
                 "form_action": f"/jobs/{job_id}/edit",
@@ -539,6 +613,10 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
         values = {}
         form = await request.form()
         values = _safe_form_values(form)
+        saved_job = store.get_job(job_id)
+        if not saved_job:
+            return HTMLResponse("Job not found", status_code=404)
+        previous_config = manager._load_config(saved_job, resolve=False)
         context = {
             "accounts": store.list_accounts(),
             "editing": True,
@@ -547,7 +625,11 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
         }
         try:
             config, values, _upload_dirs = await _build_config(
-                request, settings, upload_dirs, inherit_mail_credentials=False
+                request,
+                settings,
+                upload_dirs,
+                inherit_mail_credentials=False,
+                previous_config=previous_config,
             )
             form = await request.form()
             then_run = bool(form.get("then_run"))
@@ -615,7 +697,7 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                 name="new_job.html",
                 context={
                     "errors": [str(exc)],
-                    "values": _config_to_values(pending.config.split()[0]),
+                    "values": _config_to_values(pending.config.split()[0], settings.import_dir),
                     "accounts": store.list_accounts(),
                     "editing": True,
                     "form_action": f"/jobs/{job_id}/edit",
@@ -875,11 +957,31 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
         except Exception as exc:
             return {"ok": False, "detail": str(exc), "folders": []}
 
+    @app.get("/api/import-files")
+    async def api_import_files():
+        import_root = settings.import_dir.expanduser().resolve()
+        if not import_root.is_dir():
+            return {"ok": False, "detail": "No import folder is mounted at /import."}
+        files = []
+        try:
+            for path in import_root.rglob("*"):
+                try:
+                    resolved = path.resolve()
+                    name = resolved.relative_to(import_root).as_posix()
+                    if resolved.is_file() and resolved.name.lower().endswith(MBOX_FILE_SUFFIXES):
+                        files.append({"path": str(resolved), "name": name, "size": resolved.stat().st_size})
+                except (OSError, RuntimeError, ValueError):
+                    continue
+        except OSError:
+            return {"ok": False, "detail": "No import folder is mounted at /import."}
+        files.sort(key=lambda item: item["name"].casefold())
+        return {"ok": True, "files": files}
+
     @app.post("/api/folders")
     async def api_folders(request: Request):
         body = await request.json()
         raw_source = body.get("source")
-        gmail = bool(isinstance(raw_source, dict) and raw_source.get("type") == "gmail")
+        gmail = bool(isinstance(raw_source, dict) and raw_source.get("type") in ("gmail", "mbox"))
         empty_response = {
             "ok": False,
             "detail": "",
@@ -892,19 +994,47 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
             source_endpoint, options = _resolve_request_endpoint(body, "source", "mail", "source")
             if source_endpoint is None:
                 return {**empty_response, "detail": "Source endpoint is not configured."}
-            if source_endpoint.type not in ("imap", "gmail"):
-                return {**empty_response, "detail": "Source must be IMAP or Gmail."}
-            gmail = source_endpoint.type == "gmail"
+            if source_endpoint.type == "mbox":
+                gmail = True
+                if not source_endpoint.files:
+                    return {
+                        **empty_response,
+                        "gmail": True,
+                        "detail": "Save the migration first to pick from uploaded files.",
+                    }
 
-            def discover_source_folders():
-                source = make_source(source_endpoint, options)
-                try:
-                    source.connect()
-                    return folder_rows(source.folders(), options, gmail=gmail)
-                finally:
-                    source.close()
+                def discover_mbox_labels():
+                    source = make_source(source_endpoint, options, work_dir=settings.data_dir / "takeout")
+                    try:
+                        return source.labels()
+                    finally:
+                        source.close()
 
-            rows = await asyncio.to_thread(discover_source_folders)
+                labels = await asyncio.to_thread(discover_mbox_labels)
+                if labels is None:
+                    return {
+                        **empty_response,
+                        "gmail": True,
+                        "detail": (
+                            "Labels are listed after the file has been read once. "
+                            "Start a dry run, then load labels again."
+                        ),
+                    }
+                rows = mbox_label_rows(labels, options)
+            elif source_endpoint.type in ("imap", "gmail"):
+                gmail = source_endpoint.type == "gmail"
+
+                def discover_source_folders():
+                    source = make_source(source_endpoint, options)
+                    try:
+                        source.connect()
+                        return folder_rows(source.folders(), options, gmail=gmail)
+                    finally:
+                        source.close()
+
+                rows = await asyncio.to_thread(discover_source_folders)
+            else:
+                return {**empty_response, "detail": "Source must be IMAP, Gmail, or Takeout mbox."}
         except Exception as exc:
             return {**empty_response, "detail": str(exc), "gmail": gmail}
 

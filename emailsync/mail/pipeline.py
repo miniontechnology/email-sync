@@ -193,6 +193,8 @@ class MailMigration:
             "insecure_tls": bool(endpoint.insecure_tls),
             "username": endpoint.username,
         }
+        if endpoint.type == "mbox":
+            identity["files"] = sorted(endpoint.files)
         if endpoint.type == "jmap":
             url = str(endpoint.url or "").strip()
             if url and not url.startswith(("http://", "https://")):
@@ -772,6 +774,10 @@ class MailMigration:
         self.progress.flush(force=True)
         self._prepare_mail_cache_identity()
         self._coordinator_source = self.source_factory(self.config.endpoints["mail"]["source"], self.options)
+        if hasattr(self._coordinator_source, "on_status"):
+            self._coordinator_source.on_status = self.progress.set_message
+        if hasattr(self._coordinator_source, "on_log"):
+            self._coordinator_source.on_log = self._say
         self._coordinator_dest = self.dest_factory(self.config.endpoints["mail"]["dest"], self.options)
         unsupported_fallback_logged = set()
 

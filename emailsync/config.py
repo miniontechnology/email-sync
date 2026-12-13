@@ -16,6 +16,7 @@ class Settings:
     max_concurrent_jobs: int
     auto_resume: bool
     log_level: str
+    import_dir: Path = Path("/import")
 
     @property
     def db_path(self) -> Path:
@@ -33,4 +34,5 @@ def load_settings() -> Settings:
         max_concurrent_jobs=int(os.environ.get("EMAIL_SYNC_MAX_CONCURRENT_JOBS", "4")),
         auto_resume=_bool(os.environ.get("EMAIL_SYNC_AUTO_RESUME"), True),
         log_level=os.environ.get("EMAIL_SYNC_LOG_LEVEL", "INFO"),
+        import_dir=Path(os.environ.get("EMAIL_SYNC_IMPORT_DIR", "/import")),
     )
