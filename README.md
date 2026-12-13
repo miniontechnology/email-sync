@@ -27,10 +27,13 @@ On an x86 Synology NAS with Container Manager / Docker Compose:
 
    ```dotenv
    EMAIL_SYNC_SECRET_KEY=replace-with-a-long-random-value
+   EMAIL_SYNC_PASSWORD=choose-a-web-ui-password
    ```
 
    Generate a value with a password manager or `openssl rand -hex 32`. Keep this value safe:
-   it is used to encrypt saved endpoint credentials.
+   it is used to encrypt saved endpoint credentials. `EMAIL_SYNC_PASSWORD` protects the web UI;
+   when it is not set, a random password is generated on first start and saved as
+   `admin-password` in the data volume (the startup log names the file).
 3. Start the application with the published image:
 
    ```sh
@@ -40,7 +43,9 @@ On an x86 Synology NAS with Container Manager / Docker Compose:
 
    To upgrade later, run the same two commands. Use `docker compose up -d --build` instead to
    build from a local checkout.
-4. Open `http://<nas-address>:8080`.
+4. Open `http://<nas-address>:8080` and sign in with the web UI password. The UI serves plain
+   HTTP; to keep passwords off the LAN in clear text, put it behind an HTTPS reverse proxy
+   (for example the Synology reverse proxy) that preserves the `Host` header.
 
 The named `email-sync-data` volume stores the SQLite database, encryption key when no key was
 configured, and any uploaded Takeout files. Back this volume up before upgrading or moving hosts.
@@ -184,6 +189,7 @@ destination server.
 | --- | --- | --- |
 | `EMAIL_SYNC_DATA_DIR` | `/data` | Persistent database, key, and uploads directory |
 | `EMAIL_SYNC_SECRET_KEY` | generated key file | Stable secret used to encrypt stored credentials |
+| `EMAIL_SYNC_PASSWORD` | generated `admin-password` file | Password for signing in to the web UI; changing it signs out existing sessions |
 | `EMAIL_SYNC_MAX_CONCURRENT_JOBS` | `4` | Maximum number of jobs running at once |
 | `EMAIL_SYNC_AUTO_RESUME` | `true` | Resume queued/running jobs after a process restart |
 | `EMAIL_SYNC_LOG_LEVEL` | `INFO` | Application log level |

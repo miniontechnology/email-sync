@@ -2,10 +2,12 @@ import json
 import sqlite3
 
 from emailsync import db
+from emailsync.dav.pipeline import DavMigration
 from emailsync.dav.source import DavItem, DavScope, _decode_objects
 from emailsync.dav.twoway import DavTwoWayReconciler
 from emailsync.dav.vobjects import content_hash
 from emailsync.errors import PermanentError
+from emailsync.jobs.control import RunControl
 from emailsync.options import Endpoint, JobConfig, Options
 
 
@@ -78,6 +80,12 @@ class _FakeSource:
         self.put_calls = []
         self.update_calls = []
         self.delete_calls = []
+
+    def connect(self):
+        return self
+
+    def close(self):
+        pass
 
     def scopes(self):
         return list(self.scopes_list)
@@ -157,6 +165,14 @@ class _FakeDest:
         self.put_calls = []
         self.update_calls = []
         self.delete_calls = []
+        self.direct = False
+        self.home = ""
+
+    def connect(self):
+        return self
+
+    def close(self):
+        pass
 
     def items(self, collection, strict=False):
         return list(self.destination.get(collection["href"], []))
@@ -261,6 +277,23 @@ def _reconciler(
         control=control,
     )
     return reconciler, source, dest, progress, log_entries
+
+
+def _initial_baseline_migration(store, job_id, source, dest):
+    config = _config(
+        contacts_source=Endpoint("carddav", url="https://source"),
+        contacts_dest=Endpoint("carddav", url="https://dest"),
+    )
+    config.options.verify = False
+    return DavMigration(
+        store,
+        job_id,
+        "contacts",
+        config,
+        RunControl(),
+        source_factory=lambda _endpoint, _kind: source,
+        dest_factory=lambda _endpoint, _kind: dest,
+    ).run()
 
 
 def _skip_retry_call(connection, call_number):
@@ -500,6 +533,71 @@ def test_incomplete_snapshot_retries_dav_baseline_next_run(tmp_path):
 
     pair = store.dav_pairs_get_all(job_id, "contacts")["Default|person-1"]
     assert pair["state"] == "synced"
+    assert store.get_task_baseline(job_id, "contacts") is not None
+
+
+def test_initial_two_way_baseline_does_not_overwrite_settled_destination_edits(tmp_path):
+    store = db.Store(tmp_path / "initial-baseline-edit.db")
+    job_id = store.create_job("DAV", {}, None)
+    original = _contact("person-1", "Original")
+    source_item = _contact("person-1", "Source edit")
+    destination_item = _with_ref(
+        _contact("person-1", "Destination edit"),
+        "dest:Default/person-1.vcf",
+        '"destination-edit"',
+    )
+    source = _FakeSource("contacts", {"Default": [source_item]})
+    dest = _FakeDest("contacts", {"dest:Default": [destination_item]})
+    store.ledger_mark(
+        job_id,
+        "contacts",
+        "Default|person-1",
+        db.DONE,
+        match_key="person-1",
+        info=json.dumps({"fp": original.fingerprint, "hash": content_hash(original.data)}),
+    )
+
+    result = _initial_baseline_migration(store, job_id, source, dest)
+
+    assert result.status == "completed"
+    assert dest.destination["dest:Default"][0].data == destination_item.data
+    assert dest.update_calls == []
+    assert store.get_task_baseline(job_id, "contacts") is not None
+
+
+def test_initial_two_way_baseline_retry_does_not_overwrite_settled_item(tmp_path):
+    store = db.Store(tmp_path / "deferred-initial-baseline.db")
+    job_id = store.create_job("DAV", {}, None)
+    original = _contact("person-1", "Original")
+    source_item = _contact("person-1", "Source edit")
+    destination_item = _with_ref(
+        _contact("person-1", "Destination edit"),
+        "dest:Default/person-1.vcf",
+        '"destination-edit"',
+    )
+    source = _FakeSource("contacts", {"Default": [source_item]})
+    source.strict_failures.add("Default")
+    dest = _FakeDest("contacts", {"dest:Default": [destination_item]})
+    store.ledger_mark(
+        job_id,
+        "contacts",
+        "Default|person-1",
+        db.DONE,
+        match_key="person-1",
+        info=json.dumps({"fp": original.fingerprint, "hash": content_hash(original.data)}),
+    )
+
+    _initial_baseline_migration(store, job_id, source, dest)
+    assert store.get_task_baseline(job_id, "contacts") is None
+    assert dest.destination["dest:Default"][0].data == destination_item.data
+    assert dest.update_calls == []
+
+    source.strict_failures.clear()
+    second = _initial_baseline_migration(store, job_id, source, dest)
+
+    assert second.status == "completed"
+    assert dest.destination["dest:Default"][0].data == destination_item.data
+    assert dest.update_calls == []
     assert store.get_task_baseline(job_id, "contacts") is not None
 
 

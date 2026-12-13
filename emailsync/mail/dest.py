@@ -517,7 +517,7 @@ class JmapDest:
         self.refresh_folders()
         if self.cache is None:
             entries = []
-            for obj in self.client.iter_email_index():
+            for obj in self.client.iter_email_index(on_restart=entries.clear):
                 key = key_from_jmap(obj)
                 paths = [self.id_to_path[m] for m in (obj.get("mailboxIds") or {}) if m in self.id_to_path]
                 flags = keywords_to_flags(obj.get("keywords") or {})
@@ -587,17 +587,18 @@ class JmapDest:
                 )
         if rebuild:
             state = self.client.email_state()
-            items = [
-                (
-                    obj["id"],
-                    key_from_jmap(obj),
-                    {
-                        "mailboxIds": obj.get("mailboxIds") or {},
-                        "keywords": obj.get("keywords") or {},
-                    },
+            items = []
+            for obj in self.client.iter_email_index(on_restart=items.clear):
+                items.append(
+                    (
+                        obj["id"],
+                        key_from_jmap(obj),
+                        {
+                            "mailboxIds": obj.get("mailboxIds") or {},
+                            "keywords": obj.get("keywords") or {},
+                        },
+                    )
                 )
-                for obj in self.client.iter_email_index()
-            ]
             cache.commit("*", token=state, items=items, replace=True)
             cache.mark_rebuilt("*")
 

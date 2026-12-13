@@ -1,4 +1,5 @@
 document.addEventListener("DOMContentLoaded", () => {
+  const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content || "";
   const refresh = async (element) => {
     try {
       const response = await fetch(element.dataset.pollUrl, {headers: {"X-Requested-With": "fetch"}});
@@ -201,13 +202,17 @@ document.addEventListener("DOMContentLoaded", () => {
   document.querySelectorAll(".test-endpoint").forEach(button => {
     button.addEventListener("click", async () => {
       const prefix = `${button.dataset.kind}_${button.dataset.side}`;
-      const form = document.querySelector("form");
+      const form = button.closest("form");
       const endpoint = endpointFromForm(form, prefix);
-      const result = button.closest(".endpoint-card").querySelector(".test-result");
+      const result = button.closest(".endpoint-card").querySelector(":scope > .test-result");
       button.disabled = true; result.textContent = "Testing connection…"; result.className = "test-result";
       try {
-        const response = await fetch("/api/test", {method: "POST", headers: {"Content-Type": "application/json"},
+        const response = await fetch("/api/test", {method: "POST", headers: {"Content-Type": "application/json", "X-CSRF-Token": csrfToken},
           body: JSON.stringify({kind: button.dataset.kind, side: button.dataset.side, endpoint,
+            mail_endpoints: {
+              source: endpointFromForm(form, "mail_source"),
+              dest: endpointFromForm(form, "mail_dest")
+            },
             options: folderOptionsFromForm(form), job_id: form.dataset.jobId || null})});
         const data = await response.json();
         result.classList.add(data.ok ? "success" : "failure");
@@ -431,7 +436,7 @@ document.addEventListener("DOMContentLoaded", () => {
       try {
         const response = await fetch("/api/folders", {
           method: "POST",
-          headers: {"Content-Type": "application/json"},
+          headers: {"Content-Type": "application/json", "X-CSRF-Token": csrfToken},
           body: JSON.stringify({
             source: endpointFromForm(form, "mail_source"),
             dest: endpointFromForm(form, "mail_dest"),
@@ -642,11 +647,15 @@ document.addEventListener("DOMContentLoaded", () => {
       try {
         const response = await fetch("/api/collections", {
           method: "POST",
-          headers: {"Content-Type": "application/json"},
+          headers: {"Content-Type": "application/json", "X-CSRF-Token": csrfToken},
           body: JSON.stringify({
             kind,
             source: endpointFromForm(form, `${kind}_source`),
             dest: endpointFromForm(form, `${kind}_dest`),
+            mail_endpoints: {
+              source: endpointFromForm(form, "mail_source"),
+              dest: endpointFromForm(form, "mail_dest")
+            },
             job_id: form.dataset.jobId || null,
             options: collectionOptionsFromForm(form)
           })

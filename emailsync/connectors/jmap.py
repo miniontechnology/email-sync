@@ -223,7 +223,7 @@ class JmapClient:
         )
 
     # -- emails ------------------------------------------------------------------------------
-    def iter_email_index(self, page: int | None = None):
+    def iter_email_index(self, page: int | None = None, *, on_restart=None):
         """Yield every email's identity fields, paging through Email/query."""
         page = min(page or self.max_objects_in_get, self.max_objects_in_get)
         yielded_ids = set()
@@ -262,7 +262,7 @@ class JmapClient:
                                 continue
                             yielded_ids.add(email_id)
                         yield item
-                    if len(ids) < page:
+                    if not ids:
                         return
                     anchor = ids[-1]
             except JmapError as exc:
@@ -272,6 +272,9 @@ class JmapClient:
                     raise TransientError(
                         f"JMAP Email/query anchorNotFound after {attempt + 1} scan attempts"
                     ) from exc
+                if on_restart is not None:
+                    on_restart()
+                    yielded_ids = set()
                 continue
 
     def email_state(self) -> str:
