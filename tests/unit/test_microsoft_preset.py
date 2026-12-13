@@ -21,7 +21,9 @@ from emailsync.web.app import create_app
 MICROSOFT_CLIENT_REQUIRED = (
     "Microsoft sign-in needs the client ID of your Microsoft Entra app registration; see the README."
 )
-MICROSOFT_SCOPES = "openid email offline_access https://outlook.office.com/IMAP.AccessAsUser.All"
+MICROSOFT_SCOPES = (
+    "openid email profile offline_access https://outlook.office.com/IMAP.AccessAsUser.All"
+)
 
 
 def _store(tmp_path):

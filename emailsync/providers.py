@@ -27,7 +27,7 @@ PROVIDER_PRESETS = {
     "microsoft": {
         "label": "Microsoft 365 / Outlook",
         "issuer_url": "https://login.microsoftonline.com/{tenant}/v2.0",
-        "scopes": "openid email offline_access https://outlook.office.com/IMAP.AccessAsUser.All",
+        "scopes": "openid email profile offline_access https://outlook.office.com/IMAP.AccessAsUser.All",
         "auth_params": {},
         "client_secret_required": False,
         "client_required": (
