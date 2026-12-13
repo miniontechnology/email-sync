@@ -862,7 +862,7 @@ def test_unsaved_contacts_jmap_destination_inherits_mail_settings(tmp_path, monk
             "dest": {
                 "type": "jmap",
                 "url": "https://mail.example.test",
-                "username": "alice",
+                "username": "  alice  ",
                 "token": "mail-token",
             }
         },

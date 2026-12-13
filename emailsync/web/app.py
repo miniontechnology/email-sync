@@ -322,7 +322,7 @@ def _inherit_mail_settings(endpoint, mail_endpoint=None, inherit_credentials=Tru
         and endpoint.type in ("carddav", "caldav", "jmap")
         and (not endpoint.username or not endpoint.password)
     ):
-        endpoint.username = endpoint.username or (mail_endpoint.username if mail_endpoint else "")
+        endpoint.username = endpoint.username or (mail_endpoint.username.strip() if mail_endpoint else "")
         endpoint.password = endpoint.password or (mail_endpoint.password if mail_endpoint else "")
     if endpoint.account_id:
         endpoint.username = endpoint.password = endpoint.token = ""
