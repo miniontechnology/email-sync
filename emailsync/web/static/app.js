@@ -202,7 +202,7 @@ document.addEventListener("DOMContentLoaded", () => {
   document.querySelectorAll(".test-endpoint").forEach(button => {
     button.addEventListener("click", async () => {
       const prefix = `${button.dataset.kind}_${button.dataset.side}`;
-      const form = document.querySelector("form");
+      const form = button.closest("form");
       const endpoint = endpointFromForm(form, prefix);
       const result = button.closest(".endpoint-card").querySelector(".test-result");
       button.disabled = true; result.textContent = "Testing connection…"; result.className = "test-result";
