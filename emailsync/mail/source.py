@@ -380,5 +380,9 @@ class ImapSource:
         return moved
 
 
-def make_source(endpoint: Endpoint, options: Options):
+def make_source(endpoint: Endpoint, options: Options, work_dir=None):
+    if endpoint.type == "mbox":
+        from emailsync.mail.mbox import MboxSource
+
+        return MboxSource(endpoint, options, work_dir=work_dir)
     return ImapSource(endpoint, options, gmail=endpoint.type == "gmail")

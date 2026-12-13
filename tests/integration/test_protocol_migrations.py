@@ -19,6 +19,7 @@ from emailsync.mail.dest import make_dest
 from emailsync.mail.fingerprint import key_from_jmap, summary_from_headers
 from emailsync.mail.index import DestIndex
 from emailsync.mail.pipeline import MailMigration
+from emailsync.mail.source import make_source
 from emailsync.mail.state import StateChange
 from emailsync.options import Endpoint, JobConfig, Options
 
@@ -93,7 +94,15 @@ def _mail_config(source, destination, workers=2):
 
 
 def _run_mail(
-    tmp_path, source, destination, config=None, control=None, dest_factory=make_dest, store=None, job_id=None
+    tmp_path,
+    source,
+    destination,
+    config=None,
+    control=None,
+    dest_factory=make_dest,
+    store=None,
+    job_id=None,
+    source_factory=make_source,
 ):
     store = store or db.Store(tmp_path / "integration.db")
     job_id = job_id or store.create_job("integration", {}, None)
@@ -102,6 +111,7 @@ def _run_mail(
         job_id,
         config or _mail_config(source, destination),
         control or RunControl(),
+        source_factory=source_factory,
         dest_factory=dest_factory,
     )
     result = migration.run()
@@ -1468,3 +1478,83 @@ def test_two_way_radicale_and_stalwart_dav_sync(tmp_path, kind, collection, exte
     finally:
         _cleanup_dav_uid_prefix(source_endpoint, kind, prefix)
         _cleanup_dav_uid_prefix(destination_endpoint, kind, prefix)
+
+
+def test_takeout_mbox_to_stalwart_imap_is_idempotent(tmp_path):
+    _clear_stalwart()
+    label = f"Takeout-{uuid4().hex[:8]}"
+    messages = [
+        (
+            "Mon Jan  1 00:00:00 +0000 2024",
+            (
+                f"Message-ID: <takeout-one-{uuid4()}@example.test>\r\n"
+                "Date: Mon, 01 Jan 2024 00:00:00 +0000\r\n"
+                "From: sender@example.test\r\n"
+                "To: receiver@example.test\r\n"
+                "Subject: Takeout inbox\r\n"
+                f"X-Gmail-Labels: Inbox, {label}\r\n\r\n"
+                "Takeout body one.\r\n\r\n"
+            ).encode(),
+        ),
+        (
+            "Tue Jan  2 00:00:00 +0000 2024",
+            (
+                f"Message-ID: <takeout-two-{uuid4()}@example.test>\r\n"
+                "Date: Tue, 02 Jan 2024 00:00:00 +0000\r\n"
+                "From: sender@example.test\r\n"
+                "To: receiver@example.test\r\n"
+                "Subject: Takeout sent\r\n"
+                "X-Gmail-Labels: Sent\r\n\r\n"
+                "Takeout body two.\r\n\r\n"
+            ).encode(),
+        ),
+    ]
+    source_path = tmp_path / "takeout.mbox"
+    source = Endpoint("mbox", files=[str(source_path)])
+    source_path.write_bytes(
+        b"".join(b"From sender " + date_value.encode() + b"\r\n" + raw for date_value, raw in messages)
+    )
+    destination = _destination_imap()
+    config = _mail_config(source, destination, workers=1)
+    config.options.archive_target = ""
+
+    def source_factory(endpoint, options):
+        return make_source(endpoint, options, work_dir=tmp_path / "takeout-data")
+
+    try:
+        result, store, job_id = _run_mail(
+            tmp_path,
+            source,
+            destination,
+            config=config,
+            source_factory=source_factory,
+        )
+        assert result.status == "completed", result.error
+        assert store.get_tasks(job_id)[0]["copied"] == 2
+        _assert_destination_count("INBOX", 1)
+        _assert_destination_count(label, 1)
+        sent_destination = make_dest(destination, config.options)
+        try:
+            sent_destination.connect()
+            sent_folder, _exists = sent_destination.resolve("@sent", create=False)
+        finally:
+            sent_destination.close()
+        _assert_destination_count(sent_folder, 1)
+
+        result, _store, _job_id = _run_mail(
+            tmp_path,
+            source,
+            destination,
+            config=config,
+            source_factory=source_factory,
+            store=store,
+            job_id=job_id,
+        )
+        assert result.status == "completed", result.error
+        assert store.get_tasks(job_id)[0]["copied"] == 0
+        assert store.get_tasks(job_id)[0]["already"] == 2
+        _assert_destination_count("INBOX", 1)
+        _assert_destination_count(label, 1)
+        _assert_destination_count(sent_folder, 1)
+    finally:
+        _clear_stalwart()

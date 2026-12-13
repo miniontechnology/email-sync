@@ -24,7 +24,7 @@ class Endpoint:
     token: str = ""  # JMAP bearer token (alternative to password)
     url: str = ""  # JMAP / DAV base URL
     insecure_tls: bool = False
-    files: list[str] = field(default_factory=list)  # uploaded .vcf/.ics/.zip paths
+    files: list[str] = field(default_factory=list)  # uploaded or mounted source file paths
     token_provider = None
 
     @classmethod
@@ -48,6 +48,8 @@ class Endpoint:
     def describe(self) -> str:
         if self.type in ("imap", "gmail"):
             return f"{self.type.upper()} {self.username}@{self.host}:{self.effective_port()}"
+        if self.type == "mbox":
+            return f"{len(self.files)} Takeout file(s)"
         if self.type == "file":
             return f"{len(self.files)} uploaded file(s)"
         return f"{self.type.upper()} {self.username} @ {self.url}"
@@ -205,7 +207,7 @@ class JobConfig:
                     "Two-way sync needs mail, or contacts/calendars over CardDAV/CalDAV on both sides."
                 )
         allowed = {
-            "mail": (MAIL_SOURCE_TYPES, MAIL_DEST_TYPES),
+            "mail": (MAIL_SOURCE_TYPES + ("mbox",), MAIL_DEST_TYPES),
             "contacts": (CONTACTS_SOURCE_TYPES, ("carddav", "jmap")),
             "calendars": (CALENDARS_SOURCE_TYPES, ("caldav", "jmap")),
         }
@@ -223,9 +225,14 @@ class JobConfig:
                         errors.append(f"{label}: host is required.")
                     if ep.type in ("jmap", "carddav", "caldav") and not ep.url:
                         errors.append(f"{label}: URL is required.")
-                if ep.type == "file" and not ep.files:
-                    errors.append(f"{label}: upload at least one file.")
-                if ep.type != "file" and not ep.username and not ep.token and not ep.account_id:
+                if ep.type in ("file", "mbox") and not ep.files:
+                    detail = (
+                        "upload or pick at least one file"
+                        if ep.type == "mbox"
+                        else "upload at least one file"
+                    )
+                    errors.append(f"{label}: {detail}.")
+                if ep.type not in ("file", "mbox") and not ep.username and not ep.token and not ep.account_id:
                     errors.append(f"{label}: username is required.")
         if self.options.since:
             import datetime as dt

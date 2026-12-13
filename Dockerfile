@@ -9,8 +9,8 @@ COPY pyproject.toml README.md ./
 COPY emailsync ./emailsync
 RUN pip install --no-cache-dir . \
     && useradd --system --uid 10001 --create-home email-sync \
-    && mkdir -p /data \
-    && chown email-sync:email-sync /data
+    && mkdir -p /data /import \
+    && chown email-sync:email-sync /data /import
 
 USER email-sync
 VOLUME ["/data"]

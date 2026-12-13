@@ -28,13 +28,21 @@ document.addEventListener("DOMContentLoaded", () => {
     const fields = document.querySelector(`[data-endpoint-fields="${prefix}"]`);
     if (!select || !fields) return;
     const type = select.value;
-    const saved = document.querySelector(`[name="${prefix}_account_id"]`)?.value;
+    const account = document.querySelector(`[name="${prefix}_account_id"]`);
+    const accountField = account?.closest(".field");
+    if (type === "mbox" && account) account.value = "";
+    if (accountField) accountField.hidden = type === "mbox";
+    const saved = account?.value;
     fields.hidden = Boolean(saved);
     fields.querySelector(".imap-fields").hidden = !["imap", "gmail"].includes(type);
     fields.querySelector(".url-fields").hidden = !["jmap", "carddav", "caldav"].includes(type);
-    fields.querySelector(".credential-fields").hidden = ["none", "file"].includes(type);
+    fields.querySelector(".credential-fields").hidden = ["none", "file", "mbox"].includes(type);
     fields.querySelector(".file-fields").hidden = type !== "file";
-    fields.querySelector(".check-field").hidden = type === "none" || type === "file";
+    const mboxFields = fields.querySelector(".mbox-fields");
+    if (mboxFields) mboxFields.hidden = type !== "mbox";
+    fields.querySelector(".check-field").hidden = ["none", "file", "mbox"].includes(type);
+    const testButton = fields.closest(".endpoint-card")?.querySelector(".test-endpoint");
+    if (testButton) testButton.hidden = type === "mbox";
   };
   document.querySelectorAll("[data-endpoint-type]").forEach(select => {
     select.addEventListener("change", () => updateEndpoint(select.name.replace(/_type$/, "")));
@@ -44,6 +52,74 @@ document.addEventListener("DOMContentLoaded", () => {
     select.addEventListener("change", () => updateEndpoint(select.name.replace(/_account_id$/, "")));
     updateEndpoint(select.name.replace(/_account_id$/, ""));
   });
+
+  document.querySelectorAll("[data-import-files]").forEach(block => {
+    const prefix = block.dataset.importFiles;
+    const button = block.querySelector("[data-refresh-import-files]");
+    const status = block.querySelector("[data-import-files-status]");
+    const list = block.querySelector("[data-import-files-list]");
+    const endpointType = document.querySelector(`[name="${prefix}_type"]`);
+    let loaded = false;
+    const loadFiles = async () => {
+      const selected = loaded
+        ? new Set([...list.querySelectorAll('input[type="checkbox"]:checked')].map(input => input.value))
+        : new Set(JSON.parse(block.dataset.selectedFiles || "[]"));
+      button.disabled = true;
+      status.textContent = "Loading import files…";
+      status.className = "test-result";
+      list.replaceChildren();
+      try {
+        const response = await fetch("/api/import-files");
+        const data = await response.json();
+        if (!data.ok) {
+          status.textContent = data.detail || "Could not list import files.";
+          status.classList.add("failure");
+          return;
+        }
+        loaded = true;
+        status.textContent = data.files.length ? "" : "No supported Takeout files found.";
+        for (const file of data.files) {
+          const label = document.createElement("label");
+          label.className = "check-field";
+          const checkbox = document.createElement("input");
+          checkbox.type = "checkbox";
+          checkbox.name = `${prefix}_import_files`;
+          checkbox.value = file.path;
+          checkbox.checked = selected.has(file.path);
+          const text = document.createElement("span");
+          text.textContent = `${file.name} (${file.size.toLocaleString()} bytes)`;
+          label.append(checkbox, text);
+          list.append(label);
+        }
+      } catch (_) {
+        status.textContent = "Could not reach the import-file service.";
+        status.classList.add("failure");
+      } finally {
+        button.disabled = false;
+      }
+    };
+    button.addEventListener("click", loadFiles);
+    endpointType?.addEventListener("change", () => {
+      if (endpointType.value === "mbox") loadFiles();
+    });
+    if (endpointType?.value === "mbox") loadFiles();
+  });
+
+  const syncIntervalField = document.querySelector('[name="sync_interval_minutes"]')?.closest(".field");
+  const updateSyncInterval = () => {
+    const mailSource = document.querySelector('[name="mail_source_type"]')?.value;
+    const otherSources = ["contacts", "calendars"].map(
+      kind => document.querySelector(`[name="${kind}_source_type"]`)?.value || "none"
+    );
+    if (syncIntervalField) {
+      syncIntervalField.hidden = mailSource === "mbox"
+        && otherSources.every(type => type === "none" || type === "file");
+    }
+  };
+  document.querySelectorAll('[name$="_source_type"]').forEach(select => {
+    select.addEventListener("change", updateSyncInterval);
+  });
+  updateSyncInterval();
 
   document.querySelectorAll("[data-preset]").forEach(button => {
     button.addEventListener("click", () => {
@@ -74,7 +150,7 @@ document.addEventListener("DOMContentLoaded", () => {
       username: value(`${prefix}_username`), password: value(`${prefix}_password`),
       token: value(`${prefix}_token`), url: value(`${prefix}_url`),
       insecure_tls: Boolean(form.querySelector(`[name="${prefix}_insecure_tls"]`)?.checked),
-      files: []};
+      files: [...form.querySelectorAll(`[name="${prefix}_import_files"]:checked`)].map(input => input.value)};
   };
 
   const folderOptionsFromForm = form => {
@@ -171,7 +247,7 @@ document.addEventListener("DOMContentLoaded", () => {
     );
     const checkbox = name => form.querySelector(`[name="${name}"]`);
     const effectiveIncluded = (row, mapping, excluded) => {
-      const gmailSource = value("mail_source_type") === "gmail";
+      const gmailSource = ["gmail", "mbox"].includes(value("mail_source_type"));
       if (gmailSource && ["spam", "trash"].includes(row.kind)) {
         const option = row.kind === "spam" ? "include_spam" : "include_trash";
         return Boolean(checkbox(option)?.checked);
@@ -235,11 +311,11 @@ document.addEventListener("DOMContentLoaded", () => {
     };
 
     const renderRows = () => {
-      gmailNote.hidden = value("mail_source_type") !== "gmail";
+      const gmailSource = ["gmail", "mbox"].includes(value("mail_source_type"));
+      gmailNote.hidden = !gmailSource;
       if (!sourceRows) return;
       const mapping = parseMap();
       const excluded = parseExcluded();
-      const gmailSource = value("mail_source_type") === "gmail";
       const rows = [...sourceRows];
       const sourceKeys = new Set(sourceRows.map(row => row.key));
       for (const key of new Set([...mapping.keys(), ...excluded])) {
@@ -369,7 +445,7 @@ document.addEventListener("DOMContentLoaded", () => {
           data.dest_folders?.length ? `Loaded ${data.dest_folders.length} destination folders.` : ""
         );
         if (data.dest_detail) destStatus.classList.add("failure");
-        sourceRows = data.ok ? (data.rows || []).filter(row => !row.missing) : null;
+        sourceRows = data.ok ? (data.rows || []) : null;
         destFolders = data.dest_folders || [];
         if (!data.ok) result.replaceChildren();
         renderRows();

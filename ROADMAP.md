@@ -9,7 +9,7 @@ Roughly in priority order; open an issue/PR to reprioritise.
 - **OAuth device authorization flow** (Stalwart refuses it for self-registered clients; Google excludes mail/contacts/calendar scopes).
 - **JMAP Contacts / Calendars as destinations** (RFC 9610 / draft-ietf-jmap-calendars) — done.
 - **JMAP Contacts / Calendars as sources** (needs JSContact/JSCalendar → vCard/ICS).
-- Gmail mbox import from Google Takeout (for accounts where IMAP is disabled or throttled).
+- Gmail mbox import from Google Takeout — done.
 - Microsoft 365 / Exchange (Graph or EWS) and Outlook.com OAuth.
 - Sieve filters / Gmail filters export, signatures, vacation responder, other account settings.
 
@@ -21,6 +21,8 @@ Roughly in priority order; open an issue/PR to reprioritise.
 - Fingerprint-only matches (different UID) aren't updated.
 - CONDSTORE-based change detection for incremental mail syncs — done. Contacts/calendars
   change tracking with sync-collection/ctag remains to do.
+- Takeout mbox `>From` unescaping is not applied; pause/cancel is not honored during unpack/index;
+  the label picker needs an initial read (for example, a dry run).
 
 ## Performance
 - IMAP destination: `APPEND` once + server-side `COPY`/`MULTIAPPEND` for messages with several

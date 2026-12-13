@@ -212,6 +212,62 @@ def folder_rows(folders: list[Folder], options: Options, gmail: bool) -> list[di
     return rows
 
 
+def mbox_label_rows(labels: dict[str, int], options: Options) -> list[dict]:
+    """Build the Gmail-style label picker for labels indexed from Takeout mbox files."""
+    special = {
+        "\\Inbox": ("normal", "@inbox"),
+        "\\Sent": ("normal", "@sent"),
+        "\\Draft": ("normal", "@drafts"),
+        "\\Important": ("important", "Important"),
+        "\\Spam": ("spam", "@junk"),
+        "\\Trash": ("trash", "@trash"),
+    }
+    present = set(labels)
+    saved = set(options.exclude_folders) | set(options.folder_map)
+    rows = []
+    for key in sorted(present | saved, key=str.casefold):
+        kind, default_target = special.get(key, ("normal", key))
+        is_present = key in present
+        if kind == "spam":
+            included = options.include_spam
+        elif kind == "trash":
+            included = options.include_trash
+        elif kind == "important":
+            if key in options.exclude_folders:
+                included = False
+            elif key in options.folder_map:
+                included = bool(options.folder_map[key].strip())
+            else:
+                included = options.gmail_important_as_folder
+        elif key in options.exclude_folders:
+            included = False
+        elif key in options.folder_map:
+            included = bool(options.folder_map[key].strip())
+        else:
+            included = True
+        rows.append(
+            {
+                "key": key,
+                "name": key,
+                "kind": kind,
+                "default_target": default_target,
+                "included": included,
+                "dest": options.folder_map.get(key, ""),
+                "missing": not is_present,
+            }
+        )
+
+    role_order = {"@inbox": 0, "@sent": 1, "@drafts": 2}
+    rows.sort(
+        key=lambda row: (
+            row["missing"],
+            role_order.get(row["default_target"].lower(), 3),
+            row["name"].casefold(),
+        )
+    )
+    return rows
+
+
 def gmail_real_targets(labels, options: Options, ignore_exclusions: bool = False) -> tuple[list[str], bool]:
     """Return explicit Gmail targets and whether the message is starred."""
     targets: list[str] = []

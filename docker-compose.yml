@@ -8,11 +8,13 @@ services:
       - "8080:8080"
     volumes:
       - email-sync-data:/data
+      - ./import:/import:ro
     environment:
       # Set a stable random value before creating jobs, or persisted credentials cannot be decrypted.
       EMAIL_SYNC_SECRET_KEY: ${EMAIL_SYNC_SECRET_KEY:-}
       EMAIL_SYNC_MAX_CONCURRENT_JOBS: ${EMAIL_SYNC_MAX_CONCURRENT_JOBS:-4}
       EMAIL_SYNC_AUTO_RESUME: ${EMAIL_SYNC_AUTO_RESUME:-true}
+      EMAIL_SYNC_IMPORT_DIR: ${EMAIL_SYNC_IMPORT_DIR:-/import}
       # Optional notification overrides (SMTP_HOST / WEBHOOK_URL enable their channel).
       # EMAIL_SYNC_BASE_URL: ${EMAIL_SYNC_BASE_URL:-}
       # EMAIL_SYNC_SMTP_HOST: ${EMAIL_SYNC_SMTP_HOST:-}
