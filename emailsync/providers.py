@@ -1,6 +1,9 @@
 """Built-in provider connection presets."""
 
 GOOGLE_IMAP = {"host": "imap.gmail.com", "port": 993, "security": "ssl"}
+GOOGLE_CLIENT_REQUIRED = (
+    "Google sign-in needs your own OAuth client ID and secret from Google Cloud; see the README."
+)
 PROVIDER_PRESETS = {
     "google": {
         "label": "Google",
@@ -10,14 +13,30 @@ PROVIDER_PRESETS = {
             "https://www.googleapis.com/auth/carddav https://www.googleapis.com/auth/calendar"
         ),
         "auth_params": {"access_type": "offline", "prompt": "consent"},
+        "client_secret_required": True,
+        "client_required": GOOGLE_CLIENT_REQUIRED,
+        "default_client_id_env": None,
+        "oidc_discovery": False,
         "endpoints": {
             "gmail": GOOGLE_IMAP,
             "imap": GOOGLE_IMAP,
             "carddav": {"url": "https://www.googleapis.com/.well-known/carddav"},
             "caldav": {"url": "https://apidata.googleusercontent.com/caldav/v2/"},
         },
-    }
+    },
+    "microsoft": {
+        "label": "Microsoft 365 / Outlook",
+        "issuer_url": "https://login.microsoftonline.com/{tenant}/v2.0",
+        "scopes": "openid email offline_access https://outlook.office.com/IMAP.AccessAsUser.All",
+        "auth_params": {},
+        "client_secret_required": False,
+        "client_required": (
+            "Microsoft sign-in needs the client ID of your Microsoft Entra app registration; see the README."
+        ),
+        "default_client_id_env": "EMAIL_SYNC_MICROSOFT_CLIENT_ID",
+        "oidc_discovery": True,
+        "endpoints": {
+            "imap": {"host": "outlook.office365.com", "port": 993, "security": "ssl"},
+        },
+    },
 }
-GOOGLE_CLIENT_REQUIRED = (
-    "Google sign-in needs your own OAuth client ID and secret from Google Cloud; see the README."
-)
