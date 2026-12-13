@@ -1666,3 +1666,60 @@ def test_api_test_fills_saved_password_for_matching_job_endpoint(tmp_path, monke
 
     assert response.status_code == 200
     assert tested[0].password == "super-secret"
+
+
+def test_endpoint_apis_reject_file_paths_outside_uploads(tmp_path, monkeypatch):
+    settings, store, manager = make_manager(tmp_path)
+    manager._schedule_once = lambda: None
+    outside = tmp_path / "outside.ics"
+    outside.write_text("BEGIN:VCALENDAR\nEND:VCALENDAR\n")
+    opened = []
+    monkeypatch.setattr("emailsync.web.app.DavSource", lambda *args, **kwargs: opened.append(args) or None)
+    rejected = "Files must be uploaded or chosen from the import folder."
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        for files in (
+            ["/etc/hosts.ics"],
+            [str(outside)],
+            [str(settings.uploads_dir / ".." / "outside.ics")],
+            [str(settings.uploads_dir / "upload" / "notes.txt")],
+        ):
+            endpoint = {"type": "file", "files": files}
+            tested = client.post(
+                "/api/test", json={"kind": "calendars", "side": "source", "endpoint": endpoint}
+            )
+            assert tested.status_code == 400
+            assert tested.json()["detail"] == rejected
+            collections = client.post("/api/collections", json={"kind": "calendars", "source": endpoint})
+            assert collections.json()["ok"] is False
+            assert collections.json()["detail"] == rejected
+
+        not_a_list = client.post(
+            "/api/test",
+            json={"kind": "contacts", "endpoint": {"type": "file", "files": "/etc/hosts.vcf"}},
+        )
+        assert not_a_list.status_code == 400
+        wrong_side = client.post(
+            "/api/test",
+            json={"kind": "contacts", "side": "dest", "endpoint": {"type": "file", "files": [str(outside)]}},
+        )
+        assert wrong_side.status_code == 400
+
+    assert opened == []
+
+
+def test_endpoint_apis_accept_uploaded_file_paths(tmp_path):
+    settings, store, manager = make_manager(tmp_path)
+    manager._schedule_once = lambda: None
+    upload = settings.uploads_dir / "upload-id" / "team-contacts.vcf"
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        upload.parent.mkdir(parents=True)
+        upload.write_text("BEGIN:VCARD\nVERSION:3.0\nUID:person-1\nFN:Person\nEND:VCARD\n")
+        tested = client.post(
+            "/api/test",
+            json={"kind": "contacts", "side": "source", "endpoint": {"type": "file", "files": [str(upload)]}},
+        )
+
+    assert tested.json()["ok"] is True
+    assert tested.json()["folders"] == [{"source": "team-contacts", "target": "team-contacts"}]
