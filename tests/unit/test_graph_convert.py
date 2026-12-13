@@ -221,11 +221,15 @@ def test_recurrence_count_timed_until_all_day_until_and_no_end():
         _event(
             recurrence={
                 "pattern": {"type": "weekly", "daysOfWeek": ["monday"]},
-                "range": {"type": "endDate", "endDate": "2024-12-01"},
+                "range": {
+                    "type": "endDate",
+                    "endDate": "2024-12-01",
+                    "recurrenceTimeZone": "Eastern Standard Time",
+                },
             }
         )
     )
-    assert _rrule_parts(timed_until)["UNTIL"] == "20241202T075959Z"
+    assert _rrule_parts(timed_until)["UNTIL"] == "20241202T045959Z"
 
     all_day_until = _ics_text(
         _event(
@@ -281,6 +285,29 @@ def test_moved_exception_and_cancelled_occurrences_are_converted():
     assert data.count("EXDATE;TZID=America/Los_Angeles:") == 3
     for day in ("15", "22", "29"):
         assert f"202405{day}T090000" in data
+
+
+def test_cancelled_occurrence_dates_use_recurrence_timezone():
+    master = _event(
+        start={"dateTime": "2024-01-16T01:00:00Z", "timeZone": "UTC"},
+        end={"dateTime": "2024-01-16T02:00:00Z", "timeZone": "UTC"},
+        originalStartTimeZone="Pacific Standard Time",
+        originalEndTimeZone="Pacific Standard Time",
+        recurrence={
+            "pattern": {"type": "weekly", "interval": 1, "daysOfWeek": ["monday"]},
+            "range": {
+                "type": "noEnd",
+                "recurrenceTimeZone": "Pacific Standard Time",
+            },
+        },
+    )
+    same_zone = event_to_ics(master, cancelled=["OID.x.2024-01-22"]).decode()
+    assert "DTSTART;TZID=America/Los_Angeles:20240115T170000" in same_zone
+    assert "EXDATE;TZID=America/Los_Angeles:20240122T170000" in same_zone
+
+    master["recurrence"]["range"]["recurrenceTimeZone"] = "UTC"
+    different_zone = event_to_ics(master, cancelled=["OID.x.2024-01-22"]).decode()
+    assert "EXDATE;TZID=America/Los_Angeles:20240121T170000" in different_zone
 
 
 def test_event_properties_and_join_link():
