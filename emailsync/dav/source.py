@@ -105,6 +105,7 @@ MAX_TAKEOUT_TOTAL_BYTES = 500 * 1024 * 1024
 MAX_TAKEOUT_ENTRIES = 10_000
 MAX_ZIP_ENTRIES = 100_000
 ZIP_METHODS = (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+ZIP_UNSUPPORTED_FLAGS = 0x01 | 0x20 | 0x40
 
 
 class TakeoutFileError(ValueError):
@@ -143,7 +144,7 @@ def _open_zip(handle, name: str) -> zipfile.ZipFile:
         if end_record[zipfile._ECD_ENTRIES_TOTAL] > MAX_ZIP_ENTRIES:
             raise TakeoutFileError(f"{name} contains more than {MAX_ZIP_ENTRIES} entries")
         return zipfile.ZipFile(handle)
-    except zipfile.BadZipFile as exc:
+    except (zipfile.BadZipFile, NotImplementedError) as exc:
         raise TakeoutFileError(f"{name} is not a valid zip file") from exc
 
 
@@ -159,8 +160,8 @@ def _takeout_entries(paths: list[str], kind: str):
                     if info.is_dir() or Path(info.filename).suffix.lower() != wanted:
                         continue
                     label = f"{source.name}: {info.filename}"
-                    if info.compress_type not in ZIP_METHODS:
-                        raise TakeoutFileError(f"{label} uses an unsupported zip compression method")
+                    if info.compress_type not in ZIP_METHODS or info.flag_bits & ZIP_UNSUPPORTED_FLAGS:
+                        raise TakeoutFileError(f"{label} uses unsupported zip compression or encryption")
                     budget.reserve(label, info.file_size)
                     yield source, archive, info, label, info.file_size
         elif source.suffix.lower() == wanted:

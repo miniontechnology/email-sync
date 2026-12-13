@@ -115,7 +115,7 @@ def test_only_stored_and_deflated_entries_are_read(tmp_path):
     with zipfile.ZipFile(path, "w", zipfile.ZIP_BZIP2) as archive:
         archive.writestr("people.vcf", CARD)
 
-    with pytest.raises(TakeoutFileError, match="unsupported zip compression method"):
+    with pytest.raises(TakeoutFileError, match="unsupported zip compression"):
         _scopes([path])
 
 
@@ -164,3 +164,22 @@ def test_oversized_or_invalid_takeout_upload_is_rejected_before_saving(tmp_path,
             ) in response.text
         assert store.list_jobs() == []
         assert not settings.uploads_dir.exists() or not any(settings.uploads_dir.iterdir())
+
+
+def test_encrypted_or_unsupported_version_zip_is_rejected(tmp_path):
+    encrypted = tmp_path / "encrypted.zip"
+    with zipfile.ZipFile(encrypted, "w") as archive:
+        archive.writestr("people.vcf", CARD)
+    data = bytearray(encrypted.read_bytes())
+    central = data.rindex(b"PK\x01\x02")
+    data[central + 8] |= 0x01
+    encrypted.write_bytes(bytes(data))
+    with pytest.raises(TakeoutFileError, match="unsupported zip compression or encryption"):
+        _scopes([encrypted])
+
+    data[central + 8] &= ~0x01
+    data[central + 6] = 99
+    future = tmp_path / "future.zip"
+    future.write_bytes(bytes(data))
+    with pytest.raises(TakeoutFileError, match="not a valid zip file"):
+        _scopes([future])
