@@ -6,7 +6,7 @@ the browser, and can be paused, resumed, and retried.
 
 Supported sources and destinations:
 
-- Mail: generic IMAP, Gmail over IMAP, Google Takeout mbox files, and JMAP destinations.
+- Mail: generic IMAP, Gmail over IMAP, Microsoft 365 / Outlook.com over IMAP with OAuth, Google Takeout mbox files, and JMAP destinations.
 - Contacts: CardDAV, JMAP destinations, and vCard files.
 - Calendars: CalDAV, JMAP destinations, and iCalendar files.
 - Takeout `.zip` archives containing `.vcf` or `.ics` files are supported.
@@ -94,6 +94,26 @@ passwords can be used for Gmail IMAP; Takeout `.vcf`, `.ics`, or `.zip` files ca
 contacts and calendar sources. Each `.vcf`/`.ics` file (or zip entry) may be up to 200 MB, a
 migration's Takeout files may expand to 500 MB in total, and a zip may hold up to 10,000
 `.vcf`/`.ics` files.
+
+## Microsoft 365 / Outlook.com sign-in (OAuth)
+
+Microsoft 365 / Outlook.com mail uses IMAP with OAuth. Register a public-client app in Microsoft
+Entra:
+
+1. In the Microsoft Entra admin center, go to **App registrations → New registration** and choose
+   **Accounts in any organizational directory and personal Microsoft accounts**. For one
+   organisation only, choose single tenant and enter that tenant's ID or domain in **Tenant**.
+2. Under **Authentication → Add a platform → Mobile and desktop applications**, add the custom
+   redirect URI `http://127.0.0.1/oauth/callback`. Microsoft ignores the port for loopback addresses.
+   If the form refuses it, add it under **Manifest** as a public-client redirect URI.
+3. Copy the **Application (client) ID**. No client secret is needed.
+4. In Email Sync, create an account, choose **Microsoft 365 / Outlook**, paste the client ID, save,
+   and sign in. Use the account with a Generic IMAP source.
+   To migrate a shared mailbox you have access to, enter its address as Username before signing in.
+
+Set `EMAIL_SYNC_MICROSOFT_CLIENT_ID` in `.env` to supply a default client ID. Work/school tenants may
+require an administrator to approve the app. IMAP must be enabled for the mailbox in Exchange admin center →
+mailbox → **Email apps**. Repeat syncs read all flags if the server lacks CONDSTORE.
 
 ## Google Takeout mail (mbox)
 

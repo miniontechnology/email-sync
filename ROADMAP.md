@@ -10,7 +10,12 @@ Roughly in priority order; open an issue/PR to reprioritise.
 - **JMAP Contacts / Calendars as destinations** (RFC 9610 / draft-ietf-jmap-calendars) — done.
 - **JMAP Contacts / Calendars as sources** (needs JSContact/JSCalendar → vCard/ICS).
 - Gmail mbox import from Google Takeout — done.
-- Microsoft 365 / Exchange (Graph or EWS) and Outlook.com OAuth.
+- Microsoft 365 / Outlook.com mail over IMAP with OAuth — done; contacts/calendars through Microsoft
+  Graph — next.
+- Admin accounts (Microsoft app-only access, Google Workspace domain-wide delegation, Stalwart/Dovecot
+  impersonation) and bulk creation of per-user migrations.
+- EWS only for on-premises Exchange (Exchange Online turns EWS off by April 2027).
+- Exchange ActiveSync not planned (built for phones; not faster than IMAP or Graph).
 - Sieve filters / Gmail filters export, signatures, vacation responder, other account settings.
 
 ## Sync behaviour

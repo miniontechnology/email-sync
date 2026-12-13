@@ -2,6 +2,7 @@
 
 import asyncio
 import io
+import os
 import re
 import secrets
 import shutil
@@ -40,7 +41,7 @@ from emailsync.notify.settings import (
 )
 from emailsync.oauth import OAuthService, TokenManager
 from emailsync.options import Endpoint, JobConfig, Options
-from emailsync.providers import GOOGLE_CLIENT_REQUIRED, PROVIDER_PRESETS
+from emailsync.providers import PROVIDER_PRESETS
 from emailsync.web.auth import SESSION_COOKIE, SESSION_MAX_AGE_SECONDS, WebAuth, require_auth, safe_next
 
 PACKAGE_DIR = Path(__file__).parent
@@ -1461,10 +1462,19 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
             "scopes": str(form.get("scopes") or "").strip(),
         }
         if preset:
+            if account_type == "microsoft":
+                tenant = str(form.get("tenant") or "").strip() or "common"
+                if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,99}", tenant):
+                    raise ValueError(
+                        "Enter a valid Microsoft tenant: common, organizations, consumers, a tenant ID or a domain."
+                    )
+                config["tenant"] = tenant
+                config["issuer_url"] = preset["issuer_url"].format(tenant=tenant)
+            else:
+                config["issuer_url"] = preset["issuer_url"]
             config.update(
                 {
                     "auth_method": "oauth",
-                    "issuer_url": preset["issuer_url"],
                     "url": "",
                     "host": "",
                     "port": 0,
@@ -1473,6 +1483,8 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                     "insecure_tls": False,
                 }
             )
+            if not config["client_id"] and preset["default_client_id_env"]:
+                config["client_id"] = os.environ.get(preset["default_client_id_env"], "").strip()
         if not name:
             raise ValueError("Account name is required.")
         if config["auth_method"] not in ("password", "token", "oauth"):
@@ -1517,12 +1529,15 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                 if value:
                     secrets[field] = value
             cleared = any(field not in secrets for field in dropped)
-            if preset and (not config["client_id"] or not secrets.get("client_secret")):
-                if cleared:
+            if preset and (
+                not config["client_id"]
+                or (preset["client_secret_required"] and not secrets.get("client_secret"))
+            ):
+                if cleared and preset["client_secret_required"]:
                     raise ValueError(
                         "Enter the client secret again because the server, username or connection security changed."
                     )
-                raise ValueError(GOOGLE_CLIENT_REQUIRED)
+                raise ValueError(preset["client_required"])
             encrypted = secretbox.encrypt(secrets) if secrets else None
             if current:
                 store.update_account(account_id, name, config, encrypted)

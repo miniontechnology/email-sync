@@ -22,9 +22,12 @@ def check_account_compat(endpoint: Endpoint, account) -> str | None:
     preset = PROVIDER_PRESETS.get(config.get("type"))
     if preset:
         if endpoint.type not in preset["endpoints"]:
-            return f"Account '{name}' is a Google account and can't be used for {endpoint.type.upper()}"
+            return (
+                f"Account '{name}' is a {preset['label']} account and can't be used for "
+                f"{endpoint.type.upper()}"
+            )
         if auth_method != "oauth":
-            return f"Account '{name}' is a Google account and requires OAuth authentication"
+            return f"Account '{name}' is a {preset['label']} account and requires OAuth authentication"
         return None
     if endpoint.type in ("imap", "gmail") and auth_method == "token":
         return f"Account '{name}' uses a static token, which IMAP can't use; use a password or OAuth"

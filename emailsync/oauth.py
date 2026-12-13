@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 import httpx
 
 from emailsync.errors import AuthError, PermanentError, ReauthRequired, TransientError
-from emailsync.providers import GOOGLE_CLIENT_REQUIRED, PROVIDER_PRESETS
+from emailsync.providers import PROVIDER_PRESETS
 
 DEFAULT_SCOPES = ("openid", "offline_access", "email", "profile")
 MIGRATION_SCOPES = (
@@ -55,15 +55,16 @@ def _metadata_url(url, oidc=False):
     )
 
 
-def discover(url_or_issuer, insecure_tls=False, rebase_to=None, transport=None):
+def discover(url_or_issuer, insecure_tls=False, rebase_to=None, transport=None, oidc_only=False):
     """Discover OAuth metadata, preserving its advertised issuer for validation."""
     issuer_url = url_or_issuer.rstrip("/")
     try:
         with httpx.Client(
             verify=not insecure_tls, follow_redirects=True, timeout=30, transport=transport
         ) as client:
-            response = client.get(_metadata_url(issuer_url))
-            if response.status_code == 404:
+            metadata_url = _metadata_url(issuer_url, oidc=True) if oidc_only else _metadata_url(issuer_url)
+            response = client.get(metadata_url)
+            if not oidc_only and response.status_code == 404:
                 response = client.get(_metadata_url(issuer_url, oidc=True))
             _request_error(response, "OAuth metadata discovery")
             metadata = response.json()
@@ -170,7 +171,11 @@ def _id_token_email(value):
         payload = value.split(".")[1]
         payload += "=" * (-len(payload) % 4)
         claims = json.loads(base64.urlsafe_b64decode(payload))
-        return claims.get("email", "")
+        email = claims.get("email")
+        if isinstance(email, str) and email:
+            return email
+        username = claims.get("preferred_username", "")
+        return username if isinstance(username, str) and "@" in username else ""
     except (IndexError, ValueError, TypeError):
         return ""
 
@@ -213,13 +218,14 @@ class OAuthService:
             raise PermanentError("Select OAuth as the account authentication method first.")
         preset = PROVIDER_PRESETS.get(config.get("type"))
         if preset and not config.get("client_id"):
-            raise PermanentError(GOOGLE_CLIENT_REQUIRED)
+            raise PermanentError(preset["client_required"])
         issuer_url = config.get("issuer_url") or config.get("url") or ""
         metadata = discover(
             issuer_url,
             bool(config.get("insecure_tls")),
             rebase_to=None if config.get("issuer_url") else config.get("url"),
             transport=self.transport,
+            oidc_only=bool(preset and preset.get("oidc_discovery")),
         )
         scopes = str(config.get("scopes") or "").split()
         changed = False
@@ -317,8 +323,11 @@ class OAuthService:
         else:
             secret.pop("refresh_token", None)
         secret["expires_at"] = time.time() + int(result.get("expires_in", 3600))
+        preset = PROVIDER_PRESETS.get(config.get("type"))
         id_token_email = _id_token_email(result.get("id_token", ""))
-        if id_token_email and (not config.get("username") or config.get("type") in PROVIDER_PRESETS):
+        if id_token_email and (
+            not config.get("username") or (preset and preset.get("replace_username_on_sign_in"))
+        ):
             config["username"] = id_token_email
         self._save(account)
         return account
@@ -369,11 +378,13 @@ class TokenManager:
             if not refresh_token:
                 raise ReauthRequired(account["name"])
             issuer_url = config.get("issuer_url") or config.get("url") or ""
+            preset = PROVIDER_PRESETS.get(config.get("type"))
             metadata = discover(
                 issuer_url,
                 bool(config.get("insecure_tls")),
                 rebase_to=None if config.get("issuer_url") else config.get("url"),
                 transport=self.transport,
+                oidc_only=bool(preset and preset.get("oidc_discovery")),
             )
             result = _oauth_post(
                 metadata["token_endpoint"],
