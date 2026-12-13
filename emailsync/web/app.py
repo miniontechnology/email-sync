@@ -1471,8 +1471,7 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                 raise ValueError(GOOGLE_CLIENT_REQUIRED)
             encrypted = secretbox.encrypt(secrets) if secrets else None
             if current:
-                store.update_account_config(account_id, name, config)
-                store.update_account_secrets(account_id, encrypted)
+                store.update_account(account_id, name, config, encrypted)
                 return account_id, cleared
             return store.create_account(name, config, encrypted), False
 
