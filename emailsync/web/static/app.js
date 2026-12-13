@@ -40,7 +40,8 @@ document.addEventListener("DOMContentLoaded", () => {
     fields.querySelector(".file-fields").hidden = type !== "file";
     const mboxFields = fields.querySelector(".mbox-fields");
     if (mboxFields) mboxFields.hidden = type !== "mbox";
-    fields.querySelector(".check-field").hidden = ["none", "file", "mbox"].includes(type);
+    const insecureTls = fields.querySelector(`[name="${prefix}_insecure_tls"]`)?.closest(".check-field");
+    if (insecureTls) insecureTls.hidden = ["none", "file", "mbox"].includes(type);
     const testButton = fields.closest(".endpoint-card")?.querySelector(".test-endpoint");
     if (testButton) testButton.hidden = type === "mbox";
   };
