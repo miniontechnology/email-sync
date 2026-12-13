@@ -4,11 +4,11 @@ import functools
 import json
 import shutil
 import threading
-from urllib.parse import urlsplit
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from emailsync.accounts import check_account_compat, load_accounts, resolve_endpoint
 from emailsync.config import Settings
