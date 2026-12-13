@@ -28,7 +28,7 @@ from emailsync.dav.collections import collection_rows
 from emailsync.dav.jmap_dest import JmapDavDestination
 from emailsync.dav.source import DavSource
 from emailsync.db import Store
-from emailsync.jobs.manager import JobManager, ResetConfirmationRequired, merge_saved_settings
+from emailsync.jobs.manager import JobManager, ResetConfirmationRequired, merge_saved_settings, url_key
 from emailsync.mail.dest import make_dest
 from emailsync.mail.folders import folder_rows, format_folder_map, mbox_label_rows, parse_folder_map
 from emailsync.mail.mbox import MBOX_FILE_SUFFIXES
@@ -287,13 +287,13 @@ def _account_port(config):
 def _account_target(config):
     return (
         config.get("type", ""),
-        str(config.get("url") or "").rstrip("/").lower(),
+        url_key(config.get("url")),
         str(config.get("host") or "").lower(),
         _account_port(config),
         config.get("security") or "ssl",
         str(config.get("username") or "").lower(),
         bool(config.get("insecure_tls")),
-        str(config.get("issuer_url") or "").rstrip("/").lower(),
+        url_key(config.get("issuer_url")),
     )
 
 

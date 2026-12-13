@@ -1707,3 +1707,19 @@ def test_edit_job_accepts_new_password_with_transport_change(tmp_path):
     assert manager.edit_job(job_id, changed) == []
     saved = manager._load_config(store.get_job(job_id), resolve=False)
     assert saved.endpoints["mail"]["source"].password == "replacement"
+
+
+def test_edit_job_rejects_saved_password_after_url_path_case_change(tmp_path):
+    _settings, store, manager = make_manager(tmp_path)
+    config = mail_config()
+    config.endpoints["mail"]["dest"].url = "https://mail.example.com/Alice"
+    job_id = completed_job(manager, store, config)
+
+    same = mail_config(password="")
+    same.endpoints["mail"]["dest"].url = "HTTPS://MAIL.example.com/Alice/"
+    assert manager.edit_job(job_id, same) == []
+
+    changed = mail_config(password="")
+    changed.endpoints["mail"]["dest"].url = "https://mail.example.com/alice"
+    with pytest.raises(ValueError, match="enter the password again"):
+        manager.edit_job(job_id, changed)

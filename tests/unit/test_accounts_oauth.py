@@ -938,6 +938,8 @@ def test_account_explicit_default_port_keeps_saved_password(tmp_path):
     config["port"] = 0
     account_id = _account(store, secretbox, config=config, secrets={"password": "saved-password"})
     with TestClient(create_app(settings, store)) as client:
-        response = client.post(f"/accounts/{account_id}", data={**form, "port": "993"}, follow_redirects=False)
+        response = client.post(
+            f"/accounts/{account_id}", data={**form, "port": "993"}, follow_redirects=False
+        )
     assert "cleared" not in response.headers["location"]
     assert secretbox.decrypt(store.get_account(account_id)["secrets_enc"]) == {"password": "saved-password"}

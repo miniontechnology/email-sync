@@ -4,6 +4,7 @@ import functools
 import json
 import shutil
 import threading
+from urllib.parse import urlsplit
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
@@ -38,6 +39,11 @@ class ResetConfirmationRequired(ValueError):
         )
 
 
+def url_key(url):
+    parts = urlsplit(str(url or "").strip())
+    return (parts.scheme.lower(), parts.netloc.lower(), parts.path.rstrip("/"), parts.query)
+
+
 def _same_transport(new, old):
     if new.insecure_tls != old.insecure_tls:
         return False
@@ -54,7 +60,7 @@ def _same_server_ignoring_username(new, old):
     return (
         new.type == old.type
         and new.host.lower() == old.host.lower()
-        and new.url.rstrip("/").lower() == old.url.rstrip("/").lower()
+        and url_key(new.url) == url_key(old.url)
         and _same_transport(new, old)
     )
 
