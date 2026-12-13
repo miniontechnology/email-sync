@@ -117,6 +117,29 @@ def test_connect_selects_kind_account_and_places_default_first(
     assert client.calls[0][1] == (CORE, capability, CONTACTS_PARSE if kind == "contacts" else CALENDARS_PARSE)
 
 
+def test_connect_closes_jmap_client_when_connection_fails(monkeypatch):
+    class FailingClient:
+        closed = False
+
+        def __init__(self, _endpoint):
+            pass
+
+        def connect(self, _capability):
+            raise RuntimeError("connection failed")
+
+        def close(self):
+            self.closed = True
+
+    client = FailingClient(None)
+    monkeypatch.setattr("emailsync.dav.jmap_dest.JmapClient", lambda _endpoint: client)
+    destination = JmapDavDestination(Endpoint("jmap", url="https://jmap.example"), "contacts")
+
+    with pytest.raises(RuntimeError, match="connection failed"):
+        destination.connect()
+
+    assert client.closed is True
+
+
 def test_jmap_client_uses_primary_account_for_requested_capability(monkeypatch):
     session = {
         "primaryAccounts": {CONTACTS: "address-book-account", CALENDARS: "calendar-account"},

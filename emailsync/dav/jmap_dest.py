@@ -60,7 +60,12 @@ class JmapDavDestination:
         return (CORE, self.capability, self.parse_capability)
 
     def connect(self):
-        self.client = JmapClient(self.endpoint).connect(self.capability)
+        client = JmapClient(self.endpoint)
+        try:
+            self.client = client.connect(self.capability)
+        except BaseException:
+            client.close()
+            raise
         if self.parse_capability not in self.client.session.get("capabilities", {}):
             raise PermanentError(
                 f"JMAP server cannot import vCard/iCalendar data (missing {self.parse_capability}); "
