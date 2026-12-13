@@ -327,7 +327,7 @@ class OAuthService:
             secret["refresh_token"] = result["refresh_token"]
         else:
             secret.pop("refresh_token", None)
-            secret.pop("resource_tokens", None)
+        secret.pop("resource_tokens", None)
         secret["expires_at"] = time.time() + int(result.get("expires_in", 3600))
         preset = PROVIDER_PRESETS.get(config.get("type"))
         id_token_email = _id_token_email(result.get("id_token", ""))

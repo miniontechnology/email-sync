@@ -337,6 +337,70 @@ def test_microsoft_complete_without_refresh_token_clears_resource_tokens(tmp_pat
     assert "resource_tokens" not in secrets
 
 
+def test_microsoft_reauth_clears_graph_token_before_provider_refreshes(tmp_path):
+    _settings, store, secretbox = _store(tmp_path)
+    account_id = store.create_account(
+        "Microsoft",
+        _microsoft_config(),
+        secretbox.encrypt(
+            {
+                "access_token": "old-imap",
+                "refresh_token": "old-refresh",
+                "expires_at": time.time() + 3600,
+                "resource_tokens": {"graph": {"access_token": "old-graph", "expires_at": time.time() + 3600}},
+            }
+        ),
+    )
+    forms = []
+
+    def handler(request):
+        if request.url.path.endswith("openid-configuration"):
+            return httpx.Response(200, json=_microsoft_metadata())
+        if str(request.url) == _microsoft_metadata()["token_endpoint"]:
+            form = dict(parse_qsl(request.content.decode()))
+            forms.append(form)
+            if form["grant_type"] == "authorization_code":
+                return httpx.Response(
+                    200,
+                    json={
+                        "access_token": "new-imap",
+                        "refresh_token": "new-refresh",
+                        "expires_in": 3600,
+                    },
+                )
+            assert form["grant_type"] == "refresh_token"
+            assert form["refresh_token"] == "new-refresh"
+            assert form["scope"] == PROVIDER_PRESETS["microsoft"]["token_scopes"]["graph"]
+            return httpx.Response(
+                200,
+                json={
+                    "access_token": "new-graph",
+                    "refresh_token": "rotated-refresh",
+                    "expires_in": 3600,
+                },
+            )
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(handler)
+    service = OAuthService(store, secretbox, transport=transport)
+    authorization_url = service.start(account_id)
+    state = parse_qs(urlsplit(authorization_url).query)["state"][0]
+    service.complete(f"http://127.0.0.1:8080/oauth/callback?code=auth-code&state={state}")
+
+    signed_in_secrets = secretbox.decrypt(store.get_account(account_id)["secrets_enc"])
+    assert signed_in_secrets["refresh_token"] == "new-refresh"
+    assert "resource_tokens" not in signed_in_secrets
+
+    graph_provider = TokenManager(store, secretbox, transport=transport).provider(
+        account_id, resource="graph"
+    )
+    assert graph_provider.token() == "new-graph"
+    assert [form["grant_type"] for form in forms] == ["authorization_code", "refresh_token"]
+    refreshed_secrets = secretbox.decrypt(store.get_account(account_id)["secrets_enc"])
+    assert refreshed_secrets["resource_tokens"]["graph"]["access_token"] == "new-graph"
+    assert refreshed_secrets["refresh_token"] == "rotated-refresh"
+
+
 def test_microsoft_refresh_uses_oidc_discovery(tmp_path):
     _settings, store, secretbox = _store(tmp_path)
     account_id = store.create_account(
