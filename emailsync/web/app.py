@@ -26,7 +26,7 @@ from emailsync.connectors.dav import DavClient
 from emailsync.crypto import SecretBox
 from emailsync.dav.collections import collection_rows
 from emailsync.dav.jmap_dest import JmapDavDestination
-from emailsync.dav.source import DavSource
+from emailsync.dav.source import DavSource, check_takeout_files
 from emailsync.db import Store
 from emailsync.jobs.manager import JobManager, ResetConfirmationRequired, merge_saved_settings, url_key
 from emailsync.mail.dest import make_dest
@@ -341,6 +341,20 @@ def _progress(tasks):
     return tasks
 
 
+def _save_upload(source, path, filename, max_bytes):
+    written = 0
+    with path.open("wb") as output:
+        while chunk := source.read(1024 * 1024):
+            written += len(chunk)
+            if max_bytes is not None and written > max_bytes:
+                output.close()
+                path.unlink(missing_ok=True)
+                raise ValueError(
+                    f"{filename} is larger than the {max_bytes // (1024 * 1024)} MB upload limit"
+                )
+            output.write(chunk)
+
+
 def _inherit_mail_settings(endpoint, mail_endpoint=None, inherit_credentials=True):
     if (
         inherit_credentials
@@ -368,6 +382,7 @@ def _endpoint_from_form(
     inherit_mail_credentials=True,
     import_dir=None,
     previous_endpoint=None,
+    max_upload_bytes=None,
 ):
     prefix = f"{kind}_{side}_"
     endpoint_type = str(form.get(prefix + "type") or "").strip()
@@ -396,8 +411,7 @@ def _endpoint_from_form(
         if upload_dirs is not None:
             upload_dirs.add(directory)
         path = directory / (filename or "upload")
-        with path.open("wb") as output:
-            shutil.copyfileobj(item.file, output)
+        _save_upload(item.file, path, filename, max_upload_bytes)
         files.append(str(path))
     if kind == "mail" and side == "source" and endpoint_type == "mbox" and import_dir is not None:
         import_root = Path(import_dir).expanduser().resolve()
@@ -413,6 +427,8 @@ def _endpoint_from_form(
                 continue
     if previous_files and not files:
         files.extend(previous_files)
+    if kind in ("contacts", "calendars") and endpoint_type == "file":
+        check_takeout_files(files, kind)
     username = str(form.get(prefix + "username") or "").strip()
     password = str(form.get(prefix + "password") or "")
     token = str(form.get(prefix + "token") or "")
@@ -457,6 +473,7 @@ async def _build_config(
                 inherit_mail_credentials=inherit_mail_credentials,
                 import_dir=settings.import_dir,
                 previous_endpoint=previous_pair.get(side),
+                max_upload_bytes=settings.max_upload_bytes,
             )
     sync_interval_minutes = int(form.get("sync_interval_minutes") or 0)
     mail_source = endpoints["mail"]["source"]

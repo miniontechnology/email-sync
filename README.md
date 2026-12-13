@@ -91,7 +91,9 @@ Gmail settings.
 
 Google Account app passwords and Google Takeout exports remain supported alternatives. App
 passwords can be used for Gmail IMAP; Takeout `.vcf`, `.ics`, or `.zip` files can be used as
-contacts and calendar sources.
+contacts and calendar sources. Each `.vcf`/`.ics` file (or zip entry) may be up to 200 MB, a
+migration's Takeout files may expand to 500 MB in total, and a zip may hold up to 10,000
+`.vcf`/`.ics` files.
 
 ## Google Takeout mail (mbox)
 
@@ -191,6 +193,7 @@ destination server.
 | `EMAIL_SYNC_MAX_CONCURRENT_JOBS` | `4` | Maximum number of jobs running at once |
 | `EMAIL_SYNC_AUTO_RESUME` | `true` | Resume queued/running jobs after a process restart |
 | `EMAIL_SYNC_LOG_LEVEL` | `INFO` | Application log level |
+| `EMAIL_SYNC_MAX_UPLOAD_MB` | `2048` | Largest file accepted per browser upload; put bigger mbox exports in the import folder |
 | `EMAIL_SYNC_OAUTH_REDIRECT_URI` | `http://127.0.0.1:8080/oauth/callback` | Loopback callback URI registered with OAuth servers |
 | `EMAIL_SYNC_BASE_URL` | unset | Public base URL used in notification links |
 | `EMAIL_SYNC_SMTP_HOST` | unset | SMTP host; setting it enables email notifications |

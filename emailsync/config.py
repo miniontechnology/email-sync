@@ -17,6 +17,7 @@ class Settings:
     auto_resume: bool
     log_level: str
     import_dir: Path = Path("/import")
+    max_upload_bytes: int = 2048 * 1024 * 1024
     admin_password: str | None = None
 
     @property
@@ -36,5 +37,6 @@ def load_settings() -> Settings:
         auto_resume=_bool(os.environ.get("EMAIL_SYNC_AUTO_RESUME"), True),
         log_level=os.environ.get("EMAIL_SYNC_LOG_LEVEL", "INFO"),
         import_dir=Path(os.environ.get("EMAIL_SYNC_IMPORT_DIR", "/import")),
+        max_upload_bytes=int(os.environ.get("EMAIL_SYNC_MAX_UPLOAD_MB", "2048")) * 1024 * 1024,
         admin_password=os.environ.get("EMAIL_SYNC_PASSWORD") or None,
     )
