@@ -8,7 +8,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from emailsync.accounts import resolve_endpoint
+from emailsync.accounts import check_account_compat, resolve_endpoint
 from emailsync.config import Settings
 from emailsync.crypto import SecretBox
 from emailsync.db import Store
@@ -21,7 +21,10 @@ from emailsync.web.app import create_app
 MICROSOFT_CLIENT_REQUIRED = (
     "Microsoft sign-in needs the client ID of your Microsoft Entra app registration; see the README."
 )
-MICROSOFT_SCOPES = "openid email profile offline_access https://outlook.office.com/IMAP.AccessAsUser.All"
+MICROSOFT_SCOPES = (
+    "openid email profile offline_access https://outlook.office.com/IMAP.AccessAsUser.All "
+    "https://graph.microsoft.com/Contacts.Read https://graph.microsoft.com/Calendars.Read"
+)
 
 
 def _store(tmp_path):
@@ -67,7 +70,7 @@ def _unsigned_id_token(claims):
     return f"e30.{payload}.signature"
 
 
-def _create_microsoft_account(client, tenant="", client_id="microsoft-client"):
+def _create_microsoft_account(client, tenant="", client_id="microsoft-client", scopes=""):
     return client.post(
         "/accounts",
         data={
@@ -75,6 +78,7 @@ def _create_microsoft_account(client, tenant="", client_id="microsoft-client"):
             "type": "microsoft",
             "tenant": tenant,
             "client_id": client_id,
+            "scopes": scopes,
         },
     )
 
@@ -107,6 +111,54 @@ def test_microsoft_account_save_rejects_invalid_tenant(tmp_path):
         in response.text
     )
     assert store.list_accounts() == []
+
+
+def test_microsoft_account_save_ignores_custom_scopes_and_clears_resource_tokens(tmp_path):
+    settings, store, secretbox = _store(tmp_path)
+    with TestClient(create_app(settings, store)) as client:
+        response = _create_microsoft_account(client, scopes="openid custom-resource")
+        assert response.status_code == 200
+        account = store.list_accounts()[0]
+        account_id = account["id"]
+        assert account["config"]["scopes"] == MICROSOFT_SCOPES
+
+        old_config = {
+            **account["config"],
+            "scopes": "openid email offline_access https://outlook.office.com/IMAP.AccessAsUser.All",
+        }
+        store.update_account(
+            account_id,
+            "Microsoft",
+            old_config,
+            secretbox.encrypt(
+                {
+                    "access_token": "old-imap",
+                    "refresh_token": "old-refresh",
+                    "expires_at": time.time() + 3600,
+                    "resource_tokens": {
+                        "graph": {
+                            "access_token": "old-graph",
+                            "expires_at": time.time() + 3600,
+                        }
+                    },
+                }
+            ),
+        )
+        response = client.post(
+            f"/accounts/{account_id}",
+            data={
+                "name": "Microsoft",
+                "type": "microsoft",
+                "tenant": "common",
+                "client_id": "microsoft-client",
+                "scopes": "custom-resource",
+            },
+        )
+
+    assert response.status_code == 200
+    saved = store.get_account(account_id)
+    assert saved["config"]["scopes"] == MICROSOFT_SCOPES
+    assert secretbox.decrypt(saved["secrets_enc"]) == {}
 
 
 def test_microsoft_account_save_uses_default_client_id_environment_variable(tmp_path, monkeypatch):
@@ -224,6 +276,7 @@ def test_microsoft_complete_keeps_entered_username_or_uses_preferred_username(
             form = dict(parse_qsl(request.content.decode()))
             assert form["client_id"] == "microsoft-client"
             assert form["grant_type"] == "authorization_code"
+            assert form["scope"] == PROVIDER_PRESETS["microsoft"]["token_scopes"]["imap"]
             return httpx.Response(
                 200,
                 json={
@@ -249,6 +302,39 @@ def test_microsoft_complete_keeps_entered_username_or_uses_preferred_username(
     saved = store.get_account(account_id)
     assert saved["config"]["username"] == expected_username
     assert secretbox.decrypt(saved["secrets_enc"])["access_token"] == "microsoft-access"
+
+
+def test_microsoft_complete_without_refresh_token_clears_resource_tokens(tmp_path):
+    _settings, store, secretbox = _store(tmp_path)
+    account_id = store.create_account(
+        "Microsoft",
+        _microsoft_config(),
+        secretbox.encrypt(
+            {
+                "access_token": "old-imap",
+                "refresh_token": "old-refresh",
+                "expires_at": time.time() + 3600,
+                "resource_tokens": {"graph": {"access_token": "old-graph", "expires_at": time.time() + 3600}},
+            }
+        ),
+    )
+
+    def handler(request):
+        if request.url.path.endswith("openid-configuration"):
+            return httpx.Response(200, json=_microsoft_metadata())
+        if str(request.url) == _microsoft_metadata()["token_endpoint"]:
+            return httpx.Response(200, json={"access_token": "new-imap", "expires_in": 3600})
+        return httpx.Response(404)
+
+    service = OAuthService(store, secretbox, transport=httpx.MockTransport(handler))
+    authorization_url = service.start(account_id)
+    state = parse_qs(urlsplit(authorization_url).query)["state"][0]
+    service.complete(f"http://127.0.0.1:8080/oauth/callback?code=auth-code&state={state}")
+
+    secrets = secretbox.decrypt(store.get_account(account_id)["secrets_enc"])
+    assert secrets["access_token"] == "new-imap"
+    assert "refresh_token" not in secrets
+    assert "resource_tokens" not in secrets
 
 
 def test_microsoft_refresh_uses_oidc_discovery(tmp_path):
@@ -287,6 +373,79 @@ def test_microsoft_refresh_uses_oidc_discovery(tmp_path):
     assert all("oauth-authorization-server" not in str(request.url) for request in requests)
 
 
+def test_microsoft_graph_token_is_cached_and_rejected_tokens_refresh_only_graph(tmp_path):
+    _settings, store, secretbox = _store(tmp_path)
+    account_id = store.create_account(
+        "Microsoft",
+        _microsoft_config(),
+        secretbox.encrypt(
+            {
+                "access_token": "imap-access",
+                "refresh_token": "refresh-0",
+                "expires_at": time.time() + 3600,
+            }
+        ),
+    )
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        if request.url.path.endswith("openid-configuration"):
+            return httpx.Response(200, json=_microsoft_metadata())
+        if str(request.url) == _microsoft_metadata()["token_endpoint"]:
+            form = dict(parse_qsl(request.content.decode()))
+            assert request.headers.get("Authorization") is None
+            assert form["scope"] == PROVIDER_PRESETS["microsoft"]["token_scopes"]["graph"]
+            if form["refresh_token"] == "refresh-0":
+                return httpx.Response(
+                    200,
+                    json={
+                        "access_token": "graph-access-1",
+                        "refresh_token": "refresh-1",
+                        "expires_in": 3600,
+                    },
+                )
+            assert form["refresh_token"] == "refresh-1"
+            return httpx.Response(
+                200,
+                json={
+                    "access_token": "graph-access-2",
+                    "refresh_token": "refresh-2",
+                    "expires_in": 3600,
+                },
+            )
+        return httpx.Response(404)
+
+    manager = TokenManager(store, secretbox, transport=httpx.MockTransport(handler))
+    graph_provider = manager.provider(account_id, resource="graph")
+
+    assert manager.provider(account_id, resource="graph") is graph_provider
+    assert manager.provider(account_id) is not graph_provider
+    assert graph_provider.token() == "graph-access-1"
+    assert len(requests) == 2
+    assert graph_provider.token() == "graph-access-1"
+    assert len(requests) == 2
+    saved = secretbox.decrypt(store.get_account(account_id)["secrets_enc"])
+    assert saved["access_token"] == "imap-access"
+    assert saved["resource_tokens"]["graph"]["access_token"] == "graph-access-1"
+    assert saved["refresh_token"] == "refresh-1"
+
+    assert graph_provider.token(force_refresh=True, rejected_token="graph-access-1") == "graph-access-2"
+    saved = secretbox.decrypt(store.get_account(account_id)["secrets_enc"])
+    assert saved["access_token"] == "imap-access"
+    assert saved["resource_tokens"]["graph"]["access_token"] == "graph-access-2"
+    assert saved["refresh_token"] == "refresh-2"
+    refresh_forms = [
+        dict(parse_qsl(request.content.decode()))
+        for request in requests
+        if str(request.url) == _microsoft_metadata()["token_endpoint"]
+    ]
+    assert [form["scope"] for form in refresh_forms] == [
+        PROVIDER_PRESETS["microsoft"]["token_scopes"]["graph"],
+        PROVIDER_PRESETS["microsoft"]["token_scopes"]["graph"],
+    ]
+
+
 def test_microsoft_imap_endpoint_uses_preset_and_oauth_token_provider(tmp_path):
     settings, store, _secretbox = _store(tmp_path)
     account_id = store.create_account("Microsoft", _microsoft_config(), None)
@@ -294,14 +453,23 @@ def test_microsoft_imap_endpoint_uses_preset_and_oauth_token_provider(tmp_path):
     accounts = {account_id: {**account, "secrets": {}}}
 
     class TokenManagerStub:
-        @staticmethod
-        def provider(_account_id):
+        def __init__(self):
+            self.resources = []
+
+        def provider(self, _account_id, resource=None):
+            self.resources.append(resource)
             return object()
 
-    endpoint = resolve_endpoint(Endpoint("imap", account_id=account_id), accounts, TokenManagerStub())
+    token_manager = TokenManagerStub()
+    endpoint = resolve_endpoint(Endpoint("imap", account_id=account_id), accounts, token_manager)
 
     assert (endpoint.host, endpoint.port, endpoint.security) == ("outlook.office365.com", 993, "ssl")
     assert endpoint.token_provider is not None
+    assert token_manager.resources == ["imap"]
+    graph = resolve_endpoint(Endpoint("graph", account_id=account_id), accounts, token_manager)
+    assert graph.url == "https://graph.microsoft.com/v1.0"
+    assert graph.token_provider is not None
+    assert token_manager.resources == ["imap", "graph"]
 
 
 @pytest.mark.parametrize("endpoint_type", ("jmap", "carddav", "gmail"))
@@ -317,3 +485,25 @@ def test_microsoft_account_rejects_non_imap_endpoints(tmp_path, endpoint_type):
 
     with pytest.raises(PermanentError, match=re.escape(message)):
         resolve_endpoint(Endpoint(endpoint_type, account_id=account_id), accounts, object())
+
+
+def test_graph_account_compatibility_requires_microsoft_preset():
+    google_account = {
+        "name": "Google",
+        "config": {"type": "google", "auth_method": "oauth"},
+    }
+    microsoft_account = {
+        "name": "Microsoft",
+        "config": {"type": "microsoft", "auth_method": "oauth"},
+    }
+    plain_account = {"name": "Plain", "config": {"type": "imap", "auth_method": "password"}}
+    endpoint = Endpoint("graph")
+
+    assert check_account_compat(endpoint, microsoft_account) is None
+    assert check_account_compat(endpoint, google_account) == (
+        "Account 'Google' is a Google account and can't be used for GRAPH"
+    )
+    assert check_account_compat(endpoint, plain_account) == (
+        "Account 'Plain' can't be used for Microsoft 365 / Outlook contacts and calendars; "
+        "choose a Microsoft 365 / Outlook account"
+    )

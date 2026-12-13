@@ -28,7 +28,17 @@ PROVIDER_PRESETS = {
     "microsoft": {
         "label": "Microsoft 365 / Outlook",
         "issuer_url": "https://login.microsoftonline.com/{tenant}/v2.0",
-        "scopes": "openid email profile offline_access https://outlook.office.com/IMAP.AccessAsUser.All",
+        "scopes": (
+            "openid email profile offline_access https://outlook.office.com/IMAP.AccessAsUser.All "
+            "https://graph.microsoft.com/Contacts.Read https://graph.microsoft.com/Calendars.Read"
+        ),
+        "token_scopes": {
+            "imap": "https://outlook.office.com/IMAP.AccessAsUser.All offline_access",
+            "graph": (
+                "https://graph.microsoft.com/Contacts.Read https://graph.microsoft.com/Calendars.Read "
+                "offline_access"
+            ),
+        },
         "auth_params": {},
         "replace_username_on_sign_in": False,
         "client_secret_required": False,
@@ -39,6 +49,7 @@ PROVIDER_PRESETS = {
         "oidc_discovery": True,
         "endpoints": {
             "imap": {"host": "outlook.office365.com", "port": 993, "security": "ssl"},
+            "graph": {"url": "https://graph.microsoft.com/v1.0"},
         },
     },
 }

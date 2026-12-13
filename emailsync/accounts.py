@@ -29,6 +29,11 @@ def check_account_compat(endpoint: Endpoint, account) -> str | None:
         if auth_method != "oauth":
             return f"Account '{name}' is a {preset['label']} account and requires OAuth authentication"
         return None
+    if endpoint.type == "graph":
+        return (
+            f"Account '{name}' can't be used for Microsoft 365 / Outlook contacts and calendars; "
+            "choose a Microsoft 365 / Outlook account"
+        )
     if endpoint.type in ("imap", "gmail") and auth_method == "token":
         return f"Account '{name}' uses a static token, which IMAP can't use; use a password or OAuth"
     if endpoint.type in ("imap", "gmail") and not config.get("host"):
@@ -63,5 +68,10 @@ def resolve_endpoint(endpoint: Endpoint | None, accounts, token_manager=None) ->
     if auth_method == "oauth":
         if token_manager is None:
             raise AuthError(f"OAuth sign-in for account '{account['name']}' is unavailable.")
-        endpoint.token_provider = token_manager.provider(int(endpoint.account_id))
+        token_scopes = preset.get("token_scopes", {}) if preset else {}
+        resource = endpoint.type if endpoint.type in token_scopes else None
+        if resource is not None:
+            endpoint.token_provider = token_manager.provider(int(endpoint.account_id), resource=resource)
+        else:
+            endpoint.token_provider = token_manager.provider(int(endpoint.account_id))
     return endpoint
