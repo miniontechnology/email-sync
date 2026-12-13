@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 from emailsync.config import Settings
 from emailsync.crypto import SecretBox
 from emailsync.db import Store
+from emailsync.jobs.control import RunControl
 from emailsync.jobs.manager import JobManager
 from emailsync.mail.mbox import (
     MboxSource,
@@ -15,6 +16,7 @@ from emailsync.mail.mbox import (
     index_lock_for,
     mbox_fingerprint,
 )
+from emailsync.mail.pipeline import MailMigration
 from emailsync.options import Endpoint, JobConfig, Options
 from emailsync.web.app import create_app
 
@@ -293,3 +295,30 @@ def test_takeout_sweep_keeps_referenced_data_and_removes_inactive_orphans(tmp_pa
     assert locked_extract.exists()
     assert (locked_extract / "active.mbox.partial").exists()
     assert (index_root / "active.db.partial").exists()
+
+
+def test_job_manager_uses_settings_takeout_directory_for_migrations(tmp_path):
+    settings = Settings(tmp_path / "data", "test-key", 2, True, "INFO")
+    store = Store(settings.db_path)
+    secretbox = SecretBox.from_settings(settings.secret_key, settings.data_dir)
+    manager = JobManager(store, secretbox, settings)
+    config = JobConfig(
+        "Takeout",
+        {
+            "mail": {
+                "source": Endpoint("mbox", files=["/import/takeout.mbox"]),
+                "dest": Endpoint("imap", host="destination", username="alice"),
+            },
+            "contacts": {"source": None, "dest": None},
+            "calendars": {"source": None, "dest": None},
+        },
+        Options(),
+    )
+
+    migration = manager._migration(1, "mail", config, RunControl())
+    source = migration.source_factory(config.endpoints["mail"]["source"], config.options)
+    try:
+        assert isinstance(migration, MailMigration)
+        assert source.work_dir == settings.data_dir / "takeout"
+    finally:
+        source.close()

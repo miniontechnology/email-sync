@@ -222,8 +222,8 @@ def mbox_label_rows(labels: dict[str, int], options: Options) -> list[dict]:
         "\\Spam": ("spam", "@junk"),
         "\\Trash": ("trash", "@trash"),
     }
-    present = set(labels)
-    saved = set(options.exclude_folders) | set(options.folder_map)
+    present = set(labels) - {"\\Starred"}
+    saved = (set(options.exclude_folders) | set(options.folder_map)) - {"\\Starred"}
     rows = []
     for key in sorted(present | saved, key=str.casefold):
         kind, default_target = special.get(key, ("normal", key))

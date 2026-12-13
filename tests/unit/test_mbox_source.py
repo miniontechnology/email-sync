@@ -1,8 +1,12 @@
+import gc
 import hashlib
 import io
 import json
 import tarfile
+import threading
+import weakref
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -301,12 +305,13 @@ def test_archive_extraction_is_safe_reused_and_indexes_reused(tmp_path, monkeypa
     assert (extracted_dir / "complete.json").is_file()
     source.close()
 
+    monkeypatch.setattr("emailsync.mail.mbox._PARSED_GROUP_CACHE", weakref.WeakValueDictionary())
     scans = []
     original_scan = MboxSource._scan_mbox
 
-    def scan_spy(self, path):
+    def scan_spy(self, path, *args):
         scans.append(path)
-        return original_scan(self, path)
+        return original_scan(self, path, *args)
 
     monkeypatch.setattr(MboxSource, "_scan_mbox", scan_spy)
     second = _source(tmp_path, archive, work_dir=work_dir)
@@ -367,8 +372,9 @@ def test_index_requires_first_read_then_reuses_sidecar(tmp_path, monkeypatch):
     source.connect()
     assert source.labels() == {"Work": 1}
     source.close()
+    monkeypatch.setattr("emailsync.mail.mbox._PARSED_GROUP_CACHE", weakref.WeakValueDictionary())
 
-    def unexpected_scan(_self, _path):
+    def unexpected_scan(_self, _path, *_args):
         raise AssertionError("the existing index should be reused")
 
     monkeypatch.setattr(MboxSource, "_scan_mbox", unexpected_scan)
@@ -378,15 +384,83 @@ def test_index_requires_first_read_then_reuses_sidecar(tmp_path, monkeypatch):
     reused.close()
 
 
+def test_parsed_groups_are_shared_between_concurrent_sources(tmp_path, monkeypatch):
+    path = _write_mbox(
+        tmp_path / "shared.mbox",
+        [
+            ("Mon Jan  1 00:00:00 +0000 2024", _message("shared-one", ["Work"])),
+            ("Tue Jan  2 00:00:00 +0000 2024", _message("shared-two", ["Inbox"], body="Second")),
+        ],
+    )
+    sources = [_source(tmp_path, path), _source(tmp_path, path)]
+    original_scan = MboxSource._scan_mbox
+    original_read = MboxSource._read_index
+    scans = []
+    reads = []
+    spy_lock = threading.Lock()
+    barrier = threading.Barrier(len(sources))
+
+    def scan_spy(self, filename, write_record):
+        with spy_lock:
+            scans.append(filename)
+        return original_scan(self, filename, write_record)
+
+    def read_spy(index_path, fingerprint=None):
+        with spy_lock:
+            reads.append(index_path)
+        return original_read(index_path, fingerprint)
+
+    monkeypatch.setattr(MboxSource, "_scan_mbox", scan_spy)
+    monkeypatch.setattr(MboxSource, "_read_index", staticmethod(read_spy))
+
+    def connect(source):
+        barrier.wait()
+        source.connect()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(connect, sources))
+
+    assert len(scans) == 1
+    assert len(reads) == 1
+    assert sources[0]._groups_holder is sources[1]._groups_holder
+    scope_a = sources[0].scopes()[0]
+    scope_b = sources[1].scopes()[0]
+    validity_a, uids_a = sources[0].open_scope(scope_a)
+    validity_b, uids_b = sources[1].open_scope(scope_b)
+    assert (validity_a, uids_a) == (validity_b, uids_b)
+    assert sources[0].fetch_meta(scope_a, uids_a) == sources[1].fetch_meta(scope_b, uids_b)
+    assert sources[0].fetch_bodies(scope_a, uids_a) == sources[1].fetch_bodies(scope_b, uids_b)
+    with pytest.raises(TypeError):
+        sources[0]._groups["another"] = sources[0]._groups[scope_a.name]
+    with pytest.raises(TypeError):
+        sources[0]._groups[scope_a.name].messages[99] = sources[0]._groups[scope_a.name].messages[1]
+    holder_ref = weakref.ref(sources[0]._groups_holder)
+    for source in sources:
+        source.close()
+    del source
+    sources.clear()
+    gc.collect()
+    assert holder_ref() is None
+
+
 def test_mbox_label_picker_rows_and_missing_saved_keys():
     options = Options(
         include_spam=True,
-        exclude_folders=["Old label"],
-        folder_map={"\\Trash": "Deleted", "Old label": ""},
+        exclude_folders=["Old label", "\\Starred"],
+        folder_map={"\\Trash": "Deleted", "Old label": "", "\\Starred": "Starred"},
         gmail_important_as_folder=True,
     )
     rows = mbox_label_rows(
-        {"\\Inbox": 2, "\\Sent": 1, "\\Draft": 1, "\\Important": 1, "\\Spam": 1, "\\Trash": 1, "Work": 4},
+        {
+            "\\Inbox": 2,
+            "\\Sent": 1,
+            "\\Draft": 1,
+            "\\Important": 1,
+            "\\Spam": 1,
+            "\\Trash": 1,
+            "\\Starred": 3,
+            "Work": 4,
+        },
         options,
     )
     by_key = {row["key"]: row for row in rows}
@@ -403,6 +477,7 @@ def test_mbox_label_picker_rows_and_missing_saved_keys():
     assert by_key["Work"]["default_target"] == "Work"
     assert by_key["Old label"]["missing"] is True
     assert by_key["Old label"]["included"] is False
+    assert "\\Starred" not in by_key
 
 
 def test_mbox_validation_is_one_way_and_reports_missing_file(tmp_path):

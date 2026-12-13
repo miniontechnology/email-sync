@@ -445,7 +445,7 @@ document.addEventListener("DOMContentLoaded", () => {
           data.dest_folders?.length ? `Loaded ${data.dest_folders.length} destination folders.` : ""
         );
         if (data.dest_detail) destStatus.classList.add("failure");
-        sourceRows = data.ok ? (data.rows || []) : null;
+        sourceRows = data.ok ? (data.rows || []).filter(row => !row.missing) : null;
         destFolders = data.dest_folders || [];
         if (!data.ok) result.replaceChildren();
         renderRows();

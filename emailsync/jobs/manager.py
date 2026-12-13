@@ -1,5 +1,6 @@
 """Background job lifecycle and scheduling."""
 
+import functools
 import json
 import shutil
 import threading
@@ -13,6 +14,7 @@ from emailsync.config import Settings
 from emailsync.dav.pipeline import DavMigration
 from emailsync.jobs.control import RunControl, TaskResult
 from emailsync.mail.pipeline import MailMigration
+from emailsync.mail.source import make_source
 from emailsync.notify.dispatcher import NotificationService
 from emailsync.oauth import TokenManager
 from emailsync.options import JobConfig
@@ -619,7 +621,12 @@ class JobManager:
             return self._log(job_id, level, message)
 
         if kind == "mail":
-            return self.mail_factory(self.store, job_id, config, control, log=log)
+            kwargs = {"log": log}
+            if self.mail_factory is MailMigration:
+                kwargs["source_factory"] = functools.partial(
+                    make_source, work_dir=self.settings.data_dir / "takeout"
+                )
+            return self.mail_factory(self.store, job_id, config, control, **kwargs)
         return self.dav_factory(self.store, job_id, kind, config, control, log=log)
 
     def _run_job(self, job_id):
