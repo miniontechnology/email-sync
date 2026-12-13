@@ -316,6 +316,23 @@ def _progress(tasks):
     return tasks
 
 
+def _inherit_mail_settings(endpoint, mail_endpoint=None, inherit_credentials=True):
+    if (
+        inherit_credentials
+        and endpoint.type in ("carddav", "caldav", "jmap")
+        and (not endpoint.username or not endpoint.password)
+    ):
+        endpoint.username = endpoint.username or (mail_endpoint.username if mail_endpoint else "")
+        endpoint.password = endpoint.password or (mail_endpoint.password if mail_endpoint else "")
+    if endpoint.account_id:
+        endpoint.username = endpoint.password = endpoint.token = ""
+    if endpoint.type == "jmap" and mail_endpoint and mail_endpoint.type == "jmap":
+        endpoint.url = endpoint.url or mail_endpoint.url
+        if inherit_credentials and not endpoint.password:
+            endpoint.token = endpoint.token or mail_endpoint.token
+    return endpoint
+
+
 def _endpoint_from_form(
     form,
     kind,
@@ -373,25 +390,12 @@ def _endpoint_from_form(
         files.extend(previous_files)
     username = str(form.get(prefix + "username") or "").strip()
     password = str(form.get(prefix + "password") or "")
-    if (
-        inherit_mail_credentials
-        and endpoint_type in ("carddav", "caldav", "jmap")
-        and (not username or not password)
-    ):
-        username = username or (mail_endpoint.username if mail_endpoint else "")
-        password = password or (mail_endpoint.password if mail_endpoint else "")
     token = str(form.get(prefix + "token") or "")
     url = str(form.get(prefix + "url") or "").strip()
     account_id = form.get(prefix + "account_id")
     account_id = int(account_id) if account_id and str(account_id).isdigit() else None
-    if account_id:
-        username = password = token = ""
-    if endpoint_type == "jmap" and mail_endpoint and mail_endpoint.type == "jmap":
-        url = url or mail_endpoint.url
-        if inherit_mail_credentials and not password:
-            token = token or mail_endpoint.token
     files = list(dict.fromkeys(files))
-    return Endpoint(
+    endpoint = Endpoint(
         type=endpoint_type,
         account_id=account_id,
         host=str(form.get(prefix + "host") or "").strip(),
@@ -404,6 +408,7 @@ def _endpoint_from_form(
         insecure_tls=bool(form.get(prefix + "insecure_tls")),
         files=files,
     )
+    return _inherit_mail_settings(endpoint, mail_endpoint, inherit_mail_credentials)
 
 
 async def _build_config(
@@ -893,6 +898,12 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
             test_config = JobConfig("", endpoints, options)
             merge_saved_settings(test_config, manager._load_config(job, resolve=False))
             endpoint = test_config.endpoints[kind][side]
+        elif kind != "mail":
+            mail_endpoints = body.get("mail_endpoints")
+            mail_endpoint = (
+                Endpoint.from_dict(mail_endpoints.get(side)) if isinstance(mail_endpoints, dict) else None
+            )
+            endpoint = _inherit_mail_settings(endpoint, mail_endpoint)
         return resolve_endpoint(endpoint, load_accounts(store, secretbox), token_manager), options
 
     @app.post("/api/test")
