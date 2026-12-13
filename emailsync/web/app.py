@@ -277,12 +277,19 @@ def _notification_settings_from_form(form, store, secretbox, env_fields):
 ACCOUNT_SECRET_FIELDS = ("password", "token", "client_secret", "access_token", "refresh_token", "expires_at")
 
 
+def _account_port(config):
+    port = int(config.get("port") or 0)
+    if config.get("type") in ("imap", "gmail"):
+        return port or (993 if (config.get("security") or "ssl") == "ssl" else 143)
+    return port
+
+
 def _account_target(config):
     return (
         config.get("type", ""),
         str(config.get("url") or "").rstrip("/").lower(),
         str(config.get("host") or "").lower(),
-        int(config.get("port") or 0),
+        _account_port(config),
         config.get("security") or "ssl",
         str(config.get("username") or "").lower(),
         bool(config.get("insecure_tls")),

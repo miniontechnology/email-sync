@@ -929,3 +929,15 @@ def test_account_url_change_clears_token_but_keeps_replacement(tmp_path):
         )
     assert "cleared" not in response.headers["location"]
     assert secretbox.decrypt(store.get_account(account_id)["secrets_enc"]) == {"token": "new-token"}
+
+
+def test_account_explicit_default_port_keeps_saved_password(tmp_path):
+    settings, store, secretbox = _store(tmp_path)
+    form = _imap_account_form(port="")
+    config = {key: value for key, value in form.items() if key != "name"}
+    config["port"] = 0
+    account_id = _account(store, secretbox, config=config, secrets={"password": "saved-password"})
+    with TestClient(create_app(settings, store)) as client:
+        response = client.post(f"/accounts/{account_id}", data={**form, "port": "993"}, follow_redirects=False)
+    assert "cleared" not in response.headers["location"]
+    assert secretbox.decrypt(store.get_account(account_id)["secrets_enc"]) == {"password": "saved-password"}
