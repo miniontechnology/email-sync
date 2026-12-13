@@ -1723,3 +1723,34 @@ def test_endpoint_apis_accept_uploaded_file_paths(tmp_path):
 
     assert tested.json()["ok"] is True
     assert tested.json()["folders"] == [{"source": "team-contacts", "target": "team-contacts"}]
+
+
+def test_endpoint_apis_ignore_leftover_files_for_server_endpoints(tmp_path, monkeypatch):
+    settings, store, manager = make_manager(tmp_path)
+    manager._schedule_once = lambda: None
+    seen = []
+
+    class FakeDavClient:
+        def __init__(self, endpoint, _kind):
+            seen.append(endpoint.files)
+
+        def discover(self):
+            return "", [{"displayname": "Personal", "href": "/personal/"}]
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("emailsync.web.app.DavClient", FakeDavClient)
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        tested = client.post(
+            "/api/test",
+            json={
+                "kind": "contacts",
+                "side": "source",
+                "endpoint": {"type": "carddav", "url": "https://dav.example", "files": ["/etc/hosts.vcf"]},
+            },
+        )
+
+    assert tested.json()["ok"] is True
+    assert seen == [[]]

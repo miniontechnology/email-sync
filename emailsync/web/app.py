@@ -875,6 +875,9 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
         return RedirectResponse(f"/jobs/{job_id}", status_code=303)
 
     def _confine_request_files(endpoint, kind, side):
+        if endpoint.type not in ("file", "mbox"):
+            endpoint.files = []
+            return
         if not endpoint.files:
             return
         if not isinstance(endpoint.files, list):
