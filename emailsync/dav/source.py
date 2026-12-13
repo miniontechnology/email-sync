@@ -1,5 +1,6 @@
 """DAV and Takeout-file sources for contacts and calendars."""
 
+import os
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -100,19 +101,70 @@ class DavSource:
         return self.client.get(ref)
 
 
+MAX_TAKEOUT_ENTRY_BYTES = 200 * 1024 * 1024
+MAX_TAKEOUT_TOTAL_BYTES = 500 * 1024 * 1024
+MAX_TAKEOUT_ENTRIES = 10_000
+
+
+class TakeoutLimitError(ValueError):
+    pass
+
+
+def _megabytes(size: int) -> str:
+    return f"{size // (1024 * 1024)} MB"
+
+
+class _ReadBudget:
+    def __init__(self):
+        self.total = 0
+        self.entries = 0
+
+    def reserve(self, label: str, size: int):
+        if size > MAX_TAKEOUT_ENTRY_BYTES:
+            raise TakeoutLimitError(
+                f"{label} is larger than the {_megabytes(MAX_TAKEOUT_ENTRY_BYTES)} limit per file"
+            )
+        self.entries += 1
+        if self.entries > MAX_TAKEOUT_ENTRIES:
+            raise TakeoutLimitError(f"Takeout files contain more than {MAX_TAKEOUT_ENTRIES} files to import")
+        self.total += size
+        if self.total > MAX_TAKEOUT_TOTAL_BYTES:
+            raise TakeoutLimitError(
+                f"Takeout files expand to more than the {_megabytes(MAX_TAKEOUT_TOTAL_BYTES)} total limit"
+            )
+
+
+def _read_limited(handle, label: str, declared: int) -> bytes:
+    data = handle.read(declared + 1)
+    if len(data) > declared:
+        raise TakeoutLimitError(f"{label} is larger than its recorded size")
+    return data
+
+
 def _file_collections(paths: list[str], kind: str):
     wanted = ".vcf" if kind == "contacts" else ".ics"
+    budget = _ReadBudget()
     for path in paths:
         source = Path(path)
         if source.suffix.lower() == ".zip":
             with zipfile.ZipFile(source) as archive:
                 grouped = {}
-                for name in archive.namelist():
-                    if Path(name).suffix.lower() == wanted:
-                        grouped.setdefault(Path(name).stem, []).append((Path(name).name, archive.read(name)))
+                for info in archive.infolist():
+                    name = info.filename
+                    if info.is_dir() or Path(name).suffix.lower() != wanted:
+                        continue
+                    label = f"{source.name}: {name}"
+                    budget.reserve(label, info.file_size)
+                    with archive.open(info) as handle:
+                        data = _read_limited(handle, label, info.file_size)
+                    grouped.setdefault(Path(name).stem, []).append((Path(name).name, data))
                 yield from grouped.items()
         elif source.suffix.lower() == wanted:
-            yield source.stem, [(source.name, source.read_bytes())]
+            with source.open("rb") as handle:
+                size = os.fstat(handle.fileno()).st_size
+                budget.reserve(source.name, size)
+                data = _read_limited(handle, source.name, size)
+            yield source.stem, [(source.name, data)]
 
 
 def _decode_objects(data: str | bytes, kind: str):

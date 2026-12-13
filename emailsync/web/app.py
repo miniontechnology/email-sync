@@ -316,6 +316,20 @@ def _progress(tasks):
     return tasks
 
 
+def _save_upload(source, path, filename, max_bytes):
+    written = 0
+    with path.open("wb") as output:
+        while chunk := source.read(1024 * 1024):
+            written += len(chunk)
+            if max_bytes is not None and written > max_bytes:
+                output.close()
+                path.unlink(missing_ok=True)
+                raise ValueError(
+                    f"{filename} is larger than the {max_bytes // (1024 * 1024)} MB upload limit"
+                )
+            output.write(chunk)
+
+
 def _endpoint_from_form(
     form,
     kind,
@@ -326,6 +340,7 @@ def _endpoint_from_form(
     inherit_mail_credentials=True,
     import_dir=None,
     previous_endpoint=None,
+    max_upload_bytes=None,
 ):
     prefix = f"{kind}_{side}_"
     endpoint_type = str(form.get(prefix + "type") or "").strip()
@@ -354,8 +369,7 @@ def _endpoint_from_form(
         if upload_dirs is not None:
             upload_dirs.add(directory)
         path = directory / (filename or "upload")
-        with path.open("wb") as output:
-            shutil.copyfileobj(item.file, output)
+        _save_upload(item.file, path, filename, max_upload_bytes)
         files.append(str(path))
     if kind == "mail" and side == "source" and endpoint_type == "mbox" and import_dir is not None:
         import_root = Path(import_dir).expanduser().resolve()
@@ -427,6 +441,7 @@ async def _build_config(
                 inherit_mail_credentials=inherit_mail_credentials,
                 import_dir=settings.import_dir,
                 previous_endpoint=previous_pair.get(side),
+                max_upload_bytes=settings.max_upload_bytes,
             )
     sync_interval_minutes = int(form.get("sync_interval_minutes") or 0)
     mail_source = endpoints["mail"]["source"]
