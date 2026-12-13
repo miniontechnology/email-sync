@@ -12,6 +12,8 @@ services:
     environment:
       # Set a stable random value before creating jobs, or persisted credentials cannot be decrypted.
       EMAIL_SYNC_SECRET_KEY: ${EMAIL_SYNC_SECRET_KEY:-}
+      # Web UI password. When unset, a random one is generated in /data/admin-password.
+      EMAIL_SYNC_PASSWORD: ${EMAIL_SYNC_PASSWORD:-}
       EMAIL_SYNC_MAX_CONCURRENT_JOBS: ${EMAIL_SYNC_MAX_CONCURRENT_JOBS:-4}
       EMAIL_SYNC_AUTO_RESUME: ${EMAIL_SYNC_AUTO_RESUME:-true}
       EMAIL_SYNC_IMPORT_DIR: ${EMAIL_SYNC_IMPORT_DIR:-/import}

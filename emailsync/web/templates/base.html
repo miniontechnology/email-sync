@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}Email Sync{% endblock %} · Email Sync</title>
+  {% if request.state.csrf_token %}<meta name="csrf-token" content="{{ request.state.csrf_token }}">{% endif %}
   <link rel="stylesheet" href="/static/style.css">
   <script defer src="/static/app.js"></script>
 </head>
@@ -12,6 +13,7 @@
     <a class="brand" href="/"><span class="brand-mark">↗</span><span>Email Sync</span></a>
     <nav class="topbar-nav"><a href="/">Migrations</a><a href="/accounts">Accounts</a><a href="/settings/notifications">Notifications</a></nav>
     <span class="topbar-note">Private migration workspace</span>
+    {% if request.state.csrf_token %}<form method="post" action="/logout" class="topbar-logout"><input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}"><button class="button secondary">Sign out</button></form>{% endif %}
   </header>
   <main class="page">
     {% block content %}{% endblock %}

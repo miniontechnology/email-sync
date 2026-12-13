@@ -869,3 +869,77 @@ def test_manager_does_not_auto_resume_paused_reauth_job(tmp_path):
     assert store.get_job(job_id)["status"] == "paused"
     clone_id = manager.clone(job_id)
     assert store.get_job(clone_id)["config"]["endpoints"]["mail"]["source"]["account_id"] == account_id
+
+
+def _imap_account_form(**overrides):
+    form = {
+        "name": "Mail",
+        "type": "imap",
+        "host": "imap.example.test",
+        "port": "993",
+        "security": "ssl",
+        "username": "alice",
+        "auth_method": "password",
+    }
+    form.update(overrides)
+    return form
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"host": "attacker.example.test"},
+        {"port": "143"},
+        {"security": "none"},
+        {"security": "starttls"},
+        {"username": "mallory"},
+        {"insecure_tls": "on"},
+    ],
+)
+def test_account_target_change_clears_saved_password(tmp_path, change):
+    settings, store, secretbox = _store(tmp_path)
+    form = _imap_account_form()
+    config = {key: value for key, value in form.items() if key != "name"}
+    config["port"] = 993
+    account_id = _account(store, secretbox, config=config, secrets={"password": "saved-password"})
+    with TestClient(create_app(settings, store)) as client:
+        kept = client.post(f"/accounts/{account_id}", data=form, follow_redirects=False)
+        assert secretbox.decrypt(store.get_account(account_id)["secrets_enc"]) == {
+            "password": "saved-password"
+        }
+        assert "cleared" not in kept.headers["location"]
+        response = client.post(f"/accounts/{account_id}", data={**form, **change}, follow_redirects=False)
+    assert response.status_code == 303
+    assert "cleared" in response.headers["location"]
+    assert secretbox.decrypt(store.get_account(account_id)["secrets_enc"]) == {}
+
+
+def test_account_url_change_clears_token_but_keeps_replacement(tmp_path):
+    settings, store, secretbox = _store(tmp_path)
+    config = {"type": "jmap", "url": "https://mail.example.test", "auth_method": "token", "username": "alice"}
+    account_id = _account(store, secretbox, config=config, secrets={"token": "saved-token"})
+    form = {"name": "Mail", **config}
+    with TestClient(create_app(settings, store)) as client:
+        client.post(f"/accounts/{account_id}", data={**form, "url": "http://mail.example.test"})
+        assert secretbox.decrypt(store.get_account(account_id)["secrets_enc"]) == {}
+        response = client.post(
+            f"/accounts/{account_id}",
+            data={**form, "url": "https://other.example.test", "token": "new-token"},
+            follow_redirects=False,
+        )
+    assert "cleared" not in response.headers["location"]
+    assert secretbox.decrypt(store.get_account(account_id)["secrets_enc"]) == {"token": "new-token"}
+
+
+def test_account_explicit_default_port_keeps_saved_password(tmp_path):
+    settings, store, secretbox = _store(tmp_path)
+    form = _imap_account_form(port="")
+    config = {key: value for key, value in form.items() if key != "name"}
+    config["port"] = 0
+    account_id = _account(store, secretbox, config=config, secrets={"password": "saved-password"})
+    with TestClient(create_app(settings, store)) as client:
+        response = client.post(
+            f"/accounts/{account_id}", data={**form, "port": "993"}, follow_redirects=False
+        )
+    assert "cleared" not in response.headers["location"]
+    assert secretbox.decrypt(store.get_account(account_id)["secrets_enc"]) == {"password": "saved-password"}
