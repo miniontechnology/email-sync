@@ -206,9 +206,15 @@ def test_microsoft_start_uses_preset_client_required_error(tmp_path):
         service.start(account_id)
 
 
-def test_microsoft_complete_uses_public_client_and_preferred_username(tmp_path):
+@pytest.mark.parametrize(
+    ("username", "expected_username"),
+    [("", "alice@outlook.example"), ("shared@outlook.example", "shared@outlook.example")],
+)
+def test_microsoft_complete_keeps_entered_username_or_uses_preferred_username(
+    tmp_path, username, expected_username
+):
     _settings, store, secretbox = _store(tmp_path)
-    account_id = store.create_account("Microsoft", _microsoft_config(), None)
+    account_id = store.create_account("Microsoft", _microsoft_config(username=username), None)
     token_requests = []
 
     def handler(request):
@@ -243,7 +249,7 @@ def test_microsoft_complete_uses_public_client_and_preferred_username(tmp_path):
 
     assert len(token_requests) == 1
     saved = store.get_account(account_id)
-    assert saved["config"]["username"] == "alice@outlook.example"
+    assert saved["config"]["username"] == expected_username
     assert secretbox.decrypt(saved["secrets_enc"])["access_token"] == "microsoft-access"
 
 

@@ -109,6 +109,7 @@ Entra:
 3. Copy the **Application (client) ID**. No client secret is needed.
 4. In Email Sync, create an account, choose **Microsoft 365 / Outlook**, paste the client ID, save,
    and sign in. Use the account with a Generic IMAP source.
+   To migrate a shared mailbox you have access to, enter its address as Username before signing in.
 
 `EMAIL_SYNC_MICROSOFT_CLIENT_ID` supplies a default client ID. Work/school tenants may require an
 administrator to approve the app. IMAP must be enabled for the mailbox in Exchange admin center →

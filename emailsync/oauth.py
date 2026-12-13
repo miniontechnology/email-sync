@@ -323,8 +323,11 @@ class OAuthService:
         else:
             secret.pop("refresh_token", None)
         secret["expires_at"] = time.time() + int(result.get("expires_in", 3600))
+        preset = PROVIDER_PRESETS.get(config.get("type"))
         id_token_email = _id_token_email(result.get("id_token", ""))
-        if id_token_email and (not config.get("username") or config.get("type") in PROVIDER_PRESETS):
+        if id_token_email and (
+            not config.get("username") or (preset and preset.get("replace_username_on_sign_in"))
+        ):
             config["username"] = id_token_email
         self._save(account)
         return account

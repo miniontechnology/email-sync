@@ -13,6 +13,7 @@ PROVIDER_PRESETS = {
             "https://www.googleapis.com/auth/carddav https://www.googleapis.com/auth/calendar"
         ),
         "auth_params": {"access_type": "offline", "prompt": "consent"},
+        "replace_username_on_sign_in": True,
         "client_secret_required": True,
         "client_required": GOOGLE_CLIENT_REQUIRED,
         "default_client_id_env": None,
@@ -29,6 +30,7 @@ PROVIDER_PRESETS = {
         "issuer_url": "https://login.microsoftonline.com/{tenant}/v2.0",
         "scopes": "openid email profile offline_access https://outlook.office.com/IMAP.AccessAsUser.All",
         "auth_params": {},
+        "replace_username_on_sign_in": False,
         "client_secret_required": False,
         "client_required": (
             "Microsoft sign-in needs the client ID of your Microsoft Entra app registration; see the README."
