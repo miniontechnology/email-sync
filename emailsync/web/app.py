@@ -974,11 +974,37 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
             return HTMLResponse(str(exc), status_code=400)
         return RedirectResponse(f"/jobs/{job_id}", status_code=303)
 
+    def _confine_request_files(endpoint, kind, side):
+        if endpoint.type not in ("file", "mbox"):
+            endpoint.files = []
+            return
+        if not endpoint.files:
+            return
+        if not isinstance(endpoint.files, list):
+            raise ValueError("Files must be a list.")
+        if endpoint.type == "file" and kind in ("contacts", "calendars") and side == "source":
+            roots, suffixes = [settings.uploads_dir], (".vcf", ".ics", ".zip")
+        elif endpoint.type == "mbox" and kind == "mail" and side == "source":
+            roots, suffixes = [settings.uploads_dir, settings.import_dir], MBOX_FILE_SUFFIXES
+        else:
+            raise ValueError("Files are not allowed for this endpoint.")
+        resolved_roots = [Path(root).expanduser().resolve() for root in roots]
+        files = []
+        for value in endpoint.files:
+            path = Path(str(value)).expanduser().resolve()
+            if not path.name.lower().endswith(suffixes) or not any(
+                path.is_relative_to(root) for root in resolved_roots
+            ):
+                raise ValueError("Files must be uploaded or chosen from the import folder.")
+            files.append(str(path))
+        endpoint.files = files
+
     def _resolve_request_endpoint(body, endpoint_field, kind, side):
         endpoint = Endpoint.from_dict(body.get(endpoint_field))
         options = Options.from_dict(body.get("options"))
         if endpoint is None:
             return None, options
+        _confine_request_files(endpoint, kind, side)
         endpoints = {
             configured_kind: {"source": None, "dest": None}
             for configured_kind in ("mail", "contacts", "calendars")

@@ -320,7 +320,8 @@ def test_import_file_listing_and_missing_folder_response(tmp_path):
 
 def test_mbox_folder_picker_waits_for_index_then_returns_label_rows(tmp_path):
     settings, _store, _manager, app = _application(tmp_path)
-    path = tmp_path / "selected.mbox"
+    settings.import_dir.mkdir()
+    path = settings.import_dir / "selected.mbox"
     path.write_bytes(_sample_mbox())
     source_payload = {"type": "mbox", "files": [str(path)]}
 
@@ -439,3 +440,23 @@ def test_job_manager_uses_settings_takeout_directory_for_migrations(tmp_path):
         assert source.work_dir == settings.data_dir / "takeout"
     finally:
         source.close()
+
+
+def test_mbox_folder_picker_rejects_request_paths_outside_upload_and_import_roots(tmp_path, monkeypatch):
+    settings, _store, _manager, app = _application(tmp_path)
+    outside = tmp_path / "outside.mbox"
+    outside.write_bytes(_sample_mbox())
+    opened = []
+    monkeypatch.setattr("emailsync.web.app.make_source", lambda *args, **kwargs: opened.append(args) or None)
+
+    with TestClient(app) as client:
+        for files in (
+            [str(outside)],
+            ["/etc/passwd.mbox"],
+            [str(settings.import_dir / ".." / "outside.mbox")],
+        ):
+            response = client.post("/api/folders", json={"source": {"type": "mbox", "files": files}})
+            assert response.json()["ok"] is False
+            assert response.json()["detail"] == "Files must be uploaded or chosen from the import folder."
+
+    assert opened == []

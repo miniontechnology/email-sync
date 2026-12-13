@@ -1803,3 +1803,91 @@ def test_url_key_keeps_path_case_but_tolerates_schemeless_and_malformed_urls():
     assert url_key("mail.example.com/dav") == url_key("https://mail.example.com/dav")
     assert url_key("") == url_key(None)
     assert url_key("https://[::1") == url_key("https://[::1")
+
+
+def test_endpoint_apis_reject_file_paths_outside_uploads(tmp_path, monkeypatch):
+    settings, store, manager = make_manager(tmp_path)
+    manager._schedule_once = lambda: None
+    outside = tmp_path / "outside.ics"
+    outside.write_text("BEGIN:VCALENDAR\nEND:VCALENDAR\n")
+    opened = []
+    monkeypatch.setattr("emailsync.web.app.DavSource", lambda *args, **kwargs: opened.append(args) or None)
+    rejected = "Files must be uploaded or chosen from the import folder."
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        for files in (
+            ["/etc/hosts.ics"],
+            [str(outside)],
+            [str(settings.uploads_dir / ".." / "outside.ics")],
+            [str(settings.uploads_dir / "upload" / "notes.txt")],
+        ):
+            endpoint = {"type": "file", "files": files}
+            tested = client.post(
+                "/api/test", json={"kind": "calendars", "side": "source", "endpoint": endpoint}
+            )
+            assert tested.status_code == 400
+            assert tested.json()["detail"] == rejected
+            collections = client.post("/api/collections", json={"kind": "calendars", "source": endpoint})
+            assert collections.json()["ok"] is False
+            assert collections.json()["detail"] == rejected
+
+        not_a_list = client.post(
+            "/api/test",
+            json={"kind": "contacts", "endpoint": {"type": "file", "files": "/etc/hosts.vcf"}},
+        )
+        assert not_a_list.status_code == 400
+        wrong_side = client.post(
+            "/api/test",
+            json={"kind": "contacts", "side": "dest", "endpoint": {"type": "file", "files": [str(outside)]}},
+        )
+        assert wrong_side.status_code == 400
+
+    assert opened == []
+
+
+def test_endpoint_apis_accept_uploaded_file_paths(tmp_path):
+    settings, store, manager = make_manager(tmp_path)
+    manager._schedule_once = lambda: None
+    upload = settings.uploads_dir / "upload-id" / "team-contacts.vcf"
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        upload.parent.mkdir(parents=True)
+        upload.write_text("BEGIN:VCARD\nVERSION:3.0\nUID:person-1\nFN:Person\nEND:VCARD\n")
+        tested = client.post(
+            "/api/test",
+            json={"kind": "contacts", "side": "source", "endpoint": {"type": "file", "files": [str(upload)]}},
+        )
+
+    assert tested.json()["ok"] is True
+    assert tested.json()["folders"] == [{"source": "team-contacts", "target": "team-contacts"}]
+
+
+def test_endpoint_apis_ignore_leftover_files_for_server_endpoints(tmp_path, monkeypatch):
+    settings, store, manager = make_manager(tmp_path)
+    manager._schedule_once = lambda: None
+    seen = []
+
+    class FakeDavClient:
+        def __init__(self, endpoint, _kind):
+            seen.append(endpoint.files)
+
+        def discover(self):
+            return "", [{"displayname": "Personal", "href": "/personal/"}]
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("emailsync.web.app.DavClient", FakeDavClient)
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        tested = client.post(
+            "/api/test",
+            json={
+                "kind": "contacts",
+                "side": "source",
+                "endpoint": {"type": "carddav", "url": "https://dav.example", "files": ["/etc/hosts.vcf"]},
+            },
+        )
+
+    assert tested.json()["ok"] is True
+    assert seen == [[]]
