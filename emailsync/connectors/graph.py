@@ -1,0 +1,105 @@
+"""Microsoft Graph HTTP client for read-only contacts and calendar access."""
+
+import datetime as dt
+from email.utils import parsedate_to_datetime
+from urllib.parse import urljoin, urlsplit
+
+import httpx
+
+from emailsync.errors import AuthError, PermanentError, ThrottledError, TransientError, wrap
+from emailsync.oauth import OAuthBearerAuth
+
+GRAPH_BASE = "https://graph.microsoft.com/v1.0"
+THROTTLED_STATUSES = (429, 503, 504)
+
+
+def _response_message(response):
+    try:
+        payload = response.json()
+    except ValueError:
+        payload = None
+    if isinstance(payload, dict):
+        error = payload.get("error")
+        if isinstance(error, dict) and error.get("message"):
+            return str(error["message"])
+    return response.text or response.reason_phrase
+
+
+def _retry_after(value):
+    if not value:
+        return 30.0
+    try:
+        return max(0.0, float(value))
+    except ValueError:
+        try:
+            retry_at = parsedate_to_datetime(value)
+            if retry_at.tzinfo is None:
+                retry_at = retry_at.replace(tzinfo=dt.UTC)
+            return max(0.0, (retry_at - dt.datetime.now(dt.UTC)).total_seconds())
+        except (TypeError, ValueError, OverflowError):
+            return 30.0
+
+
+class GraphClient:
+    def __init__(self, endpoint, transport=None):
+        self.endpoint = endpoint
+        self.base = (endpoint.url or GRAPH_BASE).rstrip("/")
+        if endpoint.token_provider is None:
+            raise AuthError("Sign in to the Microsoft 365 / Outlook account first.")
+        self.auth = OAuthBearerAuth(endpoint.token_provider)
+        self.http = httpx.Client(timeout=60, follow_redirects=False, transport=transport)
+
+    def close(self):
+        self.http.close()
+
+    def _url(self, path_or_url):
+        parts = urlsplit(path_or_url)
+        if parts.scheme or parts.netloc:
+            if (parts.hostname or "").casefold() != "graph.microsoft.com":
+                raise PermanentError("Microsoft Graph nextLink must use graph.microsoft.com.")
+            return path_or_url
+        return urljoin(f"{self.base}/", path_or_url.lstrip("/"))
+
+    def get(self, path_or_url, params=None, headers=None) -> dict:
+        url = self._url(path_or_url)
+        try:
+            response = self.http.get(url, params=params, headers=headers, auth=self.auth)
+        except Exception as exc:
+            raise wrap(exc) from exc
+
+        status = response.status_code
+        message = _response_message(response)
+        if status == 401:
+            raise AuthError("Microsoft Graph rejected the sign-in; sign in again")
+        if status == 403:
+            raise PermanentError(f"Microsoft Graph refused access (HTTP 403): {message}")
+        if status == 404:
+            raise PermanentError(f"Microsoft Graph returned HTTP 404: {message}")
+        if status in THROTTLED_STATUSES:
+            raise ThrottledError(
+                f"Microsoft Graph returned HTTP {status}: {message}",
+                _retry_after(response.headers.get("Retry-After")),
+            )
+        if status >= 500:
+            raise TransientError(f"Microsoft Graph returned HTTP {status}: {message}")
+        if status >= 400:
+            raise PermanentError(f"Microsoft Graph returned HTTP {status}: {message}")
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise TransientError("Microsoft Graph returned invalid JSON") from exc
+        if not isinstance(payload, dict):
+            raise TransientError("Microsoft Graph returned an unexpected JSON value")
+        return payload
+
+    def iter_values(self, path, params=None, headers=None):
+        url = path
+        query = params
+        while url:
+            payload = self.get(url, params=query, headers=headers)
+            values = payload.get("value", [])
+            if not isinstance(values, list):
+                raise TransientError("Microsoft Graph response did not include a value list")
+            yield from values
+            url = payload.get("@odata.nextLink")
+            query = None

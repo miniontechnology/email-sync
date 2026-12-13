@@ -7,8 +7,8 @@ the browser, and can be paused, resumed, and retried.
 Supported sources and destinations:
 
 - Mail: generic IMAP, Gmail over IMAP, Microsoft 365 / Outlook.com over IMAP with OAuth, Google Takeout mbox files, and JMAP destinations.
-- Contacts: CardDAV, JMAP destinations, and vCard files.
-- Calendars: CalDAV, JMAP destinations, and iCalendar files.
+- Contacts: CardDAV, Microsoft 365 / Outlook through Microsoft Graph, JMAP destinations, and vCard files.
+- Calendars: CalDAV, Microsoft 365 / Outlook through Microsoft Graph, JMAP destinations, and iCalendar files.
 - Takeout `.zip` archives containing `.vcf` or `.ics` files are supported.
 
 Mail migrations use incremental checks on repeat runs. The per-job **Full check every N hours**
@@ -114,6 +114,15 @@ Entra:
 Set `EMAIL_SYNC_MICROSOFT_CLIENT_ID` in `.env` to supply a default client ID. Work/school tenants may
 require an administrator to approve the app. IMAP must be enabled for the mailbox in Exchange admin center →
 mailbox → **Email apps**. Repeat syncs read all flags if the server lacks CONDSTORE.
+
+Microsoft 365 / Outlook can also be used as a contacts or calendar source. Choose it as the source
+and select the same saved account. These are one-way migrations of the signed-in user's own
+contacts and calendars; shared mailbox contacts and calendars are not read. Accounts signed in
+before this version must sign in again to grant contacts and calendar access. Some work tenants may
+require administrator approval for these permissions.
+
+Contact photos, nested contact folders, and event attachments are not copied. Teams meeting settings
+are not copied; the meeting join link is added to the event description.
 
 ## Google Takeout mail (mbox)
 

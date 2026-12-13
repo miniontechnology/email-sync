@@ -8,8 +8,8 @@ KINDS = ("mail", "contacts", "calendars")
 
 MAIL_SOURCE_TYPES = ("imap", "gmail")
 MAIL_DEST_TYPES = ("imap", "jmap")
-CONTACTS_SOURCE_TYPES = ("carddav", "file")
-CALENDARS_SOURCE_TYPES = ("caldav", "file")
+CONTACTS_SOURCE_TYPES = ("carddav", "file", "graph")
+CALENDARS_SOURCE_TYPES = ("caldav", "file", "graph")
 
 
 @dataclass
@@ -46,6 +46,8 @@ class Endpoint:
         return d
 
     def describe(self) -> str:
+        if self.type == "graph":
+            return f"Microsoft 365 / Outlook {self.username}".strip()
         if self.type in ("imap", "gmail"):
             return f"{self.type.upper()} {self.username}@{self.host}:{self.effective_port()}"
         if self.type == "mbox":
@@ -219,6 +221,11 @@ class JobConfig:
                 if ep.type not in allowed[kind][idx]:
                     errors.append(f"{kind} {side}: unsupported type {ep.type!r}.")
                     continue
+                if ep.type == "graph" and side == "source" and not ep.account_id:
+                    errors.append(
+                        "Microsoft 365 / Outlook contacts and calendars need a saved "
+                        "Microsoft 365 / Outlook account."
+                    )
                 label = f"{kind.capitalize()} {side}"
                 if not ep.account_id:
                     if ep.type in ("imap", "gmail") and not ep.host:
@@ -232,7 +239,12 @@ class JobConfig:
                         else "upload at least one file"
                     )
                     errors.append(f"{label}: {detail}.")
-                if ep.type not in ("file", "mbox") and not ep.username and not ep.token and not ep.account_id:
+                if (
+                    ep.type not in ("file", "mbox", "graph")
+                    and not ep.username
+                    and not ep.token
+                    and not ep.account_id
+                ):
                     errors.append(f"{label}: username is required.")
         if self.options.since:
             import datetime as dt

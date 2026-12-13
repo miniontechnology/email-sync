@@ -1,4 +1,4 @@
-"""Contacts and calendar migration over CardDAV, CalDAV, and local Takeout files."""
+"""Contacts and calendar migration over DAV, Microsoft Graph, and local Takeout files."""
 
 import json
 import re
@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from emailsync import db
 from emailsync.connectors.dav import DavClient
 from emailsync.dav.collections import collection_target
+from emailsync.dav.graph_source import GraphSource
 from emailsync.dav.jmap_dest import JmapDavDestination
 from emailsync.dav.source import DavSource, hash_for_uid
 from emailsync.dav.twoway import DavTwoWayReconciler
@@ -38,6 +39,8 @@ def _write_baseline(fingerprint, digest):
 
 
 def _make_source(endpoint, kind):
+    if endpoint.type == "graph":
+        return GraphSource(endpoint, kind)
     return DavSource(endpoint, kind)
 
 

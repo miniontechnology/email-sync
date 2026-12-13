@@ -829,6 +829,54 @@ def test_api_test_lists_jmap_dav_destination_collections(tmp_path, monkeypatch):
     assert response.json()["folders"] == [{"source": "Default", "target": "address-book-1"}]
 
 
+def test_graph_endpoint_apis_list_source_collections(tmp_path, monkeypatch):
+    from emailsync.dav.source import DavScope
+
+    closed = []
+
+    class FakeGraphSource:
+        def __init__(self, endpoint, kind):
+            self.endpoint = endpoint
+            self.kind = kind
+
+        def connect(self):
+            return self
+
+        def scopes(self):
+            return [
+                DavScope("Contacts", {"href": "/me/contacts"}),
+                DavScope("Work", {"href": "/me/contactFolders/work/contacts"}),
+            ]
+
+        def close(self):
+            closed.append(self.kind)
+
+    monkeypatch.setattr("emailsync.web.app.GraphSource", FakeGraphSource)
+    settings, store, manager = make_manager(tmp_path)
+    with TestClient(create_app(settings, store, manager)) as client:
+        tested = client.post(
+            "/api/test",
+            json={
+                "kind": "contacts",
+                "side": "source",
+                "endpoint": {"type": "graph"},
+            },
+        )
+        collections = client.post(
+            "/api/collections",
+            json={"kind": "contacts", "source": {"type": "graph"}},
+        )
+
+    assert tested.status_code == 200
+    assert tested.json()["folders"] == [
+        {"source": "Contacts", "target": "Contacts"},
+        {"source": "Work", "target": "Work"},
+    ]
+    assert collections.json()["ok"] is True
+    assert {row["name"] for row in collections.json()["rows"]} == {"Contacts", "Work"}
+    assert closed == ["contacts", "contacts"]
+
+
 @pytest.mark.parametrize("path", ("/api/test", "/api/collections"))
 def test_unsaved_contacts_jmap_destination_inherits_mail_settings(tmp_path, monkeypatch, path):
     captured = []
