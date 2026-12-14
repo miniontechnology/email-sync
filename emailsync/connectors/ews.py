@@ -160,8 +160,26 @@ def make_ews_account(endpoint):
                 _ews_protocol_refcounts[cache_key] = users
             else:
                 _ews_protocol_refcounts.pop(cache_key, None)
+                _evict_protocol(cache_key)
         raise
     return account
+
+
+def _evict_protocol(cache_key, expected=None):
+    with Protocol._protocol_cache_lock:
+        try:
+            cached_protocol, _cached_at = Protocol._protocol_cache[cache_key]
+        except KeyError:
+            cached_protocol = None
+        if expected is not None and cached_protocol is not expected:
+            expected.close()
+            return
+        if cached_protocol is not None:
+            Protocol._protocol_cache.pop(cache_key, None)
+            if not isinstance(cached_protocol, Exception):
+                cached_protocol.close()
+        elif expected is not None:
+            expected.close()
 
 
 def release_ews_account(account):
@@ -180,12 +198,4 @@ def release_ews_account(account):
             _ews_protocol_refcounts[cache_key] = users - 1
             return
         del _ews_protocol_refcounts[cache_key]
-        with Protocol._protocol_cache_lock:
-            try:
-                cached_protocol, _cached_at = Protocol._protocol_cache[cache_key]
-            except KeyError:
-                pass
-            else:
-                if cached_protocol is protocol:
-                    Protocol._protocol_cache.pop(cache_key, None)
-            protocol.close()
+        _evict_protocol(cache_key, expected=protocol)

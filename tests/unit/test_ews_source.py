@@ -262,6 +262,61 @@ def test_ews_failed_account_creation_does_not_increment_protocol_users(monkeypat
     source.close()
 
 
+def test_failed_reserved_account_evicts_protocol_after_last_release(monkeypatch):
+    cache = _mock_ews_account_components(monkeypatch)
+    endpoint = Endpoint(
+        "ews",
+        url="https://mail.example.test/EWS/Exchange.asmx",
+        username="alice@example.test",
+        password="password",
+        ews_auth="basic",
+    )
+    account_a = ews.make_ews_account(endpoint)
+    protocol = account_a.protocol
+    cache_key = cache._cache_key(protocol)
+    constructor_started = threading.Event()
+    unblock_constructor = threading.Event()
+    account_errors = []
+
+    def blocked_failing_account(**_kwargs):
+        constructor_started.set()
+        if not unblock_constructor.wait(timeout=5):
+            raise TimeoutError("account constructor remained blocked")
+        raise RuntimeError("account construction failed")
+
+    monkeypatch.setattr(ews, "Account", blocked_failing_account)
+
+    def create_account_b():
+        try:
+            ews.make_ews_account(endpoint)
+        except Exception as error:
+            account_errors.append(error)
+
+    creation_thread = threading.Thread(target=create_account_b, daemon=True)
+    creation_thread.start()
+    try:
+        assert constructor_started.wait(timeout=2), account_errors
+        assert ews._ews_protocol_refcounts[cache_key] == 2
+
+        ews.release_ews_account(account_a)
+
+        assert ews._ews_protocol_refcounts[cache_key] == 1
+        assert protocol.close_calls == 0
+        assert cache_key in cache._protocol_cache
+    finally:
+        unblock_constructor.set()
+        creation_thread.join(timeout=5)
+        ews.release_ews_account(account_a)
+
+    assert not creation_thread.is_alive()
+    assert len(account_errors) == 1
+    assert isinstance(account_errors[0], RuntimeError)
+    assert str(account_errors[0]) == "account construction failed"
+    assert cache_key not in ews._ews_protocol_refcounts
+    assert cache_key not in cache._protocol_cache
+    assert protocol.close_calls == 1
+
+
 def test_blocked_account_creation_does_not_block_other_protocol_release(monkeypatch):
     _mock_ews_account_components(monkeypatch)
     existing_endpoint = Endpoint(
