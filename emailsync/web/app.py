@@ -2001,6 +2001,14 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
             current = store.get_account(account_id) if account_id else None
             secrets = secretbox.decrypt(current.get("secrets_enc")) if current else {}
             old_config = current.get("config", {}) if current else {}
+            if (
+                current
+                and old_config.get("type") == "microsoft"
+                and account_type == "microsoft"
+                and old_config.get("issuer_url", "") == config["issuer_url"]
+                and old_config.get("client_id", "") == config["client_id"]
+            ):
+                config["scopes"] = old_config.get("scopes", config["scopes"])
             app_identity_changed = bool(
                 current
                 and old_config.get("type") == "microsoft_app"
