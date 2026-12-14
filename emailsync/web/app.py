@@ -165,6 +165,15 @@ def _parse_bulk_users(text):
     return users, errors
 
 
+def _endpoint_identities(config):
+    return {
+        (kind, side): _identity(endpoint)
+        for kind, pair in config.endpoints.items()
+        for side, endpoint in pair.items()
+        if endpoint is not None
+    }
+
+
 def _duplicate_job(config, jobs):
     configured = [
         (kind, side, endpoint)
@@ -172,11 +181,9 @@ def _duplicate_job(config, jobs):
         for side, endpoint in pair.items()
         if endpoint is not None
     ]
-    for job in jobs:
-        existing = JobConfig.from_dict(job["config"])
+    for job, identities in jobs:
         if configured and all(
-            _identity(existing.endpoints[kind].get(side)) == _identity(endpoint)
-            for kind, side, endpoint in configured
+            identities.get((kind, side)) == _identity(endpoint) for kind, side, endpoint in configured
         ):
             return job
     return None
@@ -814,7 +821,9 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
             for error in parse_errors:
                 add_error(error)
 
-            existing_jobs = store.list_jobs()
+            existing_jobs = [
+                (job, _endpoint_identities(JobConfig.from_dict(job["config"]))) for job in store.list_jobs()
+            ]
             configs = []
             preview = []
             for line_number, source, destination in users:
