@@ -191,6 +191,34 @@ def test_vcard_overflow_and_yearless_birthday_are_preserved_in_notes():
     assert "BDAY: --0102" in notes
 
 
+def test_quotes_in_vcard_values_do_not_change_component_splitting():
+    data = (
+        b"BEGIN:VCARD\n"
+        b"VERSION:3.0\n"
+        b'FN:O"Brien\n'
+        b'N:O"Brien;Pat;;;\n'
+        b'ADR:;;12 "B" St;City;ST;10000;US\n'
+        b'ORG:Acme "Labs";Research "West"\n'
+        b'CATEGORIES:Friend "A",Colleague "B"\n'
+        b"END:VCARD\n"
+    )
+
+    contact = vcard_to_graph_contact(data)
+
+    assert contact["surname"] == 'O"Brien'
+    assert contact["givenName"] == "Pat"
+    assert contact["otherAddress"] == {
+        "street": '12 "B" St',
+        "city": "City",
+        "state": "ST",
+        "postalCode": "10000",
+        "countryOrRegion": "US",
+    }
+    assert contact["companyName"] == 'Acme "Labs"'
+    assert contact["department"] == 'Research "West"'
+    assert contact["categories"] == ['Friend "A"', 'Colleague "B"']
+
+
 def test_graph_contact_vcard_round_trip_preserves_mapped_fields():
     original = {
         "id": "uid-1",

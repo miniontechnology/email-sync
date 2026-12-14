@@ -159,7 +159,7 @@ def contact_to_vcard(contact: dict) -> str:
     return "\r\n".join(_fold_line(line) for line in lines) + "\r\n"
 
 
-def _split_vcard(value, delimiter, *, quote_aware=True, maxsplit=-1):
+def _split_vcard(value, delimiter, *, quote_aware=False, maxsplit=-1):
     parts = []
     current = []
     escaped = False
@@ -171,7 +171,7 @@ def _split_vcard(value, delimiter, *, quote_aware=True, maxsplit=-1):
         elif char == "\\":
             current.append(char)
             escaped = True
-        elif char == '"':
+        elif char == '"' and quote_aware:
             current.append(char)
             quoted = not quoted
         elif char == delimiter and (not quote_aware or not quoted) and (maxsplit < 0 or len(parts) < maxsplit):
@@ -203,11 +203,11 @@ def _vcard_properties(data):
     text = data.decode("utf-8", "replace") if isinstance(data, bytes) else str(data)
     unfolded = re.sub(r"\r?\n[ \t]", "", text)
     for line in unfolded.splitlines():
-        name_value = _split_vcard(line, ":", maxsplit=1)
+        name_value = _split_vcard(line, ":", quote_aware=True, maxsplit=1)
         if len(name_value) < 2:
             continue
         raw_name, value = name_value
-        name_parts = _split_vcard(raw_name, ";")
+        name_parts = _split_vcard(raw_name, ";", quote_aware=True)
         name = name_parts[0].rsplit(".", 1)[-1].upper()
         parameters = {}
         for parameter in name_parts[1:]:
@@ -219,7 +219,7 @@ def _vcard_properties(data):
             if len(raw_value) >= 2 and raw_value[0] == raw_value[-1] == '"':
                 raw_value = raw_value[1:-1]
             if key == "TYPE":
-                values = _split_vcard(raw_value, ",")
+                values = _split_vcard(raw_value, ",", quote_aware=True)
                 parameters.setdefault(key, []).extend(_unescape_vcard(item).strip() for item in values)
             else:
                 parameters[key] = _unescape_vcard(raw_value)
