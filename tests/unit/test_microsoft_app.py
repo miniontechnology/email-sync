@@ -834,6 +834,30 @@ def test_microsoft_certificate_generate_uses_selected_validity_and_encrypts_priv
         assert "app_certificate_key" not in saved["config"]
 
 
+def test_microsoft_certificate_generation_truncates_long_unicode_common_name(tmp_path):
+    settings, store, _secretbox = _system(tmp_path)
+    account_name = "é" * 100
+    with TestClient(create_app(settings, store)) as client:
+        response = client.post(
+            "/accounts",
+            data=_microsoft_app_form(
+                name=account_name,
+                app_credential="certificate",
+                app_certificate_action="generate",
+            ),
+            follow_redirects=False,
+        )
+
+    assert response.status_code == 303
+    account_id = int(response.headers["location"].rsplit("/", 1)[-1])
+    certificate = x509.load_pem_x509_certificate(
+        store.get_account(account_id)["config"]["app_certificate_pem"].encode()
+    )
+    common_name = certificate.subject.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value
+    assert len(common_name.encode("utf-8")) <= 64
+    assert common_name.startswith("email-sync ")
+
+
 @pytest.mark.parametrize(
     ("case", "message"),
     [

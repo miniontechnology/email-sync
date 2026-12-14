@@ -457,7 +457,8 @@ def _generate_microsoft_certificate(account_name, validity_years):
         raise ValueError("Choose a certificate validity of 1 or 2 years.")
     private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     now = datetime.now(UTC)
-    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, f"email-sync {account_name}")])
+    common_name = f"email-sync {account_name}".encode()[:64].decode("utf-8", "ignore").rstrip()
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, common_name)])
     certificate = (
         x509.CertificateBuilder()
         .subject_name(subject)
