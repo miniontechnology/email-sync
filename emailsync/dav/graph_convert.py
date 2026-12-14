@@ -1032,7 +1032,7 @@ def _graph_recurrence(event, start_date, timezone_name, timezone):
     month = _rrule_int(rule, "BYMONTH", rule_text)
     if frequency == "YEARLY" and month is None and (weekdays or monthdays):
         _unsupported_rrule(rule_text)
-    week_start = _text(_rrule_one(rule, "WKST", rule_text) or "SU").upper()
+    week_start = _text(_rrule_one(rule, "WKST", rule_text) or "MO").upper()
     if week_start not in GRAPH_DAY_NAMES:
         _unsupported_rrule(rule_text)
 
@@ -1048,9 +1048,8 @@ def _graph_recurrence(event, start_date, timezone_name, timezone):
                 type="weekly",
                 interval=1,
                 daysOfWeek=[day for day, _ordinal in parsed],
+                firstDayOfWeek=GRAPH_DAY_NAMES[week_start],
             )
-            if "WKST" in keys:
-                pattern["firstDayOfWeek"] = GRAPH_DAY_NAMES[week_start]
         else:
             if "WKST" in keys:
                 _unsupported_rrule(rule_text)
@@ -1062,9 +1061,8 @@ def _graph_recurrence(event, start_date, timezone_name, timezone):
         pattern.update(
             type="weekly",
             daysOfWeek=[day for day, _ordinal in parsed] or [GRAPH_WEEKDAY_ORDER[start_date.weekday()]],
+            firstDayOfWeek=GRAPH_DAY_NAMES[week_start],
         )
-        if "WKST" in keys:
-            pattern["firstDayOfWeek"] = GRAPH_DAY_NAMES[week_start]
     elif frequency in ("MONTHLY", "YEARLY"):
         if "WKST" in keys:
             _unsupported_rrule(rule_text)

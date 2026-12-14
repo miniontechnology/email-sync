@@ -241,6 +241,7 @@ def test_all_day_events_keep_graph_dates_and_exclusive_end():
                 "type": "weekly",
                 "interval": 1,
                 "daysOfWeek": ["monday", "wednesday"],
+                "firstDayOfWeek": "monday",
             },
             "FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,WE",
         ),
@@ -713,8 +714,20 @@ def test_ics_to_graph_event_maps_cancelled_details_and_reminders():
                 "type": "weekly",
                 "interval": 2,
                 "daysOfWeek": ["friday"],
+                "firstDayOfWeek": "monday",
             },
             {"type": "noEnd", "startDate": "2024-01-05", "recurrenceTimeZone": "UTC"},
+        ),
+        (
+            "DTSTART:20240107T090000Z",
+            "RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=SU,MO",
+            {
+                "type": "weekly",
+                "interval": 2,
+                "daysOfWeek": ["sunday", "monday"],
+                "firstDayOfWeek": "monday",
+            },
+            {"type": "noEnd", "startDate": "2024-01-07", "recurrenceTimeZone": "UTC"},
         ),
         (
             "DTSTART:20240101T090000Z",
@@ -803,6 +816,7 @@ def test_ics_to_graph_event_maps_cancelled_details_and_reminders():
                 "type": "weekly",
                 "interval": 1,
                 "daysOfWeek": ["monday"],
+                "firstDayOfWeek": "monday",
             },
             {
                 "type": "endDate",
@@ -1016,7 +1030,12 @@ def test_ics_to_graph_event_rejects_tasks_and_journals():
             },
         },
         {
-            "pattern": {"type": "weekly", "interval": 1, "daysOfWeek": ["monday"]},
+            "pattern": {
+                "type": "weekly",
+                "interval": 1,
+                "daysOfWeek": ["monday"],
+                "firstDayOfWeek": "monday",
+            },
             "range": {
                 "type": "endDate",
                 "startDate": "2024-07-01",
