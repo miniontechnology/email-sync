@@ -15,6 +15,7 @@ from exchangelib.errors import (
 )
 from requests import ConnectionError as RequestsConnectionError
 from requests import Timeout as RequestsTimeout
+from requests.adapters import HTTPAdapter
 
 from emailsync.connectors import ews
 from emailsync.errors import AuthError, PermanentError, TransientError
@@ -387,7 +388,7 @@ def test_make_ews_account_uses_login_username_auth_type_and_optional_access_type
         "autodiscover": False,
         "access_type": ews.DELEGATE,
     }
-    assert ews.BaseProtocol.HTTP_ADAPTER_CLS is original_adapter
+    assert ews.BaseProtocol.HTTP_ADAPTER_CLS is ews._EwsHTTPAdapter
     endpoint.ews_auth = "ntlm"
     ews.make_ews_account(endpoint)
     assert captured["configuration"].values["auth_type"] == ews.NTLM
@@ -402,7 +403,37 @@ def test_make_ews_account_uses_login_username_auth_type_and_optional_access_type
     assert captured["account"]["access_type"] == ews.DELEGATE
     endpoint.insecure_tls = True
     ews.make_ews_account(endpoint)
-    assert ews.BaseProtocol.HTTP_ADAPTER_CLS is ews.NoVerifyHTTPAdapter
+    with ews._insecure_origins_lock:
+        assert ews._origin(endpoint.url) in ews._insecure_origins
+    endpoint.insecure_tls = False
+    ews.make_ews_account(endpoint)
+    with ews._insecure_origins_lock:
+        assert ews._origin(endpoint.url) not in ews._insecure_origins
+
+
+def test_ews_http_adapter_disables_verification_only_for_insecure_origin(monkeypatch):
+    sent = []
+
+    def fake_send(_adapter, request, **kwargs):
+        sent.append((request.url, kwargs["verify"]))
+        return None
+
+    monkeypatch.setattr(HTTPAdapter, "send", fake_send)
+    origin = ews._origin("https://mail.example.test/EWS/Exchange.asmx")
+    ews._set_insecure_origin(origin, True)
+    adapter = ews._EwsHTTPAdapter()
+    try:
+        adapter.send(SimpleNamespace(url="https://mail.example.test/path"), verify=True)
+        adapter.send(SimpleNamespace(url="https://mail.example.test:443/path"), verify=True)
+        adapter.send(SimpleNamespace(url="http://mail.example.test/path"), verify=True)
+    finally:
+        ews._set_insecure_origin(origin, False)
+
+    assert sent == [
+        ("https://mail.example.test/path", False),
+        ("https://mail.example.test:443/path", False),
+        ("http://mail.example.test/path", True),
+    ]
 
 
 def test_ews_job_validation_rejects_two_way_mail():

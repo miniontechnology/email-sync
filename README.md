@@ -247,8 +247,9 @@ For Stalwart, enable its Exchange singleton with
 enter it in **Mailbox address** when the username is not an email address.
 
 EWS currently lists every mail folder on each run; it does not copy categories or answered state.
-NTLM has not been tested against a real Exchange server. Contacts/calendars and EWS destinations
-are not supported yet.
+Its HTTP adapter is shared process-wide, but insecure TLS applies only to configured origins. NTLM
+has not been tested against a real Exchange server. Contacts/calendars and EWS destinations are not
+supported yet.
 
 ## Google Takeout mail (mbox)
 

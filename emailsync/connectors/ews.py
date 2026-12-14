@@ -1,5 +1,6 @@
 """Shared connection and error handling for Exchange Web Services."""
 
+import threading
 from urllib.parse import urlsplit
 
 from exchangelib import (
@@ -21,14 +22,52 @@ from exchangelib.errors import (
     TransportError,
     UnauthorizedError,
 )
-from exchangelib.protocol import BaseProtocol, FailFast, NoVerifyHTTPAdapter, Protocol
+from exchangelib.protocol import BaseProtocol, FailFast, Protocol
 from requests import ConnectionError as RequestsConnectionError
 from requests import Timeout as RequestsTimeout
+from requests.adapters import HTTPAdapter
 
 from emailsync.errors import AuthError, PermanentError, TransientError
 
 _AUTH_TYPES = {"ntlm": NTLM, "basic": BASIC}
 _ACCESS_TYPES = {"delegate": DELEGATE, "impersonation": IMPERSONATION}
+_insecure_origins: set[tuple[str, str, int]] = set()
+_insecure_origins_lock = threading.Lock()
+
+
+def _origin(url):
+    try:
+        parsed = urlsplit(url)
+        scheme = parsed.scheme.lower()
+        host = (parsed.hostname or "").lower()
+        if not host or scheme not in ("http", "https"):
+            return None
+        port = parsed.port or (443 if scheme == "https" else 80)
+    except ValueError:
+        return None
+    return scheme, host, port
+
+
+def _set_insecure_origin(origin, insecure):
+    with _insecure_origins_lock:
+        if insecure:
+            _insecure_origins.add(origin)
+        else:
+            _insecure_origins.discard(origin)
+
+
+class _EwsHTTPAdapter(HTTPAdapter):
+    def send(self, request, **kwargs):
+        origin = _origin(request.url)
+        if origin is not None:
+            with _insecure_origins_lock:
+                insecure = origin in _insecure_origins
+            if insecure:
+                kwargs["verify"] = False
+        return super().send(request, **kwargs)
+
+
+BaseProtocol.HTTP_ADAPTER_CLS = _EwsHTTPAdapter
 
 
 def map_ews_error(exc):
@@ -64,7 +103,8 @@ def call_ews(function, *args, **kwargs):
 
 def make_ews_account(endpoint):
     parsed = urlsplit(endpoint.url or "")
-    if parsed.scheme not in ("http", "https") or not parsed.netloc or not parsed.path:
+    origin = _origin(endpoint.url or "")
+    if parsed.scheme not in ("http", "https") or not parsed.netloc or not parsed.path or origin is None:
         raise PermanentError("Enter the full EWS URL, including /EWS/Exchange.asmx.")
     auth_type = _AUTH_TYPES.get((endpoint.ews_auth or "ntlm").lower())
     if auth_type is None:
@@ -74,6 +114,7 @@ def make_ews_account(endpoint):
         access_type = _ACCESS_TYPES.get(endpoint.ews_access_type)
         if access_type is None:
             raise PermanentError("Unsupported EWS mailbox access type.")
+    _set_insecure_origin(origin, bool(endpoint.insecure_tls))
     login = endpoint.login_username or endpoint.username
     if endpoint.ews_access_type and not endpoint.act_as:
         raise PermanentError("Enter the mailbox address to act as for EWS admin access.")
@@ -82,9 +123,6 @@ def make_ews_account(endpoint):
         raise AuthError("EWS username and password are required.")
     if not mailbox:
         raise PermanentError("Enter a mailbox address or use an email address as the EWS username.")
-    if endpoint.insecure_tls:
-        # exchangelib's adapter class is process-global; insecure TLS affects all EWS connections in this process.
-        BaseProtocol.HTTP_ADAPTER_CLS = NoVerifyHTTPAdapter
     credentials = Credentials(username=login, password=endpoint.password)
     config = Configuration(
         service_endpoint=endpoint.url,
