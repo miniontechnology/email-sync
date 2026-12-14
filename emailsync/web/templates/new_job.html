@@ -16,7 +16,7 @@
     <div class="section-heading"><div><h2>Basics</h2><p>Name this migration so it’s easy to find later.</p></div></div>
     <label class="field narrow"><span>{{ "Name prefix" if bulk else "Migration name" }}</span><input name="name" {% if not bulk %}required{% endif %} value="{{ values.get('name','') }}" placeholder="{{ 'Department' if bulk else 'Gmail to Stalwart' }}"></label>
     {% if bulk %}
-    <label class="field full"><span>Users</span><textarea name="users" required rows="8" placeholder="alice@example.com&#10;bob@example.com, bob@new.example.com">{{ values.get('users','') }}</textarea><small class="muted">One mailbox per line, or source and destination separated by a comma, space, or arrow. Lines starting with # are ignored.</small></label>
+    <label class="field full"><span>Users</span><textarea name="users" required rows="8" placeholder="alice@example.com&#10;bob@example.com, bob@new.example.com">{{ values.get('users','') }}</textarea><small class="muted">One mailbox per line, or source and destination separated by a comma, space, or arrow. Lines starting with # are ignored. Connection tests use the first user.</small></label>
     {% endif %}
   </section>
 

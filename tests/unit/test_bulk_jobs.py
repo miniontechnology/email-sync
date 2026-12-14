@@ -108,6 +108,7 @@ def test_bulk_form_previews_without_creating_and_confirm_creates_dry_runs(tmp_pa
         assert '<button class="button secondary" type="submit">Update preview</button>' in preview.text
         assert 'name="mail_source_act_as"' not in bulk_page.text
         assert 'name="users" required' in bulk_page.text
+        assert "Connection tests use the first user." in bulk_page.text
         assert 'name="dry_run" checked disabled' in bulk_page.text
         assert "Bulk migrations start as dry runs." in bulk_page.text
         assert 'name="csrf_token"' in bulk_page.text
@@ -220,9 +221,7 @@ def manual_job_config(batch, dry_run):
 
 
 @pytest.mark.parametrize("completion_status", ["completed", "completed_with_errors"])
-def test_editing_completed_bulk_dry_run_pauses_it_and_run_real_skips_it(
-    tmp_path, completion_status
-):
+def test_editing_completed_bulk_dry_run_pauses_it_and_run_real_skips_it(tmp_path, completion_status):
     settings, store, manager, account_id = make_bulk_system(tmp_path)
     batch = "batch-token"
     config = JobConfig(
@@ -255,8 +254,7 @@ def test_editing_completed_bulk_dry_run_pauses_it_and_run_real_skips_it(
     assert changed["message"] == "Settings changed since the dry run; run it again"
     assert store.get_job(option_job_id)["status"] == "completed"
     assert any(
-        event["level"] == "info"
-        and event["message"] == "Settings changed since the dry run; run it again"
+        event["level"] == "info" and event["message"] == "Settings changed since the dry run; run it again"
         for event in store.get_events(changed_job_id)
     )
 

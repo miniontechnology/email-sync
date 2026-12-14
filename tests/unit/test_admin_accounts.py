@@ -309,8 +309,7 @@ def test_job_form_and_test_connection_support_saved_admin_accounts(tmp_path, mon
     assert 'data-admin-mode="stalwart"' in form.text
     assert 'name="mail_source_act_as"' in form.text
     assert (
-        "act_as: value(`${prefix}_act_as`)"
-        in (Path(__file__).parents[2] / "emailsync" / "web" / "static" / "app.js").read_text()
+        "act_as: actAs" in (Path(__file__).parents[2] / "emailsync" / "web" / "static" / "app.js").read_text()
     )
     assert response.status_code == 200
     assert response.json()["ok"]
