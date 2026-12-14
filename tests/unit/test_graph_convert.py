@@ -600,6 +600,18 @@ def test_ics_to_graph_event_maps_timed_timezones(lines, expected_start, expected
     assert exdates == []
 
 
+def test_ics_to_graph_event_keeps_fall_back_fold_one_end_in_utc():
+    body, _, _ = ics_to_graph_event(
+        _ics_event(
+            "DTSTART;TZID=America/New_York:20261101T003000",
+            "DTEND:20261101T063000Z",
+        )
+    )
+
+    assert body["start"] == {"dateTime": "2026-11-01T00:30:00", "timeZone": "Eastern Standard Time"}
+    assert body["end"] == {"dateTime": "2026-11-01T06:30:00", "timeZone": "UTC"}
+
+
 def test_ics_to_graph_event_uses_utc_for_unmapped_timezone():
     body, _, _ = ics_to_graph_event(
         _ics_event(

@@ -763,6 +763,14 @@ def _graph_datetime(value, property_value=None, fallback_tzid=""):
         local = value.astimezone(dt.UTC)
     else:
         local = value.astimezone(timezone)
+        if (
+            value.tzinfo is not None
+            and local.fold == 1
+            and local.replace(fold=0).utcoffset() != local.replace(fold=1).utcoffset()
+        ):
+            timezone_name = "UTC"
+            timezone = dt.UTC
+            local = value.astimezone(dt.UTC)
     graph_value = {
         "dateTime": local.strftime("%Y-%m-%dT%H:%M:%S"),
         "timeZone": timezone_name,
