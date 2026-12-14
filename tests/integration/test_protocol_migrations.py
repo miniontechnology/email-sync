@@ -1,5 +1,6 @@
 import json
 from datetime import UTC, datetime
+from email import message_from_bytes
 from pathlib import Path
 from uuid import uuid4
 
@@ -534,6 +535,150 @@ def test_greenmail_to_stalwart_imap_is_idempotent(tmp_path):
     result, store, job_id = _run_mail(tmp_path, source, destination, store=store, job_id=job_id)
     assert result.status == "completed", result.error
     assert store.get_tasks(job_id)[0]["copied"] == 0
+
+
+def test_stalwart_ews_to_greenmail_imap_is_idempotent(tmp_path, request):
+    _clear_stalwart()
+    _seed_greenmail([])
+    subfolder = f"EWS-{uuid4().hex[:8]}"
+    messages = [
+        ("INBOX", _raw(f"ews-{uuid4()}-seen", "EWS seen"), [b"\\Seen"]),
+        (subfolder, _raw(f"ews-{uuid4()}-flagged", "EWS flagged"), [b"\\Flagged"]),
+    ]
+    seed_conn = _imap(_destination_imap())
+    try:
+        seed_conn.create_folder(subfolder)
+        for folder, raw, flags in messages:
+            seed_conn.append(folder, raw, flags=flags, msg_time=datetime.now(UTC))
+    finally:
+        seed_conn.logout()
+
+    source = Endpoint(
+        "ews",
+        url="http://127.0.0.1:18080/EWS/Exchange.asmx",
+        username=STALWART_USER,
+        password=STALWART_PASSWORD,
+        ews_auth="basic",
+    )
+    destination = Endpoint(
+        "imap",
+        host="127.0.0.1",
+        port=3143,
+        security="none",
+        username="alice",
+        password="sourcepass",
+    )
+
+    def cleanup():
+        _seed_greenmail([])
+        for endpoint in (destination, _destination_imap()):
+            conn = _imap(endpoint)
+            try:
+                try:
+                    conn.delete_folder(subfolder)
+                except Exception:
+                    pass
+            finally:
+                try:
+                    conn.logout()
+                except Exception:
+                    pass
+        _clear_stalwart()
+
+    request.addfinalizer(cleanup)
+    config = _mail_config(source, destination, workers=1)
+    result, store, job_id = _run_mail(tmp_path, source, destination, config=config)
+    assert result.status == "completed", (
+        result.error,
+        store.get_tasks(job_id),
+        [
+            (row["source_key"], row["status"], row.get("error"))
+            for row in store.ledger_items(job_id, "mail", limit=None)
+        ],
+    )
+
+    admin_account = {
+        "name": "Stalwart EWS admin",
+        "config": {
+            "type": "ews",
+            "url": source.url,
+            "username": "admin",
+            "auth_method": "password",
+            "ews_auth": "basic",
+            "admin_mode": "stalwart",
+        },
+        "secrets": {"password": "adminpass"},
+    }
+    admin_endpoint = resolve_endpoint(
+        Endpoint("ews", account_id=1, act_as=STALWART_USER),
+        {1: admin_account},
+    )
+    assert admin_endpoint.login_username == f"{STALWART_USER}%admin"
+    admin_source = make_source(admin_endpoint, Options())
+    try:
+        admin_source.connect()
+        assert "INBOX" in {scope.name for scope in admin_source.scopes()}
+    finally:
+        admin_source.close()
+
+    def read_messages(endpoint, folders):
+        conn = _imap(endpoint)
+        found = {}
+        folder_names = {
+            folder.decode() if isinstance(folder, bytes) else str(folder)
+            for _flags, _delimiter, folder in conn.list_folders()
+        }
+        try:
+            for folder in folders:
+                assert folder in folder_names
+                conn.select_folder(folder, readonly=True)
+                for data in conn.fetch(conn.search(["ALL"]), [b"BODY.PEEK[]", b"FLAGS"]).values():
+                    raw = next(
+                        value
+                        for key, value in data.items()
+                        if isinstance(key, bytes) and key.upper().startswith(b"BODY[")
+                    )
+                    parsed = message_from_bytes(raw)
+                    message_id = parsed["Message-ID"]
+                    found[message_id] = {
+                        "subject": parsed["Subject"],
+                        "body": raw.split(b"\r\n\r\n", 1)[1],
+                        "flags": {
+                            flag.decode() if isinstance(flag, bytes) else str(flag)
+                            for flag in data.get(b"FLAGS", ())
+                        },
+                    }
+        finally:
+            conn.logout()
+        return found
+
+    source_messages = read_messages(_destination_imap(), ["INBOX", subfolder])
+    destination_messages = read_messages(destination, ["INBOX", subfolder])
+    assert len(source_messages) == len(destination_messages) == 2
+    assert set(destination_messages) == set(source_messages)
+    for message_id, source_message in source_messages.items():
+        assert destination_messages[message_id]["subject"] == source_message["subject"]
+        assert destination_messages[message_id]["body"] == source_message["body"]
+    seen_id = next(
+        message_id for message_id, message in source_messages.items() if message["subject"] == "EWS seen"
+    )
+    flagged_id = next(
+        message_id for message_id, message in source_messages.items() if message["subject"] == "EWS flagged"
+    )
+    assert "\\Seen" in destination_messages[seen_id]["flags"]
+    assert "\\Flagged" in destination_messages[flagged_id]["flags"]
+
+    second, _same_store, _same_job_id = _run_mail(
+        tmp_path,
+        source,
+        destination,
+        config=config,
+        store=store,
+        job_id=job_id,
+    )
+    assert second.status == "completed", second.error
+    assert store.get_tasks(job_id)[0]["copied"] == 0
+    assert len(read_messages(destination, ["INBOX", subfolder])) == 2
 
 
 def test_incremental_imap_index_avoids_known_headers_and_indexes_external_copy(tmp_path, monkeypatch):

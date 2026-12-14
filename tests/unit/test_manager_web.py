@@ -4,6 +4,7 @@ import json
 import time
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -707,6 +708,19 @@ def test_web_dashboard_detail_validation_and_secret_redaction(tmp_path):
         assert 'name="graph_event_attachments" checked' in form.text
         assert "downloads on event writes" in form.text
         assert "CardDAV/CalDAV" in form.text
+        mail_source = form.text.split('name="mail_source_type"', 1)[1].split("</select>", 1)[0]
+        assert '<option value="ews"' in mail_source
+        assert 'name="mail_source_ews_auth"' in form.text
+        bulk_form = client.get("/jobs/bulk")
+        assert bulk_form.status_code == 200
+        bulk_mail_source = bulk_form.text.split('name="mail_source_type"', 1)[1].split("</select>", 1)[0]
+        assert '<option value="ews"' in bulk_mail_source
+        account_form = client.get("/accounts/new")
+        assert account_form.status_code == 200
+        assert '<option value="ews"' in account_form.text
+        assert 'name="ews_auth"' in account_form.text
+        assert 'value="ews_impersonation"' in account_form.text
+        assert 'value="ews_delegate"' in account_form.text
         contacts_dest = form.text.split('name="contacts_dest_type"', 1)[1].split("</select>", 1)[0]
         assert '<option value="graph"' in contacts_dest
         calendars_dest = form.text.split('name="calendars_dest_type"', 1)[1].split("</select>", 1)[0]
@@ -1296,6 +1310,50 @@ def test_api_folders_uses_saved_password_for_job_endpoint(tmp_path, monkeypatch)
     assert response.json()["ok"] is True
     assert tested[0].password == "super-secret"
     assert response.json()["gmail"] is True
+
+
+def test_ews_test_connection_and_folder_picker_use_ews_source(tmp_path, monkeypatch):
+    tested = []
+
+    class FakeSource:
+        def __init__(self, endpoint, _options):
+            assert endpoint.ews_auth == "basic"
+            tested.append(endpoint)
+
+        def connect(self):
+            return self
+
+        def scopes(self):
+            return [SimpleNamespace(name="INBOX", target="INBOX")]
+
+        def folders(self):
+            return [Folder("INBOX")]
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("emailsync.web.app.make_source", FakeSource)
+    settings, store, manager = make_manager(tmp_path)
+    endpoint = {
+        "type": "ews",
+        "url": "https://mail.example.test/EWS/Exchange.asmx",
+        "username": "alice@example.test",
+        "password": "password",
+        "ews_auth": "basic",
+    }
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        connection = client.post(
+            "/api/test",
+            json={"kind": "mail", "side": "source", "endpoint": endpoint},
+        )
+        folders = client.post("/api/folders", json={"source": endpoint, "dest": None})
+
+    assert connection.json()["ok"] is True
+    assert connection.json()["folders"] == [{"source": "INBOX", "target": "INBOX"}]
+    assert folders.json()["ok"] is True
+    assert folders.json()["rows"][0]["name"] == "INBOX"
+    assert len(tested) == 2
 
 
 def test_api_folders_source_failure_returns_no_rows(tmp_path, monkeypatch):

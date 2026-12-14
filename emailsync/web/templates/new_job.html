@@ -33,7 +33,7 @@
           <select name="{{ kind }}_{{ side }}_type" data-endpoint-type>
             <option value="none" {% if selected_type == "none" %}selected{% endif %}>Not configured</option>
             {% if kind == "mail" %}
-              {% if side == "source" %}<option value="gmail" {% if selected_type == "gmail" %}selected{% endif %}>Gmail (IMAP)</option><option value="imap" {% if selected_type == "imap" %}selected{% endif %}>Generic IMAP</option><option value="mbox" {% if selected_type == "mbox" %}selected{% endif %}>Google Takeout (mbox)</option>{% else %}<option value="jmap" {% if selected_type == "jmap" %}selected{% endif %}>JMAP</option><option value="imap" {% if selected_type == "imap" %}selected{% endif %}>Generic IMAP</option>{% endif %}
+              {% if side == "source" %}<option value="gmail" {% if selected_type == "gmail" %}selected{% endif %}>Gmail (IMAP)</option><option value="imap" {% if selected_type == "imap" %}selected{% endif %}>Generic IMAP</option><option value="ews" {% if selected_type == "ews" %}selected{% endif %}>Exchange Web Services</option><option value="mbox" {% if selected_type == "mbox" %}selected{% endif %}>Google Takeout (mbox)</option>{% else %}<option value="jmap" {% if selected_type == "jmap" %}selected{% endif %}>JMAP</option><option value="imap" {% if selected_type == "imap" %}selected{% endif %}>Generic IMAP</option>{% endif %}
             {% elif kind == "contacts" %}
               {% if side == "source" %}<option value="carddav" {% if selected_type == "carddav" %}selected{% endif %}>CardDAV</option><option value="file" {% if selected_type == "file" %}selected{% endif %}>Takeout file (.vcf / .zip)</option><option value="graph" {% if selected_type == "graph" %}selected{% endif %}>Microsoft 365 / Outlook</option>{% else %}<option value="carddav" {% if selected_type == "carddav" %}selected{% endif %}>CardDAV</option><option value="jmap" {% if selected_type == "jmap" %}selected{% endif %}>JMAP</option><option value="graph" {% if selected_type == "graph" %}selected{% endif %}>Microsoft 365 / Outlook</option>{% endif %}
             {% else %}
@@ -45,7 +45,7 @@
           <select name="{{ kind }}_{{ side }}_account_id" data-saved-account>
             <option value="">Manual connection details</option>
             {% for account in accounts %}
-            <option value="{{ account.id }}" data-admin-mode="{{ account.config.get('admin_mode','') }}" {% if supports_act_as(account.config) %}data-act-as="1"{% endif %} {% if values.get(kind ~ '_' ~ side ~ '_account_id')|string == account.id|string %}selected{% endif %}>{{ account.name }}</option>
+            <option value="{{ account.id }}" data-account-type="{{ account.config.get('type','') }}" data-admin-mode="{{ account.config.get('admin_mode','') }}" {% if supports_act_as(account.config) %}data-act-as="1"{% endif %} {% if values.get(kind ~ '_' ~ side ~ '_account_id')|string == account.id|string %}selected{% endif %}>{{ account.name }}</option>
             {% endfor %}
           </select>
         </label>
@@ -68,7 +68,8 @@
             <label class="field"><span>Security</span><select name="{{ kind }}_{{ side }}_security"><option value="ssl" {% if selected_security == "ssl" %}selected{% endif %}>SSL / TLS</option><option value="starttls" {% if selected_security == "starttls" %}selected{% endif %}>STARTTLS</option><option value="none" {% if selected_security == "none" %}selected{% endif %}>None</option></select></label>
           </div>
           <div class="url-fields">
-            <label class="field"><span>Server URL</span><input name="{{ kind }}_{{ side }}_url" value="{{ values.get(kind ~ '_' ~ side ~ '_url','') }}" placeholder="https://mail.example.com"></label>
+            <label class="field"><span>Server URL</span><input name="{{ kind }}_{{ side }}_url" value="{{ values.get(kind ~ '_' ~ side ~ '_url','') }}" placeholder="https://mail.example.com/EWS/Exchange.asmx"></label>
+            <label class="field" data-ews-auth hidden><span>EWS authentication</span><select name="{{ kind }}_{{ side }}_ews_auth"><option value="ntlm" {% if values.get(kind ~ '_' ~ side ~ '_ews_auth','ntlm') == 'ntlm' %}selected{% endif %}>NTLM</option><option value="basic" {% if values.get(kind ~ '_' ~ side ~ '_ews_auth') == 'basic' %}selected{% endif %}>Basic</option></select></label>
           </div>
           <div class="credential-fields">
             <label class="field"><span>Username</span><input name="{{ kind }}_{{ side }}_username" value="{{ values.get(kind ~ '_' ~ side ~ '_username','') }}" autocomplete="username"></label>

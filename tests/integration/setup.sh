@@ -30,3 +30,8 @@ docker run --rm --network host \
   ghcr.io/stalwartlabs/cli:1.0.14 \
   --url http://127.0.0.1:18080 --user admin --password adminpass \
   apply --file /work/stalwart-plan.ndjson
+
+docker run --rm --network host \
+  ghcr.io/stalwartlabs/cli:1.0.14 \
+  --url http://127.0.0.1:18080 --user admin --password adminpass \
+  create Action/ReloadSettings --json '{}'
