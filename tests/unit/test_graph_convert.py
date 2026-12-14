@@ -1,6 +1,7 @@
 import datetime as dt
 
 import pytest
+from icalendar import Calendar
 
 from emailsync.dav.graph_convert import contact_to_vcard, event_to_ics
 from emailsync.dav.source import _decode_objects
@@ -144,6 +145,40 @@ def test_timed_event_windows_iana_and_unknown_timezones():
 
     unknown = _ics_text(_event(originalStartTimeZone="Unknown Zone", originalEndTimeZone="Unknown Zone"))
     assert "DTSTART:20240701T160000Z" in unknown
+
+
+def test_fall_back_end_preserves_instant_and_occurs_after_start():
+    value = _event(
+        start={"dateTime": "2024-11-03T08:30:00Z", "timeZone": "UTC"},
+        end={"dateTime": "2024-11-03T09:30:00Z", "timeZone": "UTC"},
+        originalStartTimeZone="Pacific Standard Time",
+        originalEndTimeZone="Pacific Standard Time",
+    )
+    data = _ics_text(value)
+    assert "DTSTART;TZID=America/Los_Angeles:20241103T013000" in data
+    assert "DTEND:20241103T093000Z" in data
+
+    parsed = Calendar.from_ical(data).walk("VEVENT")[0]
+    assert parsed.decoded("dtend") > parsed.decoded("dtstart")
+
+    second_occurrence = _event(
+        start={"dateTime": "2024-11-03T09:30:00Z", "timeZone": "UTC"},
+        end={"dateTime": "2024-11-03T10:30:00Z", "timeZone": "UTC"},
+        originalStartTimeZone="Pacific Standard Time",
+        originalEndTimeZone="Pacific Standard Time",
+    )
+    assert "DTSTART:20241103T093000Z" in _ics_text(second_occurrence)
+
+    recurring_second_occurrence = _event(
+        **{
+            **second_occurrence,
+            "recurrence": {
+                "pattern": {"type": "daily", "interval": 1},
+                "range": {"type": "noEnd"},
+            },
+        }
+    )
+    assert "DTSTART;TZID=America/Los_Angeles:20241103T013000" in _ics_text(recurring_second_occurrence)
 
 
 def test_all_day_events_keep_graph_dates_and_exclusive_end():

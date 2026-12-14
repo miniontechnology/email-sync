@@ -193,6 +193,12 @@ def _event_datetimes(event):
     return start, end, start_zone
 
 
+def _fold_safe_datetime(value):
+    if value.fold == 1 and value.replace(fold=0).utcoffset() != value.utcoffset():
+        return value.astimezone(dt.UTC)
+    return value
+
+
 def _add_datetime_property(event, name, value):
     if value:
         event.add(name, _parse_datetime(value))
@@ -204,7 +210,7 @@ def _categories(event, values):
         event.add("categories", categories)
 
 
-def _build_event(source, uid=None, recurrence_id=None):
+def _build_event(source, uid=None, recurrence_id=None, recurring=False):
     event = Event()
     event.add("uid", uid or source.get("iCalUId") or source.get("id") or "")
     event.add("summary", source.get("subject") or "")
@@ -272,10 +278,12 @@ def _build_event(source, uid=None, recurrence_id=None):
         event.add("dtstart", dt.date.fromisoformat(_text((source.get("start") or {}).get("dateTime"))[:10]))
         event.add("dtend", dt.date.fromisoformat(_text((source.get("end") or {}).get("dateTime"))[:10]))
     else:
-        event.add("dtstart", start)
-        event.add("dtend", end)
+        event.add("dtstart", start if recurring else _fold_safe_datetime(start))
+        event.add("dtend", _fold_safe_datetime(end))
 
     if recurrence_id is not None:
+        if isinstance(recurrence_id, dt.datetime):
+            recurrence_id = _fold_safe_datetime(recurrence_id)
         event.add("recurrence-id", recurrence_id)
 
     if source.get("isReminderOn"):
@@ -373,8 +381,10 @@ def _cancelled_dates(master, cancelled, start, start_zone):
             values.add(occurrence_date)
         else:
             values.add(
-                dt.datetime.combine(occurrence_date, local_start.time(), tzinfo=rec_zone).astimezone(
-                    start_zone
+                _fold_safe_datetime(
+                    dt.datetime.combine(occurrence_date, local_start.time(), tzinfo=rec_zone).astimezone(
+                        start_zone
+                    )
                 )
             )
     return values
@@ -398,15 +408,15 @@ def _exception_recurrence_id(exception, all_day, master, master_start_zone):
             "timeZone": exception.get("originalStartTimeZone") or "UTC",
         }
     ).astimezone(master_start_zone)
-    return original
+    return _fold_safe_datetime(original)
 
 
 def event_to_ics(master: dict, exceptions=(), cancelled=()) -> bytes:
     calendar = Calendar()
     calendar.add("version", "2.0")
     calendar.add("prodid", "-//email-sync//Microsoft Graph//EN")
-    main_event, start, start_zone = _build_event(master)
     recurrence = _recurrence_rule(master)
+    main_event, start, start_zone = _build_event(master, recurring=bool(recurrence))
     if recurrence:
         main_event.add("rrule", recurrence)
 
