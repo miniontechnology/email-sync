@@ -97,6 +97,7 @@ class EwsDavDestinationBase:
             raise ValueError("kind must be contacts or calendars")
         self.endpoint = endpoint
         self.kind = kind
+        self.home = f"ews://{kind}"
         self.account = None
         self.collections = []
         self.direct = False

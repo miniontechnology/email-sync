@@ -1,6 +1,7 @@
 from dataclasses import dataclass, field
 
 from emailsync import db
+from emailsync.dav.ews_dest import EwsContactsDestination
 from emailsync.dav.jmap_dest import JmapDavDestination
 from emailsync.dav.pipeline import DavDestination, DavMigration
 from emailsync.dav.source import DavItem, DavScope, DavSource
@@ -676,6 +677,28 @@ def test_dav_dry_run_missing_collection_does_not_request_home(tmp_path):
     assert state.create_calls == 0
     assert state.put_calls == 0
     assert store.ledger_items(job_id, "calendars", limit=None) == []
+
+
+def test_ews_dav_dry_run_missing_collection_has_target(tmp_path):
+    store = db.Store(tmp_path / "ews-dry-run.db")
+    job_id = store.create_job("EWS", {}, None)
+    migration = DavMigration(
+        store,
+        job_id,
+        "contacts",
+        config("contacts", Options(dry_run=True)),
+        RunControl(),
+    )
+    destination = EwsContactsDestination(Endpoint("ews"), "contacts")
+    destination.collections = []
+
+    target = migration._target_for(
+        destination,
+        DavScope("Work", {"href": "source", "displayname": "Work"}),
+    )
+
+    assert destination.home == "ews://contacts"
+    assert target == {"href": "ews://contacts#dry-run:work", "displayname": "Work"}
 
 
 def test_dav_dry_run_missing_calendars_use_independent_indexes(tmp_path):
