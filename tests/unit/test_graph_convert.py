@@ -775,7 +775,7 @@ def test_ics_to_graph_event_maps_cancelled_details_and_reminders():
         ),
         (
             "DTSTART:20240512T090000Z",
-            "RRULE:FREQ=YEARLY;BYDAY=MO;BYSETPOS=-1",
+            "RRULE:FREQ=YEARLY;BYMONTH=5;BYDAY=MO;BYSETPOS=-1",
             {
                 "type": "relativeYearly",
                 "interval": 1,
@@ -828,6 +828,23 @@ def test_ics_to_graph_event_maps_supported_recurrences(start, rrule, expected_pa
     body, _, _ = ics_to_graph_event(_ics_event(start, rrule))
 
     assert body["recurrence"] == {"pattern": expected_pattern, "range": expected_range}
+
+
+@pytest.mark.parametrize("rrule", ("FREQ=YEARLY;BYDAY=MO;BYSETPOS=-1", "FREQ=YEARLY;BYMONTHDAY=15"))
+def test_ics_to_graph_event_rejects_yearly_constraints_without_by_month(rrule):
+    with pytest.raises(PermanentError, match="Outlook can't represent this repeat rule"):
+        ics_to_graph_event(_ics_event("DTSTART:20240512T090000Z", f"RRULE:{rrule}"))
+
+
+def test_ics_to_graph_event_unconstrained_yearly_uses_dtstart_month_and_day():
+    body, _, _ = ics_to_graph_event(_ics_event("DTSTART:20240512T090000Z", "RRULE:FREQ=YEARLY"))
+
+    assert body["recurrence"]["pattern"] == {
+        "type": "absoluteYearly",
+        "interval": 1,
+        "dayOfMonth": 12,
+        "month": 5,
+    }
 
 
 @pytest.mark.parametrize(

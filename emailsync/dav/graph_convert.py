@@ -1030,6 +1030,8 @@ def _graph_recurrence(event, start_date, timezone_name, timezone):
     ]
     setpos = _rrule_int(rule, "BYSETPOS", rule_text)
     month = _rrule_int(rule, "BYMONTH", rule_text)
+    if frequency == "YEARLY" and month is None and (weekdays or monthdays):
+        _unsupported_rrule(rule_text)
     week_start = _text(_rrule_one(rule, "WKST", rule_text) or "SU").upper()
     if week_start not in GRAPH_DAY_NAMES:
         _unsupported_rrule(rule_text)
