@@ -255,6 +255,8 @@ EWS contacts and calendars are one-way destinations as well as sources. EWS enum
 folders, contact folders and calendar folders on each run. EWS sources can skip contact photos and
 event file attachments in the job options; inline attachments are not copied. Destinations copy
 contact photos and event file attachments when present in the incoming vCard or iCalendar data.
+Destination collection paths match the EWS folder hierarchy, so a root-level `Work` folder and a
+subfolder `Contacts › Work` remain distinct.
 EWS distribution lists are skipped and are not copied as contacts.
 Contact fields and phone labels not represented by vCard are preserved in the contact's notes.
 The EWS complete-name title field is read-only in exchangelib, so vCard honorific prefixes are not

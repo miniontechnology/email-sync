@@ -582,14 +582,30 @@ def test_destination_collections_match_source_and_create_nested_folders(monkeypa
     }
     existing = destination.create_collection("contacts › ADDRESS BOOK")
     assert existing["folder_id"] == "contact-child"
+
+    root_work = destination.create_collection("Work")
+    assert root_work["displayname"] == "Work"
+    assert root_work["folder"].parent is account.msg_folder_root
+    assert destination.create_collection("Work")["folder_id"] == root_work["folder_id"]
+
+    contacts_work = destination.create_collection("Contacts › Work")
+    assert contacts_work["displayname"] == "Contacts › Work"
+    assert contacts_work["folder"].parent is account.contacts
+    assert destination.create_collection("Contacts › Work")["folder_id"] == contacts_work["folder_id"]
+
     created = destination.create_collection("New book › Projects")
-    assert created["displayname"] == "Contacts › New book › Projects"
+    assert created["displayname"] == "New book › Projects"
     assert created["folder"].parent is not None
     assert created["folder"].parent.name == "New book"
-    assert [folder.name for folder in account.msg_folder_root.folders[-2:]] == [
-        "New book",
-        "Projects",
-    ]
+    assert created["folder"].parent.parent is account.msg_folder_root
+
+    destination.refresh_folders()
+    assert next(item for item in destination.collections if item["displayname"] == "Work")["folder_id"] == (
+        root_work["folder_id"]
+    )
+    assert next(
+        item for item in destination.collections if item["displayname"] == "Contacts › Work"
+    )["folder_id"] == contacts_work["folder_id"]
 
 
 def test_contact_items_skip_non_contacts_with_one_warning(monkeypatch, caplog):

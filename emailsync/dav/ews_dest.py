@@ -190,9 +190,12 @@ class EwsDavDestinationBase:
         parts = [part.strip() for part in name.split(" › ")]
         if not parts or any(not part for part in parts):
             raise PermanentError("An EWS collection name cannot be empty.")
-        parent = self._default()
-        if parts[0].casefold() == str(getattr(parent, "name", "")).casefold():
+        default = self._default()
+        if parts[0].casefold() == str(getattr(default, "name", "")).casefold():
+            parent = default
             parts = parts[1:]
+        else:
+            parent = self._account().msg_folder_root
         if not parts:
             folder_id = _id(parent.id)
             existing = next(
