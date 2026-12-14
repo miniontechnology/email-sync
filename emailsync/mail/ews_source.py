@@ -2,6 +2,7 @@
 
 import datetime as dt
 import hashlib
+import logging
 from dataclasses import dataclass
 
 from exchangelib import ExtendedProperty, Message
@@ -12,6 +13,8 @@ from emailsync.connectors.ews import call_ews, make_ews_account
 from emailsync.mail.fingerprint import addresses, match_key, normalize_message_id
 from emailsync.mail.folders import Folder, map_source_folder
 from emailsync.mail.source import MessageMeta, Scope, SourceState
+
+logger = logging.getLogger(__name__)
 
 
 class FlagStatus(ExtendedProperty):
@@ -108,6 +111,7 @@ class EwsSource:
         self.options = options
         self.account = None
         self.cache = None
+        self.on_log = None
         self._folders_by_name = {}
         self._listed_by_scope = {}
 
@@ -213,7 +217,11 @@ class EwsSource:
         listed = {}
         ids = {}
         used_uids = {}
+        item_errors = []
         for item in call_ews(lambda: list(query)):
+            if isinstance(item, Exception):
+                item_errors.append(item)
+                continue
             if not hasattr(item, "mime_content"):
                 continue
             received = getattr(item, "datetime_received", None)
@@ -257,6 +265,12 @@ class EwsSource:
             item_key = (item_id, getattr(item, "changekey", None))
             listed[uid] = _ListedItem(uid, item_id, item_key[1], meta)
             ids[uid] = item_key
+        if item_errors:
+            message = f"Skipped {len(item_errors)} EWS items in folder {scope.name}: {item_errors[0]}"
+            if self.on_log is not None:
+                self.on_log(message, "warning")
+            else:
+                logger.warning(message)
         self._listed_by_scope[scope.name] = listed
         scope.source_data["ews_items_by_uid"] = ids
         return validity, list(listed)

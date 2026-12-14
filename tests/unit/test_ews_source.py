@@ -1,4 +1,5 @@
 import datetime as dt
+import logging
 from types import SimpleNamespace
 
 import pytest
@@ -197,6 +198,27 @@ def test_ews_scope_metadata_flags_key_and_stable_ids():
         "sender",
         "to_recipients",
     }.issubset(inbox.query.fields)
+
+
+def test_ews_open_scope_logs_per_item_listing_errors_and_continues(caplog):
+    inbox = FakeFolder("inbox", "Inbox", items=[_message("good"), RuntimeError("corrupt item")])
+    source = EwsSource(Endpoint("ews"), Options())
+    source.account = _account([inbox])
+    logs = []
+    source.on_log = lambda message, level: logs.append((message, level))
+    scope = Scope("INBOX", "@inbox")
+    source.folders()
+
+    _validity, uids = source.open_scope(scope)
+
+    assert len(uids) == 1
+    assert logs == [("Skipped 1 EWS items in folder INBOX: corrupt item", "warning")]
+
+    source.on_log = None
+    with caplog.at_level(logging.WARNING, logger="emailsync.mail.ews_source"):
+        source.open_scope(scope)
+
+    assert "Skipped 1 EWS items in folder INBOX: corrupt item" in caplog.text
 
 
 def test_ews_source_since_filter_uses_received_date():
