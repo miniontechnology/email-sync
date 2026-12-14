@@ -707,8 +707,8 @@ def _stalwart_dav_endpoint(kind):
     )
 
 
-def _radicale_dav_endpoint(kind):
-    collection = "contacts" if kind == "contacts" else "calendar"
+def _radicale_dav_endpoint(kind, collection=None):
+    collection = collection or ("contacts" if kind == "contacts" else "calendar")
     endpoint_type = "carddav" if kind == "contacts" else "caldav"
     return Endpoint(
         endpoint_type,
@@ -732,7 +732,7 @@ def _seed_stalwart_dav(kind, uid, data):
 
 
 def _prime_radicale_collection(kind, prefix):
-    collection = "contacts" if kind == "contacts" else "calendar"
+    collection = prefix
     extension = "vcf" if kind == "contacts" else "ics"
     uid = f"{prefix}-placeholder"
     if kind == "contacts":
@@ -743,7 +743,7 @@ def _prime_radicale_collection(kind, prefix):
             f"UID:{uid}\r\nDTSTART:20300101T120000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
         ).encode()
     _seed_radicale(kind, collection, f"{uid}.{extension}", data)
-    return _radicale_dav_endpoint(kind)
+    return _radicale_dav_endpoint(kind, collection)
 
 
 def _run_ews_dav_migration(tmp_path, kind, prefix, destination, store=None, job_id=None):
@@ -835,6 +835,7 @@ def test_stalwart_ews_contacts_to_radicale_are_field_complete_and_idempotent(tmp
     request.addfinalizer(lambda: _cleanup_dav_uid_prefix(source_endpoint, "contacts", prefix))
     destination = _prime_radicale_collection("contacts", prefix)
     request.addfinalizer(lambda: _cleanup_dav_contact_email(destination, f"first-{uid}@example.org"))
+    request.addfinalizer(lambda: _cleanup_dav_uid_prefix(destination, "contacts", prefix))
 
     result, store, job_id = _run_ews_dav_migration(tmp_path, "contacts", prefix, destination)
     assert result.status == "completed", result.error
@@ -873,6 +874,7 @@ def test_stalwart_ews_contact_photo_is_copied_when_ews_exposes_it(tmp_path, requ
     request.addfinalizer(lambda: _cleanup_dav_uid_prefix(source_endpoint, "contacts", prefix))
     destination = _prime_radicale_collection("contacts", prefix)
     request.addfinalizer(lambda: _cleanup_dav_contact_email(destination, f"first-{uid}@example.org"))
+    request.addfinalizer(lambda: _cleanup_dav_uid_prefix(destination, "contacts", prefix))
 
     result, store, job_id = _run_ews_dav_migration(tmp_path, "contacts", prefix, destination)
     assert result.status == "completed", result.error
