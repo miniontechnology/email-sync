@@ -219,6 +219,56 @@ def manual_job_config(batch, dry_run):
     )
 
 
+@pytest.mark.parametrize("completion_status", ["completed", "completed_with_errors"])
+def test_editing_completed_bulk_dry_run_pauses_it_and_run_real_skips_it(
+    tmp_path, completion_status
+):
+    settings, store, manager, account_id = make_bulk_system(tmp_path)
+    batch = "batch-token"
+    config = JobConfig(
+        "Bulk dry run",
+        {
+            "mail": {
+                "source": Endpoint("imap", account_id=account_id, act_as="source@example.test"),
+                "dest": Endpoint("imap", account_id=account_id, act_as="old@example.test"),
+            },
+            "contacts": {"source": None, "dest": None},
+            "calendars": {"source": None, "dest": None},
+        },
+        Options(dry_run=True, bulk_batch=batch),
+    )
+    changed_job_id = manager.create_job(config)
+    option_job_id = manager.create_job(config)
+    store.update_job(changed_job_id, status=completion_status)
+    store.update_job(option_job_id, status="completed")
+
+    edited = manager._load_config(store.get_job(changed_job_id), resolve=False)
+    edited.endpoints["mail"]["dest"].act_as = "new@example.test"
+    manager.edit_job(changed_job_id, edited)
+
+    option_edit = manager._load_config(store.get_job(option_job_id), resolve=False)
+    option_edit.options.folder_map = {"INBOX": "Mail"}
+    manager.edit_job(option_job_id, option_edit)
+
+    changed = store.get_job(changed_job_id)
+    assert changed["status"] == "paused"
+    assert changed["message"] == "Settings changed since the dry run; run it again"
+    assert store.get_job(option_job_id)["status"] == "completed"
+    assert any(
+        event["level"] == "info"
+        and event["message"] == "Settings changed since the dry run; run it again"
+        for event in store.get_events(changed_job_id)
+    )
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        response = client.post(f"/jobs/bulk/{batch}/run-real")
+
+    assert response.status_code == 200
+    assert "Started 1 migration(s); skipped 1." in response.text
+    assert store.get_job(changed_job_id)["status"] == "paused"
+    assert store.get_job(option_job_id)["status"] == "queued"
+
+
 def test_run_real_starts_only_successful_dry_runs_and_reports_skips(tmp_path):
     settings, store, manager, _account_id = make_bulk_system(tmp_path)
     batch = "batch-token"
