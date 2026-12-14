@@ -17,6 +17,7 @@ from emailsync.errors import PermanentError
 from emailsync.jobs.control import RunControl
 from emailsync.jobs.retry import retry_call
 from emailsync.options import Endpoint, JobConfig, Options
+from emailsync.dav.vobjects import vcard_info
 
 
 class TokenStub:
@@ -536,7 +537,9 @@ def test_graph_destination_items_use_extended_uid():
                             "changeKey": "change-1",
                             "@odata.etag": 'W/"abc"',
                             "displayName": "Imported",
-                            "singleValueExtendedProperties": [{"id": UID_PROPERTY_ID, "value": "source-uid"}],
+                            "singleValueExtendedProperties": [
+                                {"id": UID_PROPERTY_ID, "value": "abc\\,def"}
+                            ],
                         }
                     ]
                 },
@@ -548,10 +551,10 @@ def test_graph_destination_items_use_extended_uid():
         collection = destination.collections[0]
         items = destination.items(collection)
         assert len(items) == 1
-        assert items[0].uid == "source-uid"
+        assert items[0].uid == "abc\\,def"
         assert items[0].ref == "graph-id"
         assert items[0].etag == 'W/"abc"'
-        assert b"UID:source-uid" in items[0].data
+        assert b"UID:abc\\,def" in items[0].data
         expanded = next(request for request in requests if request.url.path == "/v1.0/me/contacts")
         query = parse_qs(expanded.url.query.decode())
         assert query["$top"] == ["100"]
@@ -759,7 +762,9 @@ def test_graph_destination_get_returns_etag_and_vcard_bytes():
                     "changeKey": "change-1",
                     "@odata.etag": 'W/"abc"',
                     "displayName": "Imported",
-                    "singleValueExtendedProperties": [{"id": UID_PROPERTY_ID, "value": "source-uid"}],
+                    "singleValueExtendedProperties": [
+                        {"id": UID_PROPERTY_ID, "value": "abc\\,def"}
+                    ],
                 },
             )
         raise AssertionError(f"Unexpected request: {request.method} {request.url}")
@@ -769,7 +774,7 @@ def test_graph_destination_get_returns_etag_and_vcard_bytes():
         etag, data = destination.get("graph-id")
         assert etag == 'W/"abc"'
         assert isinstance(data, bytes)
-        assert b"UID:source-uid" in data
+        assert vcard_info(data.decode())[0] == "abc\\,def"
     finally:
         destination.close()
 
@@ -859,7 +864,7 @@ def test_file_source_graph_destination_creates_resumes_and_patches(tmp_path, mon
     monkeypatch.setattr("emailsync.dav.graph_dest.GraphClient", InMemoryGraph)
     source_file = tmp_path / "Contacts.vcf"
     source_file.write_text(
-        "BEGIN:VCARD\nVERSION:3.0\nUID:source-uid\nFN:Before\nEMAIL:before@example.test\nEND:VCARD\n"
+        "BEGIN:VCARD\nVERSION:3.0\nUID:abc\\,def\nFN:Before\nEMAIL:before@example.test\nEND:VCARD\n"
     )
     config = JobConfig(
         "File to Graph",
@@ -888,7 +893,7 @@ def test_file_source_graph_destination_creates_resumes_and_patches(tmp_path, mon
     assert state["patches"] == []
 
     source_file.write_text(
-        "BEGIN:VCARD\nVERSION:3.0\nUID:source-uid\nFN:After\nEMAIL:after@example.test\nEND:VCARD\n"
+        "BEGIN:VCARD\nVERSION:3.0\nUID:abc\\,def\nFN:After\nEMAIL:after@example.test\nEND:VCARD\n"
     )
     assert run().status == "completed"
     assert state["created"] == 1

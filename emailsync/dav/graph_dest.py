@@ -9,7 +9,12 @@ from emailsync.connectors.graph import (
     GraphNotFoundError,
     GraphPreconditionFailedError,
 )
-from emailsync.dav.graph_convert import UID_PROPERTY_ID, contact_to_vcard, vcard_to_graph_contact
+from emailsync.dav.graph_convert import (
+    UID_PROPERTY_ID,
+    _fold_line,
+    contact_to_vcard,
+    vcard_to_graph_contact,
+)
 from emailsync.dav.graph_folders import contact_folder_entries
 from emailsync.dav.graph_source import _unique_scopes
 from emailsync.dav.source import _decode_objects
@@ -116,6 +121,11 @@ class GraphContactsDestination:
                         return value
         return str(contact.get("id") or "")
 
+    def _contact_vcard(self, contact, uid):
+        vcard = contact_to_vcard({**contact, "id": ""})
+        uid_line = f"{_fold_line(f'UID:{uid}')}\r\n"
+        return vcard.replace("UID:\r\n", uid_line, 1)
+
     def items(self, collection, strict=False):
         if self.client is None:
             raise RuntimeError("Microsoft Graph destination is not connected")
@@ -125,8 +135,9 @@ class GraphContactsDestination:
             uid = self._uid(contact)
             if not ref or not uid:
                 continue
-            vcard = contact_to_vcard({**contact, "id": uid})
+            vcard = self._contact_vcard(contact, uid)
             for item in _decode_objects(vcard, "contacts"):
+                item.uid = uid
                 item.ref = ref
                 item.etag = contact.get("@odata.etag")
                 items.append(item)
@@ -215,5 +226,5 @@ class GraphContactsDestination:
     def get(self, ref):
         contact = self._get_contact(ref)
         uid = self._uid(contact)
-        vcard = contact_to_vcard({**contact, "id": uid})
+        vcard = self._contact_vcard(contact, uid)
         return contact.get("@odata.etag"), vcard.encode("utf-8")
