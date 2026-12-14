@@ -627,6 +627,30 @@ def test_contact_photo_png_is_uploaded_as_jpeg(monkeypatch):
     assert attachment.content.startswith(b"\xff\xd8")
 
 
+def test_contact_photo_attach_failure_does_not_fail_contact_write(monkeypatch, caplog):
+    monkeypatch.setattr(ews_dest, "Contact", FakeItem)
+    monkeypatch.setattr(ews_dest, "Image", Image)
+    account = FakeAccount()
+    destination = _destination(EwsContactsDestination, account, monkeypatch)
+
+    def fail_attach(_item, _attachment):
+        raise RuntimeError("photo attach failed")
+
+    monkeypatch.setattr(FakeItem, "attach", fail_attach)
+    output = BytesIO()
+    Image.new("RGB", (2, 2), (20, 30, 40)).save(output, format="PNG")
+    photo = base64.b64encode(output.getvalue()).decode()
+    vcard = (
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:photo-failure-uid\r\nFN:Photo Contact\r\n"
+        f"PHOTO;ENCODING=b;TYPE=PNG:{photo}\r\nEND:VCARD\r\n"
+    ).encode()
+
+    ref = destination.put(destination.collections[0], "photo.vcf", vcard)
+
+    assert ref in account.items
+    assert any(f"contact {ref}" in record.message for record in caplog.records)
+
+
 def test_calendar_saves_and_deletes_never_send_meeting_messages(monkeypatch):
     monkeypatch.setattr(ews_dest, "CalendarItem", FakeItem)
     FakeItem.instances.clear()

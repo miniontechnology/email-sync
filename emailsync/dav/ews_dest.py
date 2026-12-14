@@ -337,24 +337,27 @@ class EwsContactsDestination(EwsDavDestinationBase):
         if len(content) > MAX_CONTACT_PHOTO_BYTES:
             logger.warning("Skipping EWS contact photo over 4 MB for contact %s.", ref)
             return
-        if item.id:
-            existing = self._fetch(ref, ("attachments",))
-            if existing is not None:
-                old_photos = [
-                    attachment
-                    for attachment in getattr(existing, "attachments", None) or ()
-                    if isinstance(attachment, FileAttachment) and attachment.is_contact_photo
-                ]
-                if old_photos:
-                    call_ews(lambda: existing.detach(old_photos))
-                item.changekey = existing.changekey
-        attachment = FileAttachment(
-            name="ContactPhoto.jpg",
-            content=content,
-            content_type="image/jpeg",
-            is_contact_photo=True,
-        )
-        call_ews(lambda: item.attach(attachment))
+        try:
+            if item.id:
+                existing = self._fetch(ref, ("attachments",))
+                if existing is not None:
+                    old_photos = [
+                        attachment
+                        for attachment in getattr(existing, "attachments", None) or ()
+                        if isinstance(attachment, FileAttachment) and attachment.is_contact_photo
+                    ]
+                    if old_photos:
+                        call_ews(lambda: existing.detach(old_photos))
+                    item.changekey = existing.changekey
+            attachment = FileAttachment(
+                name="ContactPhoto.jpg",
+                content=content,
+                content_type="image/jpeg",
+                is_contact_photo=True,
+            )
+            call_ews(lambda: item.attach(attachment))
+        except Exception as exc:
+            logger.warning("EWS contact photo upload failed for contact %s: %s", ref, exc)
 
     def put(self, collection, filename, data):
         text = data.decode("utf-8", "replace") if isinstance(data, bytes) else str(data)
