@@ -19,6 +19,7 @@ from exchangelib.recurrence import (
     RelativeYearlyPattern,
     WeeklyPattern,
 )
+from exchangelib.version import EXCHANGE_2010, EXCHANGE_2013
 
 from emailsync import db
 from emailsync.dav import ews_source, graph_source
@@ -471,7 +472,7 @@ def test_ews_collection_paths_filter_folder_classes_and_deduplicate(kind, expect
 
 
 def test_ews_source_lists_single_and_master_items_with_attachment_placeholders():
-    account = SimpleNamespace()
+    account = SimpleNamespace(version=SimpleNamespace(build=EXCHANGE_2013))
     folder = _folder("calendar-id", "Calendar", "IPF.Appointment", account=account)
     attachment = FileAttachment(
         name="agenda.txt",
@@ -528,6 +529,51 @@ def test_ews_source_lists_single_and_master_items_with_attachment_placeholders()
     materialized = source.materialize(items[0].data)
     assert GRAPH_ATTACHMENT_PREFIX.encode() not in materialized
     assert base64.b64encode(b"payload") in materialized
+
+
+@pytest.mark.parametrize("kind", ["contacts", "calendars"])
+@pytest.mark.parametrize(
+    ("build", "supports_text_body"),
+    [(EXCHANGE_2010, False), (EXCHANGE_2013, True)],
+)
+def test_ews_listing_requests_text_body_only_when_supported(kind, build, supports_text_body):
+    account = SimpleNamespace(version=SimpleNamespace(build=build))
+    folder = SimpleNamespace(account=account)
+
+    class Query:
+        def only(self, *fields):
+            self.fields = fields
+            return self
+
+        def __iter__(self):
+            return iter(())
+
+    query = Query()
+    folder.all = lambda: query
+    source = EwsDavSource(Endpoint("ews"), kind)
+    source.account = account
+
+    source._listing(folder, SimpleNamespace(name="Collection"))
+
+    assert ("text_body" in query.fields) is supports_text_body
+
+
+@pytest.mark.parametrize(
+    ("build", "supports_text_body"),
+    [(EXCHANGE_2010, False), (EXCHANGE_2013, True)],
+)
+def test_ews_modified_occurrence_requests_text_body_only_when_supported(build, supports_text_body):
+    account = SimpleNamespace(version=SimpleNamespace(build=build))
+    calls = []
+    account.fetch = lambda **kwargs: (calls.append(kwargs) or [SimpleNamespace()])
+    source = EwsDavSource(Endpoint("ews"), "calendars")
+    source.account = account
+
+    source._modified_occurrences(
+        SimpleNamespace(modified_occurrences=[SimpleNamespace(id="exception", changekey="change")])
+    )
+
+    assert ("text_body" in calls[0]["only_fields"]) is supports_text_body
 
 
 def test_ews_materialize_fetches_attachment_when_cache_misses():

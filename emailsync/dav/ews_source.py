@@ -5,6 +5,7 @@ from urllib.parse import quote, unquote
 
 from exchangelib.attachments import FileAttachment
 from exchangelib.errors import ErrorItemNotFound
+from exchangelib.version import EXCHANGE_2013
 
 from emailsync.connectors.ews import call_ews, make_ews_account, release_ews_account
 from emailsync.dav.ews_convert import ews_contact_to_graph, ews_event_to_graph
@@ -49,7 +50,6 @@ CONTACT_FIELDS = (
     "spouse_name",
     "children",
     "body",
-    "text_body",
     "categories",
     "last_modified_time",
 )
@@ -59,7 +59,6 @@ CALENDAR_FIELDS = (
     "type",
     "subject",
     "location",
-    "text_body",
     "body",
     "categories",
     "sensitivity",
@@ -89,7 +88,6 @@ EXCEPTION_FIELDS = (
     "type",
     "subject",
     "location",
-    "text_body",
     "body",
     "categories",
     "sensitivity",
@@ -162,6 +160,12 @@ def _attachment_warning(event, attachment, reason):
 
 def _raise(error):
     raise error
+
+
+def _fields_for_account(fields, account):
+    if account.version.build >= EXCHANGE_2013:
+        return fields + ("text_body",)
+    return fields
 
 
 class EwsDavSource:
@@ -240,7 +244,11 @@ class EwsDavSource:
         return folder
 
     def _listing(self, folder, scope):
-        fields = CONTACT_FIELDS if self.kind == "contacts" else CALENDAR_FIELDS
+        account = self._account()
+        fields = _fields_for_account(
+            CONTACT_FIELDS if self.kind == "contacts" else CALENDAR_FIELDS,
+            account,
+        )
         if self.kind == "contacts" and self.graph_contact_photos:
             fields += ("attachments",)
         if self.kind == "calendars" and self.graph_event_attachments:
@@ -304,7 +312,7 @@ class EwsDavSource:
             lambda: list(
                 account.fetch(
                     ids=[identity for _occurrence, identity in identified],
-                    only_fields=EXCEPTION_FIELDS,
+                    only_fields=_fields_for_account(EXCEPTION_FIELDS, account),
                 )
             )
         )
