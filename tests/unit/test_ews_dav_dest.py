@@ -1079,7 +1079,7 @@ def test_calendar_occurrence_changes_only_apply_to_new_master(monkeypatch):
     assert old_cancelled.delete_calls == []
     assert new_cancelled.delete_calls[0]["send_meeting_cancellations"] is SEND_TO_NONE
     assert old_overridden.save_calls == []
-    assert new_overridden.save_calls[0]["send_meeting_invitations"] is SEND_TO_NONE
+    assert account.items["new-overridden"].save_calls[0]["send_meeting_invitations"] is SEND_TO_NONE
 
 
 def test_two_way_validation_and_ews_destination_form_parsing(tmp_path):
