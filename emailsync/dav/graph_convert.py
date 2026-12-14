@@ -307,7 +307,10 @@ def _recurrence_rule(master):
         if first_day:
             rule["wkst"] = first_day
     elif pattern_type == "absolutemonthly":
-        rule["bymonthday"] = int(pattern.get("dayOfMonth"))
+        day = int(pattern.get("dayOfMonth"))
+        rule["bymonthday"] = list(range(28, day + 1)) if day >= 29 else day
+        if day >= 29:
+            rule["bysetpos"] = -1
     elif pattern_type == "relativemonthly":
         days = [DAY_CODES[_text(day).casefold()] for day in pattern.get("daysOfWeek") or []]
         if days:
@@ -315,7 +318,10 @@ def _recurrence_rule(master):
         rule["bysetpos"] = RECURRENCE_INDEXES[_text(pattern.get("index")).casefold()]
     elif pattern_type == "absoluteyearly":
         rule["bymonth"] = int(pattern.get("month"))
-        rule["bymonthday"] = int(pattern.get("dayOfMonth"))
+        day = int(pattern.get("dayOfMonth"))
+        rule["bymonthday"] = list(range(28, day + 1)) if day >= 29 else day
+        if day >= 29:
+            rule["bysetpos"] = -1
     elif pattern_type == "relativeyearly":
         rule["bymonth"] = int(pattern.get("month"))
         days = [DAY_CODES[_text(day).casefold()] for day in pattern.get("daysOfWeek") or []]

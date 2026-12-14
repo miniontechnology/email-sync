@@ -1,7 +1,14 @@
+import datetime as dt
+
 import pytest
 
 from emailsync.dav.graph_convert import contact_to_vcard, event_to_ics
 from emailsync.dav.source import _decode_objects
+
+try:
+    from dateutil.rrule import rrulestr
+except ImportError:
+    rrulestr = None
 
 
 def _event(**overrides):
@@ -204,6 +211,56 @@ def test_all_day_events_keep_graph_dates_and_exclusive_end():
 def test_recurrence_patterns(pattern, expected):
     data = _ics_text(_event(recurrence={"pattern": pattern, "range": {"type": "noEnd"}}))
     assert _rrule_parts(data) == dict(part.split("=", 1) for part in expected.split(";"))
+
+
+def test_absolute_month_end_recurrences_roll_forward():
+    monthly = _rrule_parts(
+        _ics_text(
+            _event(
+                recurrence={
+                    "pattern": {"type": "absoluteMonthly", "interval": 1, "dayOfMonth": 31},
+                    "range": {"type": "noEnd"},
+                }
+            )
+        )
+    )
+    assert monthly == {
+        "FREQ": "MONTHLY",
+        "INTERVAL": "1",
+        "BYMONTHDAY": "28,29,30,31",
+        "BYSETPOS": "-1",
+    }
+
+    yearly = _rrule_parts(
+        _ics_text(
+            _event(
+                recurrence={
+                    "pattern": {"type": "absoluteYearly", "interval": 1, "month": 2, "dayOfMonth": 31},
+                    "range": {"type": "noEnd"},
+                }
+            )
+        )
+    )
+    assert yearly == {
+        "FREQ": "YEARLY",
+        "INTERVAL": "1",
+        "BYMONTH": "2",
+        "BYMONTHDAY": "28,29,30,31",
+        "BYSETPOS": "-1",
+    }
+
+    if rrulestr is None:
+        return
+    occurrences = rrulestr(
+        "FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=28,29,30,31;BYSETPOS=-1",
+        dtstart=dt.datetime(2024, 1, 31),
+    )[:4]
+    assert [occurrence.date() for occurrence in occurrences] == [
+        dt.date(2024, 1, 31),
+        dt.date(2024, 2, 29),
+        dt.date(2024, 3, 31),
+        dt.date(2024, 4, 30),
+    ]
 
 
 def test_recurrence_count_timed_until_all_day_until_and_no_end():
