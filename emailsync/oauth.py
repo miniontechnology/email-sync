@@ -219,6 +219,10 @@ class OAuthService:
         preset = PROVIDER_PRESETS.get(config.get("type"))
         if preset and not config.get("client_id"):
             raise PermanentError(preset["client_required"])
+        changed = False
+        if preset and preset.get("token_scopes") and config.get("scopes") != preset["scopes"]:
+            config["scopes"] = preset["scopes"]
+            changed = True
         issuer_url = config.get("issuer_url") or config.get("url") or ""
         metadata = discover(
             issuer_url,
@@ -228,7 +232,6 @@ class OAuthService:
             oidc_only=bool(preset and preset.get("oidc_discovery")),
         )
         scopes = str(config.get("scopes") or "").split()
-        changed = False
         if not scopes:
             scopes = preset["scopes"].split() if preset else default_scopes(metadata)
             config["scopes"] = " ".join(scopes)

@@ -247,6 +247,27 @@ def test_microsoft_start_uses_direct_oidc_discovery_and_authorization_code_pkce(
     assert "prompt" not in query
 
 
+def test_microsoft_start_refreshes_legacy_scopes_for_graph_consent(tmp_path):
+    _settings, store, secretbox = _store(tmp_path)
+    legacy_scopes = "openid email profile offline_access https://outlook.office.com/IMAP.AccessAsUser.All"
+    account_id = store.create_account(
+        "Microsoft",
+        _microsoft_config(scopes=legacy_scopes),
+        None,
+    )
+
+    def handler(request):
+        if request.url.path.endswith("openid-configuration"):
+            return httpx.Response(200, json=_microsoft_metadata())
+        return httpx.Response(404)
+
+    service = OAuthService(store, secretbox, transport=httpx.MockTransport(handler))
+    authorization_url = service.start(account_id)
+
+    assert parse_qs(urlsplit(authorization_url).query)["scope"] == [MICROSOFT_SCOPES]
+    assert store.get_account(account_id)["config"]["scopes"] == MICROSOFT_SCOPES
+
+
 def test_microsoft_start_uses_preset_client_required_error(tmp_path):
     _settings, store, secretbox = _store(tmp_path)
     account_id = store.create_account("Microsoft", _microsoft_config(client_id=""), None)
