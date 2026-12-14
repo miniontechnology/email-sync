@@ -81,7 +81,9 @@ class DavClient:
             self.auth = StaticBearerAuth(endpoint.token)
         else:
             self.auth = (
-                (endpoint.username, endpoint.password) if endpoint.username or endpoint.password else None
+                (endpoint.login_username or endpoint.username, endpoint.password)
+                if endpoint.username or endpoint.password
+                else None
             )
         self.http = httpx.Client(
             verify=not endpoint.insecure_tls,

@@ -39,6 +39,12 @@ document.addEventListener("DOMContentLoaded", () => {
     fields.querySelector(".url-fields").hidden = !["jmap", "carddav", "caldav"].includes(type);
     fields.querySelector(".credential-fields").hidden = ["none", "file", "mbox", "graph"].includes(type);
     fields.querySelector(".file-fields").hidden = type !== "file";
+    const actAsField = fields.closest("form")?.querySelector(`[name="${prefix}_act_as"]`)?.closest("[data-act-as-field]");
+    const adminMode = account?.selectedOptions[0]?.dataset.adminMode || "";
+    if (actAsField) {
+      actAsField.hidden = !saved || !adminMode || fields.closest("form")?.dataset.bulk === "true";
+      if (actAsField.hidden) actAsField.querySelector("input").value = "";
+    }
     const mboxFields = fields.querySelector(".mbox-fields");
     if (mboxFields) mboxFields.hidden = type !== "mbox";
     const insecureTls = fields.querySelector(`[name="${prefix}_insecure_tls"]`)?.closest(".check-field");
@@ -145,13 +151,52 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   });
 
+  const bulkUserInputError = message => Object.assign(new Error(message), {name: "BulkUserInputError"});
+  const bulkUserMailboxes = form => {
+    const line = (form.querySelector('[name="users"]')?.value || "")
+      .split(/\r?\n/)
+      .map(value => value.trim())
+      .find(value => value && !value.startsWith("#"));
+    if (!line) throw bulkUserInputError("Enter at least one user to test the connection.");
+
+    let addresses;
+    if (line.includes("->") || line.includes("→")) {
+      const groups = line.split(/\s*(?:->|→)\s*/);
+      if (groups.length !== 2 || groups.some(group => !group.trim())) {
+        throw bulkUserInputError("Enter a valid first user line to test the connection.");
+      }
+      addresses = groups.flatMap(group => group.trim().split(/[\s,]+/).filter(Boolean));
+    } else if (line.includes(",")) {
+      const groups = line.split(",");
+      if (groups.length !== 2 || groups.some(group => !group.trim())) {
+        throw bulkUserInputError("Enter a valid first user line to test the connection.");
+      }
+      addresses = groups.flatMap(group => group.trim().split(/\s+/).filter(Boolean));
+    } else {
+      addresses = line.split(/\s+/);
+    }
+    const explicitPair = line.includes(",") || line.includes("->") || line.includes("→");
+    if (addresses.length > 2 || !addresses[0] || (explicitPair && addresses.length !== 2)) {
+      throw bulkUserInputError("Enter a valid first user line to test the connection.");
+    }
+    return {source: addresses[0], dest: addresses[1] || addresses[0]};
+  };
+  const actionErrorMessage = (error, fallback) => (
+    error?.name === "BulkUserInputError" ? error.message : fallback
+  );
   const endpointFromForm = (form, prefix) => {
     const type = value(`${prefix}_type`);
     if (!type || type === "none") return null;
+    let actAs = value(`${prefix}_act_as`);
+    if (form.dataset.bulk === "true" && !actAs.trim()) {
+      const mailboxes = bulkUserMailboxes(form);
+      actAs = prefix.endsWith("_source") ? mailboxes.source : mailboxes.dest;
+    }
     return {type, host: value(`${prefix}_host`),
       account_id: Number(value(`${prefix}_account_id`) || 0) || null,
       port: Number(value(`${prefix}_port`) || 0), security: value(`${prefix}_security`) || "ssl",
       username: value(`${prefix}_username`), password: value(`${prefix}_password`),
+      act_as: actAs,
       token: value(`${prefix}_token`), url: value(`${prefix}_url`),
       insecure_tls: Boolean(form.querySelector(`[name="${prefix}_insecure_tls"]`)?.checked),
       files: [...form.querySelectorAll(`[name="${prefix}_import_files"]:checked`)].map(input => input.value)};
@@ -205,10 +250,10 @@ document.addEventListener("DOMContentLoaded", () => {
     button.addEventListener("click", async () => {
       const prefix = `${button.dataset.kind}_${button.dataset.side}`;
       const form = button.closest("form");
-      const endpoint = endpointFromForm(form, prefix);
       const result = button.closest(".endpoint-card").querySelector(":scope > .test-result");
       button.disabled = true; result.textContent = "Testing connection…"; result.className = "test-result";
       try {
+        const endpoint = endpointFromForm(form, prefix);
         const response = await fetch("/api/test", {method: "POST", headers: {"Content-Type": "application/json", "X-CSRF-Token": csrfToken},
           body: JSON.stringify({kind: button.dataset.kind, side: button.dataset.side, endpoint,
             mail_endpoints: {
@@ -219,8 +264,9 @@ document.addEventListener("DOMContentLoaded", () => {
         const data = await response.json();
         result.classList.add(data.ok ? "success" : "failure");
         result.textContent = data.detail + (data.folders?.length ? ` · ${data.folders.map(x => x.source).join(", ")}` : "");
-      } catch (_) {
-        result.classList.add("failure"); result.textContent = "Could not reach the test endpoint.";
+      } catch (error) {
+        result.classList.add("failure");
+        result.textContent = actionErrorMessage(error, "Could not reach the test endpoint.");
       } finally { button.disabled = false; }
     });
   });
@@ -457,11 +503,11 @@ document.addEventListener("DOMContentLoaded", () => {
         destFolders = data.dest_folders || [];
         if (!data.ok) result.replaceChildren();
         renderRows();
-      } catch (_) {
+      } catch (error) {
         sourceRows = null;
         result.replaceChildren();
         status.className = "test-result failure";
-        status.textContent = "Could not reach the folder service.";
+        status.textContent = actionErrorMessage(error, "Could not reach the folder service.");
         destStatus.textContent = "";
       } finally {
         loadButton.disabled = false;
@@ -671,11 +717,11 @@ document.addEventListener("DOMContentLoaded", () => {
         destCollections = data.dest_collections || [];
         if (!data.ok) result.replaceChildren();
         renderRows();
-      } catch (_) {
+      } catch (error) {
         sourceRows = null;
         result.replaceChildren();
         sourceStatus.className = "test-result failure";
-        sourceStatus.textContent = "Could not reach the collection service.";
+        sourceStatus.textContent = actionErrorMessage(error, "Could not reach the collection service.");
         destStatus.textContent = "";
       } finally {
         loadButton.disabled = false;

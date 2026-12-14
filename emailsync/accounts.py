@@ -1,10 +1,16 @@
 """Saved account lookup and endpoint resolution."""
 
 from emailsync.errors import AuthError, PermanentError
-from emailsync.options import Endpoint
+from emailsync.options import Endpoint, act_as_error
 from emailsync.providers import PROVIDER_PRESETS
 
 ACCOUNT_CONNECTION_FIELDS = ("url", "host", "port", "security", "username", "insecure_tls")
+ADMIN_MODES = {"", "stalwart", "master", "authzid"}
+ADMIN_ENDPOINT_TYPES = {
+    "stalwart": {"imap", "jmap", "carddav", "caldav"},
+    "master": {"imap"},
+    "authzid": {"imap"},
+}
 
 
 def load_accounts(store, secretbox):
@@ -20,6 +26,38 @@ def check_account_compat(endpoint: Endpoint, account) -> str | None:
     name = account.get("name", "Unknown")
     auth_method = config.get("auth_method", "password")
     preset = PROVIDER_PRESETS.get(config.get("type"))
+    admin_mode = config.get("admin_mode", "")
+    if admin_mode not in ADMIN_MODES:
+        return f"Account '{name}' has an unsupported admin access mode."
+    if endpoint.act_as:
+        if error := act_as_error(
+            endpoint.act_as,
+            admin_mode,
+            str(config.get("master_separator") or "*").strip() or "*",
+        ):
+            return error
+    if admin_mode:
+        if preset or auth_method != "password":
+            return (
+                "Admin access needs a password account; Google and Microsoft admin access "
+                "aren't supported yet."
+            )
+        if endpoint.type not in ADMIN_ENDPOINT_TYPES[admin_mode]:
+            return (
+                f"Account '{name}' uses {admin_mode} admin access, which can't be used "
+                f"for {endpoint.type.upper()}."
+            )
+        if not endpoint.act_as:
+            return f"Account '{name}' has admin access; enter the mailbox to act as."
+        separator = str(config.get("master_separator") or "*").strip() or "*"
+        if admin_mode == "master" and (
+            len(separator) > 3
+            or "%" in separator
+            or any(not char.isprintable() or char.isspace() for char in separator)
+        ):
+            return f"Account '{name}' has an invalid master user separator."
+    elif endpoint.act_as:
+        return "Act as mailbox needs a saved account with admin access."
     if preset:
         if endpoint.type not in preset["endpoints"]:
             return (
@@ -44,7 +82,11 @@ def check_account_compat(endpoint: Endpoint, account) -> str | None:
 
 
 def resolve_endpoint(endpoint: Endpoint | None, accounts, token_manager=None) -> Endpoint | None:
-    if endpoint is None or endpoint.account_id is None:
+    if endpoint is None:
+        return None
+    if endpoint.account_id is None:
+        endpoint.login_username = ""
+        endpoint.authzid = ""
         return endpoint
     account = accounts.get(int(endpoint.account_id))
     if account is None:
@@ -65,6 +107,20 @@ def resolve_endpoint(endpoint: Endpoint | None, accounts, token_manager=None) ->
     endpoint.password = secrets.get("password", "") if auth_method == "password" else ""
     endpoint.token = secrets.get("token", "") if auth_method == "token" else ""
     endpoint.token_provider = None
+    admin_mode = config.get("admin_mode", "")
+    endpoint.login_username = ""
+    endpoint.authzid = ""
+    if admin_mode:
+        admin = str(config.get("username") or "")
+        if admin_mode == "stalwart":
+            endpoint.login_username = f"{endpoint.act_as}%{admin}"
+        elif admin_mode == "master":
+            separator = str(config.get("master_separator") or "*").strip() or "*"
+            endpoint.login_username = f"{endpoint.act_as}{separator}{admin}"
+        else:
+            endpoint.login_username = admin
+            endpoint.authzid = endpoint.act_as
+        endpoint.username = endpoint.act_as
     if auth_method == "oauth":
         if token_manager is None:
             raise AuthError(f"OAuth sign-in for account '{account['name']}' is unavailable.")

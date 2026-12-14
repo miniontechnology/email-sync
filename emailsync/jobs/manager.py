@@ -130,6 +130,7 @@ def _identity(endpoint):
         endpoint.host.lower(),
         endpoint.effective_port() if endpoint.type in ("imap", "gmail") else 0,
         endpoint.username.lower(),
+        endpoint.act_as.lower(),
         endpoint.url.rstrip("/").lower(),
     )
     if endpoint.type == "mbox":
@@ -461,6 +462,14 @@ class JobManager:
             public, secrets = config.split()
             encrypted = self.secretbox.encrypt(secrets) if secrets else None
             self.store.update_job(job_id, name=config.name.strip(), config=public, secrets_enc=encrypted)
+            if (
+                config.options.dry_run
+                and endpoint_changed_kinds
+                and job["status"] in ("completed", "completed_with_errors")
+            ):
+                message = "Settings changed since the dry run; run it again"
+                self.store.update_job(job_id, status="paused", message=message)
+                self.store.add_event(job_id, "info", message)
             self.store.clear_mail_cache(job_id)
             for kind in changed_kinds:
                 self.store.ledger_reset(job_id, kind)

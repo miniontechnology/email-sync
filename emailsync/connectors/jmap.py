@@ -86,7 +86,7 @@ class JmapClient:
         elif endpoint.token:
             headers["Authorization"] = f"Bearer {endpoint.token}"
         else:
-            auth = (endpoint.username, endpoint.password)
+            auth = (endpoint.login_username or endpoint.username, endpoint.password)
         self.http = httpx.Client(
             auth=auth,
             headers=headers,

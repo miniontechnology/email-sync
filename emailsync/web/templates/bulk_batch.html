@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}Bulk migration batch{% endblock %}
+{% block content %}
+<div class="page-heading compact">
+  <div><p class="eyebrow">BULK MIGRATIONS</p><h1>Migration batch</h1><p class="lead">Each mailbox migration starts as a dry run. Review successful dry runs before running them for real.</p></div>
+  <a class="button secondary" href="/">Dashboard</a>
+</div>
+{% if started is not none %}
+<div class="alert success"><p>Started {{ started }} migration(s); skipped {{ skipped }}.</p></div>
+{% endif %}
+<section class="panel">
+  <div class="section-heading"><div><h2>Batch jobs</h2><p>Jobs are scheduled through the normal migration queue.</p></div></div>
+  <div class="table-scroll"><table>
+    <thead><tr><th>Name</th><th>Status</th><th>Mode</th></tr></thead>
+    <tbody>
+      {% for job in jobs %}
+      <tr>
+        <td><a href="/jobs/{{ job.id }}">{{ job.name }}</a></td>
+        <td><span class="badge badge-{{ job.status }}">{{ job.status|replace('_',' ') }}</span></td>
+        <td>{{ "Dry run" if job.dry_run else "Real migration" }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+  <form method="post" action="/jobs/bulk/{{ batch }}/run-real" class="form-actions">
+    <input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}">
+    <button class="button primary" type="submit">Run all for real</button>
+  </form>
+</section>
+{% endblock %}

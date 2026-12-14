@@ -101,6 +101,8 @@ def test_google_account_save_normalizes_preset_and_requires_client_credentials(t
         "client_id": "desktop-client",
         "scopes": PROVIDER_PRESETS["google"]["scopes"],
         "client_registered": False,
+        "admin_mode": "",
+        "master_separator": "",
     }
     assert secretbox.decrypt(account["secrets_enc"])["client_secret"] == "desktop-secret"
 
