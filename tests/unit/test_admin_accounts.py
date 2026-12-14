@@ -1,3 +1,4 @@
+import asyncio
 from importlib import import_module
 from pathlib import Path
 
@@ -10,7 +11,9 @@ from emailsync.config import Settings
 from emailsync.db import Store
 from emailsync.errors import PermanentError
 from emailsync.options import Endpoint, JobConfig, Options
+from emailsync.providers import PROVIDER_PRESETS
 from emailsync.web.app import (
+    _build_config,
     _config_to_values,
     _endpoint_from_form,
     _inherit_mail_settings,
@@ -234,10 +237,138 @@ def test_edit_values_restore_act_as_and_mail_settings_inherit_it():
     same_account = Endpoint("carddav", account_id=8)
     graph_account = Endpoint("graph", account_id=8)
     different_account = Endpoint("carddav", account_id=9)
+    admin_accounts = {8: {"config": {"admin_mode": "stalwart"}}}
+    delegated_accounts = {8: {"config": {"type": "microsoft", "auth_method": "oauth", "admin_mode": ""}}}
 
-    assert _inherit_mail_settings(same_account, mail).act_as == "source@example.test"
-    assert _inherit_mail_settings(graph_account, mail).act_as == "source@example.test"
-    assert _inherit_mail_settings(different_account, mail).act_as == ""
+    assert _inherit_mail_settings(same_account, mail, accounts=admin_accounts).act_as == (
+        "source@example.test"
+    )
+    assert _inherit_mail_settings(graph_account, mail, accounts=admin_accounts).act_as == (
+        "source@example.test"
+    )
+    assert _inherit_mail_settings(graph_account, mail, accounts=delegated_accounts).act_as == ""
+    assert _inherit_mail_settings(different_account, mail, accounts=admin_accounts).act_as == ""
+
+
+@pytest.mark.parametrize(
+    ("account_config", "expected"),
+    [
+        ({"type": "microsoft", "auth_method": "oauth", "admin_mode": ""}, ""),
+        ({"type": "imap", "auth_method": "password", "admin_mode": "stalwart"}, "shared@example.test"),
+        (
+            {"type": "microsoft_app", "auth_method": "client_credentials", "admin_mode": "microsoft"},
+            "shared@example.test",
+        ),
+    ],
+)
+def test_form_build_inherits_act_as_only_for_admin_accounts(tmp_path, account_config, expected):
+    settings = Settings(tmp_path, "test-key", 2, True, "INFO")
+    form = FormData(
+        {
+            "mail_source_type": "imap",
+            "mail_source_account_id": "8",
+            "mail_source_act_as": "shared@example.test",
+            "contacts_source_type": "graph",
+            "contacts_source_account_id": "8",
+            "contacts_source_act_as": "",
+        }
+    )
+
+    class Request:
+        async def form(self):
+            return form
+
+    config, _values, _upload_dirs = asyncio.run(
+        _build_config(
+            Request(),
+            settings,
+            accounts={8: {"config": account_config}},
+        )
+    )
+
+    assert config.endpoints["contacts"]["source"].act_as == expected
+
+
+@pytest.mark.parametrize(
+    ("path", "admin_mode", "account_type", "auth_method", "expected_act_as"),
+    [
+        ("/api/test", "", "microsoft", "oauth", ""),
+        ("/api/collections", "", "microsoft", "oauth", ""),
+        ("/api/test", "microsoft", "microsoft_app", "client_credentials", "shared@example.test"),
+        (
+            "/api/collections",
+            "microsoft",
+            "microsoft_app",
+            "client_credentials",
+            "shared@example.test",
+        ),
+    ],
+)
+def test_api_graph_target_inherits_act_as_only_for_admin_accounts(
+    tmp_path, monkeypatch, path, admin_mode, account_type, auth_method, expected_act_as
+):
+    settings = Settings(tmp_path, "test-key", 2, True, "INFO")
+    store = Store(settings.db_path)
+    if account_type == "microsoft":
+        preset = PROVIDER_PRESETS["microsoft"]
+        config = {
+            "type": account_type,
+            "auth_method": auth_method,
+            "admin_mode": admin_mode,
+            "issuer_url": preset["issuer_url"].format(tenant="common"),
+            "client_id": "microsoft-client",
+            "scopes": preset["scopes"],
+        }
+    else:
+        config = {
+            "type": account_type,
+            "auth_method": auth_method,
+            "admin_mode": admin_mode,
+            "tenant": "contoso.example",
+            "app_client_id": "microsoft-app",
+        }
+    account_id = store.create_account("Microsoft", config, None)
+    captured = []
+
+    class FakeGraphSource:
+        def __init__(self, endpoint, _kind):
+            captured.append(endpoint)
+
+        def connect(self):
+            return self
+
+        def scopes(self):
+            return []
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr("emailsync.web.app.GraphSource", FakeGraphSource)
+    with TestClient(create_app(settings, store)) as client:
+        payload = {
+            "kind": "contacts",
+            "mail_endpoints": {
+                "source": {
+                    "type": "imap",
+                    "account_id": account_id,
+                    "act_as": "shared@example.test",
+                }
+            },
+        }
+        if path == "/api/test":
+            payload.update(
+                {
+                    "side": "source",
+                    "endpoint": {"type": "graph", "account_id": account_id},
+                }
+            )
+        else:
+            payload["source"] = {"type": "graph", "account_id": account_id}
+        response = client.post(path, json=payload)
+
+    assert response.status_code == 200
+    assert response.json()["ok"] is True
+    assert captured[0].act_as == expected_act_as
 
 
 def test_endpoint_form_reads_act_as(tmp_path):
