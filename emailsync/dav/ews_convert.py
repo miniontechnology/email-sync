@@ -343,9 +343,11 @@ def _event_times(item):
     end_is_date = isinstance(end, dt.date) and not isinstance(end, dt.datetime)
     all_day = bool(getattr(item, "is_all_day", False)) or start_is_date or end_is_date
     if all_day:
-        start_date = _local_date(start, start_zone)
-        end_date = _local_date(end, end_zone)
-        if bool(getattr(item, "is_all_day", False)) or start_is_date or end_is_date:
+        raw_start = getattr(item, "ews_appointment_start_whole", None)
+        raw_end = getattr(item, "ews_appointment_end_whole", None)
+        start_date = _local_date(raw_start if raw_start is not None else start, start_zone)
+        end_date = _local_date(raw_end if raw_end is not None else end, end_zone)
+        if raw_end is None:
             end_date += dt.timedelta(days=1)
         return (
             {

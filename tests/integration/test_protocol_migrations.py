@@ -913,6 +913,33 @@ def test_stalwart_ews_all_day_calendar_to_radicale_is_idempotent(tmp_path, reque
     assert store.get_tasks(job_id)[0]["copied"] == 0
 
 
+def test_stalwart_ews_returns_raw_appointment_whole_properties(tmp_path, request):
+    prefix = f"ews-dav-{uuid4().hex}"
+    uid = f"{prefix}-all-day-properties"
+    source_endpoint = _seed_stalwart_dav("calendars", uid, _all_day_calendar(uid))
+    request.addfinalizer(lambda: _cleanup_dav_uid_prefix(source_endpoint, "calendars", prefix))
+
+    probe = EwsDavSource(_ews_dav_source(), "calendars").connect()
+    try:
+        master = next(
+            item
+            for scope in probe.scopes()
+            for item in probe._listing(probe._folder(scope), scope)
+            if getattr(item, "uid", None) == uid
+        )
+        raw_start = getattr(master, "ews_appointment_start_whole", None)
+        raw_end = getattr(master, "ews_appointment_end_whole", None)
+    finally:
+        probe.close()
+
+    if raw_start is None or raw_end is None:
+        pytest.skip(
+            "Stalwart EWS did not return both appointment whole properties: "
+            f"start={raw_start!r}, end={raw_end!r}."
+        )
+    assert raw_start < raw_end
+
+
 def test_stalwart_ews_recurring_event_exceptions_to_radicale(tmp_path, request):
     prefix = f"ews-dav-{uuid4().hex}"
     uid = f"{prefix}-recurring"

@@ -364,6 +364,42 @@ def test_ews_all_day_dates():
     assert "DTEND;VALUE=DATE:20240502" in event_to_ics(mapped_date).decode()
 
 
+def test_ews_all_day_dates_use_raw_appointment_whole_values_across_spring_forward():
+    zone = EWSTimeZone.from_ms_id("Eastern Standard Time")
+    utc = EWSTimeZone.from_ms_id("UTC")
+    item = _event(
+        start=dt.date(2026, 3, 8),
+        end=dt.date(2026, 3, 7),
+        is_all_day=True,
+        _start_timezone=zone,
+        _end_timezone=zone,
+        ews_appointment_start_whole=EWSDateTime(2026, 3, 8, 5, tzinfo=utc),
+        ews_appointment_end_whole=EWSDateTime(2026, 3, 9, 4, tzinfo=utc),
+    )
+
+    mapped = ews_event_to_graph(item, exceptions=(), cancelled_dates=())
+
+    assert mapped["start"]["dateTime"] == "2026-03-08T00:00:00.0000000"
+    assert mapped["end"]["dateTime"] == "2026-03-09T00:00:00.0000000"
+    assert "DTEND;VALUE=DATE:20260309" in event_to_ics(mapped).decode()
+
+
+def test_ews_all_day_dates_fall_back_when_raw_appointment_whole_values_are_missing():
+    zone = EWSTimeZone.from_ms_id("Eastern Standard Time")
+    item = _event(
+        start=dt.date(2026, 3, 8),
+        end=dt.date(2026, 3, 7),
+        is_all_day=True,
+        _start_timezone=zone,
+        _end_timezone=zone,
+    )
+
+    mapped = ews_event_to_graph(item, exceptions=(), cancelled_dates=())
+
+    assert mapped["start"]["dateTime"] == "2026-03-08T00:00:00.0000000"
+    assert mapped["end"]["dateTime"] == "2026-03-08T00:00:00.0000000"
+
+
 def test_ews_midnight_utc_appointment_is_not_inferred_all_day():
     midnight = _event(
         start=dt.datetime(2024, 5, 1, tzinfo=dt.UTC),
@@ -561,6 +597,11 @@ def test_ews_listing_requests_text_body_only_when_supported(kind, build, support
     source._listing(folder, SimpleNamespace(name="Collection"))
 
     assert ("text_body" in query.fields) is supports_text_body
+    if kind == "calendars":
+        assert {
+            "ews_appointment_start_whole",
+            "ews_appointment_end_whole",
+        }.issubset(query.fields)
 
 
 @pytest.mark.parametrize(
@@ -579,6 +620,10 @@ def test_ews_modified_occurrence_requests_text_body_only_when_supported(build, s
     )
 
     assert ("text_body" in calls[0]["only_fields"]) is supports_text_body
+    assert {
+        "ews_appointment_start_whole",
+        "ews_appointment_end_whole",
+    }.issubset(calls[0]["only_fields"])
 
 
 def test_ews_materialize_fetches_attachment_when_cache_misses():

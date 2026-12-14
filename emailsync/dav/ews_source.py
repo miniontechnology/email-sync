@@ -3,8 +3,11 @@
 import logging
 from urllib.parse import quote, unquote
 
+from exchangelib import ExtendedProperty
 from exchangelib.attachments import FileAttachment
 from exchangelib.errors import ErrorItemNotFound
+from exchangelib.fields import InvalidField
+from exchangelib.items import CalendarItem
 from exchangelib.version import EXCHANGE_2013
 
 from emailsync.connectors.ews import call_ews, make_ews_account, release_ews_account
@@ -22,6 +25,29 @@ from emailsync.dav.source import _decode_objects
 from emailsync.errors import PermanentError
 
 logger = logging.getLogger(__name__)
+
+
+class AppointmentStartWhole(ExtendedProperty):
+    distinguished_property_set_id = "Appointment"
+    property_id = 0x820D
+    property_type = "SystemTime"
+
+
+class AppointmentEndWhole(ExtendedProperty):
+    distinguished_property_set_id = "Appointment"
+    property_id = 0x820E
+    property_type = "SystemTime"
+
+
+for _field_name, _property_cls in (
+    ("ews_appointment_start_whole", AppointmentStartWhole),
+    ("ews_appointment_end_whole", AppointmentEndWhole),
+):
+    try:
+        CalendarItem.get_field_by_fieldname(_field_name)
+    except InvalidField:
+        CalendarItem.register(_field_name, _property_cls)
+
 
 CONTACT_FIELDS = (
     "id",
@@ -75,6 +101,8 @@ CALENDAR_FIELDS = (
     "recurrence",
     "start",
     "end",
+    "ews_appointment_start_whole",
+    "ews_appointment_end_whole",
     "_start_timezone",
     "_end_timezone",
     "modified_occurrences",
@@ -103,6 +131,8 @@ EXCEPTION_FIELDS = (
     "resources",
     "start",
     "end",
+    "ews_appointment_start_whole",
+    "ews_appointment_end_whole",
     "_start_timezone",
     "_end_timezone",
     "original_start",
