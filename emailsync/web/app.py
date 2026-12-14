@@ -260,8 +260,6 @@ def _config_to_values(public_config, import_dir=None):
         "update_changed_items",
         "two_way",
         "notify",
-        "graph_contact_photos",
-        "graph_event_attachments",
     ):
         if getattr(options, field):
             values[field] = "on"
