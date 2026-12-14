@@ -5,7 +5,7 @@ import logging
 import threading
 from collections import defaultdict
 
-from exchangelib import EWSDateTime, Message
+from exchangelib import EWSDateTime, EWSTimeZone, Message
 from exchangelib.errors import ErrorItemNotFound
 from exchangelib.folders import Messages
 
@@ -38,6 +38,8 @@ _INDEX_FIELDS = (
 def _utc_ews_datetime(value):
     if value is None:
         return None
+    if isinstance(value, EWSDateTime):
+        return value.astimezone(EWSTimeZone("UTC"))
     if not isinstance(value, dt.datetime):
         raise PermanentError("EWS delivery time must be a datetime.")
     if value.tzinfo is None:

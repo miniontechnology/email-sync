@@ -2,6 +2,7 @@ import datetime as dt
 from types import SimpleNamespace
 
 import pytest
+from exchangelib import EWSDateTime, EWSTimeZone
 from starlette.datastructures import FormData
 
 from emailsync.accounts import resolve_endpoint
@@ -301,6 +302,16 @@ def test_upload_maps_flags_delivery_time_and_honors_done(monkeypatch):
     assert created[0].kwargs["ews_delivery_time"].hour == 8
     assert created[0].kwargs["ews_delivery_time"].utcoffset() == dt.timedelta(0)
     assert "ews_delivery_time" not in created[2].kwargs
+
+
+def test_utc_delivery_time_accepts_ews_datetime():
+    value = EWSDateTime(2024, 1, 2, 3, 4, 5, tzinfo=EWSTimeZone("UTC"))
+
+    converted = ews_dest._utc_ews_datetime(value)
+
+    assert isinstance(converted, EWSDateTime)
+    assert converted.tzinfo.ms_id == "UTC"
+    assert converted == value.astimezone(EWSTimeZone("UTC"))
 
 
 def test_upload_reconnects_when_a_new_folder_is_not_visible_on_existing_account(monkeypatch):
