@@ -466,6 +466,15 @@ class GraphCalendarsDestination(GraphDestinationBase):
     def _event_path(self, ref):
         return f"{self.user_path}/events/{quote(str(ref), safe='')}"
 
+    def _event_exists(self, ref):
+        try:
+            self.client.get(self._event_path(ref), params={"$select": "id"})
+        except GraphNotFoundError:
+            return False
+        except Exception:
+            return None
+        return True
+
     def _graph_datetime(self, value):
         if isinstance(value, dict):
             return _parse_datetime(value)
@@ -609,10 +618,22 @@ class GraphCalendarsDestination(GraphDestinationBase):
                 self._event_path(new_ref),
                 {"singleValueExtendedProperties": [{"id": PENDING_PROPERTY_ID, "value": "0"}]},
             )
-        except BaseException:
-            self._pending.setdefault(uid, []).append(new_ref)
+            return True
+        except Exception:
+            old_state = self._event_exists(ref)
+            if old_state is True:
+                self._pending.setdefault(uid, []).append(new_ref)
+                raise
+            if old_state is False:
+                try:
+                    self.client.patch(
+                        self._event_path(new_ref),
+                        {"singleValueExtendedProperties": [{"id": PENDING_PROPERTY_ID, "value": "0"}]},
+                    )
+                except Exception:
+                    pass
+                return True
             raise
-        return True
 
     def delete(self, ref, etag):
         try:

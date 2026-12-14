@@ -145,7 +145,8 @@ class MemoryCalendarServer:
         }
         self.requests = []
         self.delete_mode = "success"
-        self.fail_promotion = False
+        self.promotion_failures_remaining = 0
+        self.fail_existence_check = False
         self.next_ref = 0
 
     def destination(self):
@@ -158,6 +159,14 @@ class MemoryCalendarServer:
             return _response(request, {"value": [{"id": "calendar-1", "name": "Personal"}]})
         if request.method == "GET" and path == "/v1.0/me/calendars/calendar-1/events":
             return _response(request, {"value": list(self.events.values())})
+        if request.method == "GET" and path.startswith("/v1.0/me/events/"):
+            ref = path.rsplit("/", 1)[-1]
+            if parse_qs(request.url.query.decode()).get("$select") == ["id"]:
+                if self.fail_existence_check:
+                    return _response(request, {"error": {"message": "lookup failed"}}, status=500)
+                if ref not in self.events:
+                    return _response(request, {"error": {"message": "missing"}}, status=404)
+                return _response(request, {"id": ref})
         if request.method == "POST" and path == "/v1.0/me/calendars/calendar-1/events":
             body = json.loads(request.content)
             self.next_ref += 1
@@ -190,9 +199,9 @@ class MemoryCalendarServer:
                         prop.get("id") == PENDING_PROPERTY_ID and prop.get("value") == "0"
                         for prop in properties
                     )
-                    and self.fail_promotion
+                    and self.promotion_failures_remaining > 0
                 ):
-                    self.fail_promotion = False
+                    self.promotion_failures_remaining -= 1
                     return _response(request, {"error": {"message": "promotion timed out"}}, status=500)
                 for prop in properties:
                     existing = next(
@@ -1739,18 +1748,28 @@ def test_graph_calendar_replace_recovers_after_crash_before_old_delete():
         destination.close()
 
 
-def test_graph_calendar_replace_promotes_pending_copy_after_crash_before_promotion():
+def test_graph_calendar_replace_retries_promotion_when_old_copy_is_gone():
     server = MemoryCalendarServer()
-    server.fail_promotion = True
+    server.promotion_failures_remaining = 2
     destination = server.destination()
     try:
         collection = destination.collections[0]
         old_item = destination.items(collection)[0]
-        with pytest.raises(TransientError, match="HTTP 500"):
-            destination.update(collection, old_item.ref, old_item.etag, _replacement_ics())
+        assert destination.update(collection, old_item.ref, old_item.etag, _replacement_ics())
         assert "old" not in server.events
-        pending_ref = next(iter(server.events))
+        [pending_ref] = server.events
         assert server.events[pending_ref]["singleValueExtendedProperties"][-1]["value"] == "2"
+        assert sum(request.method == "POST" for request in server.requests) == 1
+        promotion_attempts = [
+            request
+            for request in server.requests
+            if request.method == "PATCH"
+            and any(
+                prop.get("id") == PENDING_PROPERTY_ID and prop.get("value") == "0"
+                for prop in json.loads(request.content).get("singleValueExtendedProperties", [])
+            )
+        ]
+        assert len(promotion_attempts) == 2
     finally:
         destination.close()
 
@@ -1761,6 +1780,7 @@ def test_graph_calendar_replace_promotes_pending_copy_after_crash_before_promoti
         visible = destination.items(collection)
         assert [item.ref for item in visible] == [pending_ref]
         assert server.events[pending_ref]["singleValueExtendedProperties"][-1]["value"] == "2"
+        assert len(server.events) == 1
         assert not any(
             request.method in ("POST", "PATCH", "DELETE") for request in server.requests[request_count:]
         )
@@ -1768,18 +1788,14 @@ def test_graph_calendar_replace_promotes_pending_copy_after_crash_before_promoti
         destination.close()
 
 
-@pytest.mark.parametrize("failure", ("promotion", "delete"))
-def test_graph_calendar_replace_retry_cleans_new_pending_copy(failure):
+def test_graph_calendar_replace_retries_after_delete_failure_with_old_present():
     server = MemoryCalendarServer()
-    if failure == "promotion":
-        server.fail_promotion = True
-    else:
-        server.delete_mode = "fail_keep"
+    server.delete_mode = "fail_keep"
     destination = server.destination()
     try:
         collection = destination.collections[0]
         old_item = destination.items(collection)[0]
-        with pytest.raises(TransientError):
+        with pytest.raises(TransientError, match="HTTP 500"):
             destination.update(collection, old_item.ref, old_item.etag, _replacement_ics())
 
         first_ref = next(ref for ref in server.events if ref != "old")
@@ -1787,12 +1803,7 @@ def test_graph_calendar_replace_retry_cleans_new_pending_copy(failure):
         assert server.events[first_ref]["singleValueExtendedProperties"][-1]["value"] == "2"
 
         server.delete_mode = "success"
-        assert destination.update(
-            collection,
-            old_item.ref,
-            old_item.etag,
-            _replacement_ics("Retried"),
-        )
+        assert destination.update(collection, old_item.ref, old_item.etag, _replacement_ics("Retried"))
 
         [remaining_ref] = server.events
         assert remaining_ref != first_ref
@@ -1803,30 +1814,23 @@ def test_graph_calendar_replace_retry_cleans_new_pending_copy(failure):
         destination.close()
 
 
-def test_graph_calendar_replace_promotes_pending_copy_when_delete_timed_out_after_success():
+def test_graph_calendar_replace_keeps_new_copy_when_delete_timed_out_after_old_removal():
     server = MemoryCalendarServer()
     server.delete_mode = "delete_then_fail"
     destination = server.destination()
     try:
         collection = destination.collections[0]
         old_item = destination.items(collection)[0]
-        with pytest.raises(TransientError, match="HTTP 500"):
-            destination.update(collection, old_item.ref, old_item.etag, _replacement_ics())
+        assert destination.update(collection, old_item.ref, old_item.etag, _replacement_ics())
         assert "old" not in server.events
-        pending_ref = next(iter(server.events))
-    finally:
-        destination.close()
-
-    destination = server.destination()
-    try:
-        visible = destination.items(destination.collections[0])
-        assert [item.ref for item in visible] == [pending_ref]
+        [new_ref] = server.events
+        assert server.events[new_ref]["singleValueExtendedProperties"][-1]["value"] == "0"
         assert len(server.events) == 1
     finally:
         destination.close()
 
 
-def test_graph_calendar_replace_recreates_when_delete_timed_out_and_old_remains():
+def test_graph_calendar_replace_retries_when_delete_failed_and_old_remains():
     server = MemoryCalendarServer()
     server.delete_mode = "fail_keep"
     destination = server.destination()
@@ -1836,22 +1840,33 @@ def test_graph_calendar_replace_recreates_when_delete_timed_out_and_old_remains(
         with pytest.raises(TransientError, match="HTTP 500"):
             destination.update(collection, old_item.ref, old_item.etag, _replacement_ics())
         pending_ref = next(ref for ref in server.events if ref != "old")
-    finally:
-        destination.close()
-
-    destination = server.destination()
-    try:
-        collection = destination.collections[0]
-        visible = destination.items(collection)
-        assert [item.ref for item in visible] == ["old"]
         assert destination._pending == {"source-uid": [pending_ref]}
 
         server.delete_mode = "success"
-        destination.update(collection, visible[0].ref, visible[0].etag, _replacement_ics("Retried"))
-        visible = destination.items(collection)
-        assert len(visible) == 1
-        assert visible[0].ref != "old"
-        assert list(server.events) == [visible[0].ref]
+        assert destination.update(collection, old_item.ref, old_item.etag, _replacement_ics("Retried"))
+        [visible_ref] = server.events
+        assert visible_ref not in ("old", pending_ref)
+        assert server.events[visible_ref]["singleValueExtendedProperties"][-1]["value"] == "0"
+        assert destination._pending == {}
+    finally:
+        destination.close()
+
+
+def test_graph_calendar_replace_keeps_both_copies_when_existence_check_fails():
+    server = MemoryCalendarServer()
+    server.delete_mode = "fail_keep"
+    server.fail_existence_check = True
+    destination = server.destination()
+    try:
+        collection = destination.collections[0]
+        old_item = destination.items(collection)[0]
+        with pytest.raises(TransientError, match="HTTP 500"):
+            destination.update(collection, old_item.ref, old_item.etag, _replacement_ics())
+
+        [old_ref, new_ref] = server.events
+        assert old_ref == "old"
+        assert server.events[new_ref]["singleValueExtendedProperties"][-1]["value"] == "2"
+        assert destination._pending == {}
     finally:
         destination.close()
 
