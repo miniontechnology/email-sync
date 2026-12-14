@@ -865,8 +865,13 @@ def test_ews_job_validation_accepts_only_source_endpoints_and_keeps_them_one_way
     config.options.sync_interval_minutes = 15
     assert any("Two-way sync needs mail" in error for error in config.validate())
     config.options.two_way = False
-    config.endpoints["contacts"]["dest"] = Endpoint("ews", url="http://mail.test/EWS/Exchange.asmx")
-    assert any("contacts dest: unsupported type 'ews'" in error for error in config.validate())
+    config.endpoints["contacts"]["dest"] = Endpoint(
+        "ews",
+        url="http://mail.test/EWS/Exchange.asmx",
+        username="alice@example.test",
+        password="secret",
+    )
+    assert config.validate() == []
 
 
 def test_ews_dav_dry_run_does_not_materialize_attachment_placeholders(tmp_path):

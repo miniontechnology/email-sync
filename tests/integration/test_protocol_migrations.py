@@ -10,6 +10,7 @@ from uuid import uuid4
 import httpx
 import pytest
 from exchangelib.attachments import FileAttachment
+from icalendar import Calendar
 from imapclient import IMAPClient
 from PIL import Image
 
@@ -18,6 +19,7 @@ from emailsync.accounts import resolve_endpoint
 from emailsync.connectors.dav import DavClient
 from emailsync.connectors.imap import ImapConnection, ssl_context
 from emailsync.connectors.jmap import MAIL, JmapClient, flags_to_keywords, keywords_to_flags
+from emailsync.dav.ews_dest import EwsCalendarsDestination, EwsContactsDestination
 from emailsync.dav.ews_source import EwsDavSource
 from emailsync.dav.jmap_dest import JmapDavDestination
 from emailsync.dav.pipeline import DavDestination, DavMigration
@@ -892,6 +894,63 @@ def _prime_radicale_collection(kind, prefix):
     return _radicale_dav_endpoint(kind, collection)
 
 
+def _ews_dav_destination():
+    return Endpoint(
+        "ews",
+        url="http://127.0.0.1:18080/EWS/Exchange.asmx",
+        username=STALWART_USER,
+        password=STALWART_PASSWORD,
+        ews_auth="basic",
+    )
+
+
+def _cleanup_radicale_collection(endpoint, kind, prefix):
+    _cleanup_dav_uid_prefix(endpoint, kind, prefix)
+    url = endpoint.url.rstrip("/") + "/"
+    response = httpx.delete(url, auth=(endpoint.username, endpoint.password))
+    assert response.status_code in (200, 204, 404)
+
+
+def _cleanup_ews_collection(kind, path):
+    destination_class = EwsContactsDestination if kind == "contacts" else EwsCalendarsDestination
+    destination = destination_class(_ews_dav_destination(), kind).connect()
+    try:
+        collections = [
+            collection
+            for collection in destination.collections
+            if collection["displayname"].casefold().startswith(path.casefold())
+        ]
+        for collection in sorted(
+            collections,
+            key=lambda item: item["displayname"].count(" › "),
+            reverse=True,
+        ):
+            try:
+                for item in destination.items(collection):
+                    destination.delete(item.ref, item.etag)
+            except Exception:
+                pass
+            try:
+                collection["folder"].delete()
+            except Exception:
+                pass
+    finally:
+        destination.close()
+
+
+def _cleanup_ews_events(uids):
+    destination = EwsCalendarsDestination(_ews_dav_destination(), "calendars").connect()
+    try:
+        collection = next(
+            item for item in destination.collections if item["displayname"].casefold() == "calendar"
+        )
+        for item in destination.items(collection):
+            if item.uid in uids:
+                destination.delete(item.ref, item.etag)
+    finally:
+        destination.close()
+
+
 def _run_ews_dav_migration(tmp_path, kind, prefix, destination, store=None, job_id=None):
     source = _ews_dav_source()
     config = _dav_config(kind, source, destination)
@@ -1191,6 +1250,210 @@ def test_stalwart_ews_calendar_attachments_materialize_when_supported(tmp_path, 
     )
     assert second.status == "completed", second.error
     assert store.get_tasks(job_id)[0]["copied"] == 0
+
+
+def test_radicale_contacts_to_stalwart_ews_destination_nested_and_fingerprint_dedup(tmp_path, request):
+    prefix = f"c2-ews-contact-{uuid4().hex}"
+    source_collection = f"{prefix}-source"
+    destination_path = f"Contacts › {prefix} › Nested"
+    uid = f"{prefix}-person"
+    source = _radicale_dav_endpoint("contacts", source_collection)
+    contact = (
+        "BEGIN:VCARD\r\nVERSION:3.0\r\n"
+        f"UID:{uid}\r\nFN:Jane Example\r\nN:Example;Jane;Anne;;\r\n"
+        "EMAIL;TYPE=WORK:jane@example.test\r\nTEL;TYPE=WORK,VOICE:+1-555-0101\r\n"
+        "ADR;TYPE=WORK:;;1 Main St;Berlin;BE;10115;Germany\r\nEND:VCARD\r\n"
+    ).encode()
+    _seed_radicale("contacts", source_collection, f"{uid}.vcf", contact)
+    request.addfinalizer(lambda: _cleanup_radicale_collection(source, "contacts", prefix))
+    request.addfinalizer(lambda: _cleanup_ews_collection("contacts", f"Contacts › {prefix}"))
+
+    destination = _ews_dav_destination()
+    config = _dav_config("contacts", source, destination)
+    config.options.address_book_map = {source_collection: destination_path}
+    store = db.Store(tmp_path / f"{prefix}.db")
+    job_id = store.create_job("CardDAV to EWS contacts", {}, None)
+
+    result = DavMigration(store, job_id, "contacts", config, RunControl()).run()
+
+    assert result.status == "completed", f"{result.error}; {_job_failure_context(store, job_id)}"
+    assert store.get_tasks(job_id)[0]["copied"] == 1
+    destination_client = EwsContactsDestination(destination, "contacts").connect()
+    try:
+        collection = next(
+            item for item in destination_client.collections if item["displayname"] == destination_path
+        )
+        [copied] = [
+            item for item in destination_client.items(collection) if b"jane@example.test" in item.data
+        ]
+        item = destination_client._fetch(copied.ref, destination_client._contact_fields())
+        assert item.ews_emailsync_uid is None
+        assert b"+1-555-0101" in copied.data
+        assert b"1 Main St" in copied.data
+    finally:
+        destination_client.close()
+
+    rerun = DavMigration(store, job_id, "contacts", config, RunControl()).run()
+    assert rerun.status == "completed", rerun.error
+    assert store.get_tasks(job_id)[0]["copied"] == 0
+
+    other_store = db.Store(tmp_path / f"{prefix}-new-job.db")
+    other_job_id = other_store.create_job("New CardDAV to EWS contacts job", {}, None)
+    other_result = DavMigration(other_store, other_job_id, "contacts", config, RunControl()).run()
+    assert other_result.status == "completed", other_result.error
+    assert other_store.get_tasks(other_job_id)[0]["copied"] == 0
+
+
+def _berlin_timed_event(uid, summary):
+    return (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"
+        "BEGIN:VTIMEZONE\r\nTZID:Europe/Berlin\r\n"
+        "BEGIN:STANDARD\r\nDTSTART:19701025T030000\r\nTZOFFSETFROM:+0200\r\n"
+        "TZOFFSETTO:+0100\r\nTZNAME:CET\r\nEND:STANDARD\r\n"
+        "BEGIN:DAYLIGHT\r\nDTSTART:19700329T020000\r\nTZOFFSETFROM:+0100\r\n"
+        "TZOFFSETTO:+0200\r\nTZNAME:CEST\r\nEND:DAYLIGHT\r\nEND:VTIMEZONE\r\n"
+        "BEGIN:VEVENT\r\n"
+        f"UID:{uid}\r\nDTSTART;TZID=Europe/Berlin:20300402T103000\r\n"
+        "DTEND;TZID=Europe/Berlin:20300402T113000\r\n"
+        f"SUMMARY:{summary}\r\n"
+        "ORGANIZER:mailto:organizer@example.test\r\n"
+        "ATTENDEE;CN=Guest;ROLE=REQ-PARTICIPANT:mailto:guest@example.test\r\n"
+        "END:VEVENT\r\nEND:VCALENDAR\r\n"
+    ).encode()
+
+
+def _read_event(endpoint, collection_name, uid, *, ews_source=False):
+    if ews_source:
+        source = EwsDavSource(endpoint, "calendars").connect()
+        try:
+            scope = next(scope for scope in source.scopes() if scope.name == collection_name)
+            return next(item for item in source.items(scope) if item.uid == uid)
+        finally:
+            source.close()
+    destination = DavDestination(endpoint, "calendars").connect()
+    try:
+        collection = next(
+            item
+            for item in destination.collections
+            if collection_name is None or item["displayname"] == collection_name
+        )
+        return next(item for item in destination.items(collection) if item.uid == uid)
+    finally:
+        destination.close()
+
+
+def test_radicale_calendars_to_stalwart_ews_destination_round_trip_and_updates(tmp_path, request):
+    prefix = f"c2-ews-calendar-{uuid4().hex}"
+    source_collection = f"{prefix}-source"
+    destination_path = "Calendar"
+    source = _radicale_dav_endpoint("calendars", source_collection)
+    timed_uid = f"{prefix}-timed"
+    all_day_uid = f"{prefix}-all-day"
+    recurring_uid = f"{prefix}-recurring"
+    timed_filename = f"{timed_uid}.ics"
+    _seed_radicale(
+        "calendars", source_collection, timed_filename, _berlin_timed_event(timed_uid, "Berlin meeting")
+    )
+    _seed_radicale(
+        "calendars",
+        source_collection,
+        f"{all_day_uid}.ics",
+        _all_day_calendar(all_day_uid),
+    )
+    _seed_radicale(
+        "calendars",
+        source_collection,
+        f"{recurring_uid}.ics",
+        _ews_recurring_calendar(recurring_uid),
+    )
+    request.addfinalizer(lambda: _cleanup_radicale_collection(source, "calendars", prefix))
+    request.addfinalizer(lambda: _cleanup_ews_events((timed_uid, all_day_uid, recurring_uid)))
+
+    destination = _ews_dav_destination()
+    config = _dav_config("calendars", source, destination)
+    config.options.calendar_map = {source_collection: destination_path}
+    store = db.Store(tmp_path / f"{prefix}.db")
+    job_id = store.create_job("Radicale to EWS calendars", {}, None)
+
+    result = DavMigration(store, job_id, "calendars", config, RunControl()).run()
+
+    assert result.status == "completed", f"{result.error}; {_job_failure_context(store, job_id)}"
+    assert store.get_tasks(job_id)[0]["copied"] == 3
+
+    ews_timed = _read_event(destination, destination_path, timed_uid, ews_source=True)
+    ews_all_day = _read_event(destination, destination_path, all_day_uid, ews_source=True)
+    ews_recurring = _read_event(destination, destination_path, recurring_uid, ews_source=True)
+    assert b"Berlin meeting" in ews_timed.data
+    timed_component = next(
+        component
+        for component in Calendar.from_ical(ews_timed.data).walk("VEVENT")
+        if str(component.get("uid")) == timed_uid
+    )
+    assert "guest@example.test" in str(timed_component.get("description"))
+    assert b"RECURRENCE-ID" in ews_recurring.data
+    assert b"EXDATE" in ews_recurring.data
+    assert b"Moved Exchange meeting" in ews_recurring.data
+    assert b"DTSTART;VALUE=DATE:20300201" in ews_all_day.data
+    assert b"DTEND;VALUE=DATE:20300202" in ews_all_day.data
+
+    ews_probe = EwsCalendarsDestination(destination, "calendars").connect()
+    try:
+        collection = next(item for item in ews_probe.collections if item["displayname"] == destination_path)
+        events = ews_probe._listing(collection["folder"], ews_probe._calendar_fields(), collection)
+        timed = next(item for item in events if getattr(item, "uid", None) == timed_uid)
+        recurring = next(item for item in events if getattr(item, "uid", None) == recurring_uid)
+        assert not getattr(timed, "required_attendees", None)
+        assert not getattr(timed, "optional_attendees", None)
+        assert not getattr(timed, "resources", None)
+        assert getattr(recurring, "ews_emailsync_pending", None) is None
+    finally:
+        ews_probe.close()
+
+    dav_calendar = _read_event(
+        _stalwart_dav_endpoint("calendars"),
+        None,
+        all_day_uid,
+    )
+    assert b"DTSTART;VALUE=DATE:20300201" in dav_calendar.data
+    assert b"DTEND;VALUE=DATE:20300202" in dav_calendar.data
+    timed_cal = _read_event(
+        _stalwart_dav_endpoint("calendars"),
+        None,
+        timed_uid,
+    )
+    timed_component = next(
+        component
+        for component in Calendar.from_ical(timed_cal.data).walk("VEVENT")
+        if str(component.get("uid")) == timed_uid
+    )
+    timed_start = timed_component.decoded("dtstart")
+    assert isinstance(timed_start, datetime)
+    assert timed_start.tzinfo is not None
+    assert timed_start.astimezone(UTC) == datetime(2030, 4, 2, 8, 30, tzinfo=UTC)
+
+    rerun = DavMigration(store, job_id, "calendars", config, RunControl()).run()
+    assert rerun.status == "completed", rerun.error
+    assert store.get_tasks(job_id)[0]["copied"] == 0
+    other_store = db.Store(tmp_path / f"{prefix}-new-job.db")
+    other_job_id = other_store.create_job("New Radicale to EWS calendars job", {}, None)
+    other_result = DavMigration(other_store, other_job_id, "calendars", config, RunControl()).run()
+    assert other_result.status == "completed", other_result.error
+    assert other_store.get_tasks(other_job_id)[0]["copied"] == 0
+
+    changed = _berlin_timed_event(timed_uid, "Berlin meeting changed")
+    response = httpx.put(
+        source.url + timed_filename,
+        auth=(source.username, source.password),
+        content=changed,
+    )
+    assert response.status_code in (200, 201, 204)
+    updated = DavMigration(store, job_id, "calendars", config, RunControl()).run()
+    assert updated.status == "completed", updated.error
+    assert store.get_tasks(job_id)[0]["updated"] == 1
+    assert (
+        b"Berlin meeting changed"
+        in _read_event(destination, destination_path, timed_uid, ews_source=True).data
+    )
 
 
 def test_incremental_imap_index_avoids_known_headers_and_indexes_external_copy(tmp_path, monkeypatch):
