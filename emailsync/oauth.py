@@ -11,9 +11,15 @@ import time
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
 import httpx
+from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from emailsync.errors import AuthError, PermanentError, ReauthRequired, TransientError
-from emailsync.providers import PROVIDER_PRESETS
+from emailsync.providers import (
+    GOOGLE_WORKSPACE_ADMIN_SCOPES,
+    PROVIDER_PRESETS,
+)
 
 DEFAULT_SCOPES = ("openid", "offline_access", "email", "profile")
 MIGRATION_SCOPES = (
@@ -24,6 +30,43 @@ MIGRATION_SCOPES = (
     "urn:ietf:params:oauth:scope:calendars",
 )
 PENDING_TTL = 15 * 60
+GOOGLE_SERVICE_ACCOUNT_TOKEN_URL = "https://oauth2.googleapis.com/token"
+
+
+def _base64url(value):
+    return base64.urlsafe_b64encode(value).rstrip(b"=").decode("ascii")
+
+
+def _service_account_assertion(key_info, subject, scope, now):
+    try:
+        private_key = serialization.load_pem_private_key(
+            str(key_info.get("private_key") or "").encode(),
+            password=None,
+        )
+    except (TypeError, ValueError, UnsupportedAlgorithm):
+        raise PermanentError("Saved Google Workspace service-account key is invalid.") from None
+    if not isinstance(private_key, rsa.RSAPrivateKey):
+        raise PermanentError("Saved Google Workspace service-account key is not an RSA key.")
+
+    header = {"alg": "RS256", "typ": "JWT", "kid": key_info.get("private_key_id", "")}
+    issued_at = int(now)
+    claims = {
+        "iss": key_info.get("client_email", ""),
+        "sub": subject,
+        "scope": scope,
+        "aud": GOOGLE_SERVICE_ACCOUNT_TOKEN_URL,
+        "iat": issued_at,
+        "exp": issued_at + 3600,
+    }
+    encoded_header = _base64url(json.dumps(header, separators=(",", ":")).encode())
+    encoded_claims = _base64url(json.dumps(claims, separators=(",", ":")).encode())
+    signing_input = f"{encoded_header}.{encoded_claims}"
+    signature = private_key.sign(
+        signing_input.encode(),
+        padding.PKCS1v15(),
+        hashes.SHA256(),
+    )
+    return f"{signing_input}.{_base64url(signature)}"
 
 
 def _rebase(url, base):
@@ -349,6 +392,9 @@ class TokenManager:
         self.transport = transport
         self._providers = {}
         self._locks = {}
+        self._service_account_providers = {}
+        self._service_account_tokens = {}
+        self._service_account_locks = {}
         self._lock = threading.Lock()
 
     def provider(self, account_id, resource=None):
@@ -359,9 +405,114 @@ class TokenManager:
                 self._locks.setdefault(account_id, threading.Lock())
             return self._providers[key]
 
+    def service_account_provider(self, account_id, subject, scope):
+        key = (int(account_id), str(subject).lower(), str(scope))
+        with self._lock:
+            if key not in self._service_account_providers:
+                self._service_account_providers[key] = _ServiceAccountTokenProvider(
+                    self,
+                    key[0],
+                    str(subject),
+                    key[2],
+                )
+                self._service_account_locks.setdefault(key, threading.Lock())
+            return self._service_account_providers[key]
+
     def account_lock(self, account_id):
         with self._lock:
             return self._locks.setdefault(account_id, threading.Lock())
+
+    def _service_account_token(self, account_id, subject, scope, force_refresh=False, rejected_token=None):
+        cache_key = (int(account_id), str(subject).lower(), str(scope))
+        with self._lock:
+            mint_lock = self._service_account_locks.setdefault(cache_key, threading.Lock())
+
+        with mint_lock:
+            account = self.store.get_account(account_id)
+            if not account:
+                raise AuthError(f"Saved account {account_id} no longer exists.")
+            config = account.get("config") or {}
+            secret = self.secretbox.decrypt(account.get("secrets_enc"))
+            raw_key = secret.get("service_account_key")
+            try:
+                key_info = json.loads(raw_key) if raw_key else None
+            except (TypeError, ValueError):
+                key_info = None
+            if (
+                config.get("type") != "google_workspace"
+                or config.get("auth_method") != "service_account"
+                or not isinstance(key_info, dict)
+                or key_info.get("type") != "service_account"
+                or not key_info.get("client_email")
+                or not key_info.get("private_key_id")
+                or not key_info.get("private_key")
+            ):
+                raise AuthError(f"Saved account {account_id} has no valid service-account key.")
+
+            fingerprint = (key_info["client_email"], key_info["private_key_id"])
+            cached = self._service_account_tokens.get(cache_key)
+            now = time.time()
+            if cached and cached["fingerprint"] == fingerprint:
+                if force_refresh and rejected_token is not None and cached["access_token"] != rejected_token:
+                    return cached["access_token"]
+                if not force_refresh and float(cached["expires_at"]) >= now + 60:
+                    return cached["access_token"]
+
+            assertion = _service_account_assertion(key_info, subject, scope, now)
+            try:
+                with httpx.Client(transport=self.transport, timeout=30) as client:
+                    response = client.post(
+                        GOOGLE_SERVICE_ACCOUNT_TOKEN_URL,
+                        data={
+                            "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+                            "assertion": assertion,
+                        },
+                    )
+            except httpx.TransportError:
+                raise TransientError("Google service-account token request failed.") from None
+
+            if response.status_code == 429 or response.status_code >= 500:
+                raise TransientError(
+                    f"Google service-account token request failed with HTTP {response.status_code}."
+                )
+            try:
+                result = response.json()
+            except ValueError:
+                result = {}
+            if not isinstance(result, dict):
+                result = {}
+
+            error = result.get("error")
+            if error in ("unauthorized_client", "access_denied"):
+                scopes = ", ".join(GOOGLE_WORKSPACE_ADMIN_SCOPES)
+                raise AuthError(
+                    f"Google refused the service account for {scope}. In the Admin console, "
+                    f"authorise client ID {config.get('sa_client_id', '')} for domain-wide "
+                    f"delegation with these scopes: {scopes}."
+                )
+            if error == "invalid_grant":
+                description = result.get("error_description") or "Google rejected the grant."
+                raise AuthError(f"Google refused access to {subject}: {description}")
+            if response.status_code >= 400:
+                raise PermanentError(
+                    f"Google service-account token request failed with HTTP {response.status_code}."
+                )
+            if not result.get("access_token"):
+                raise PermanentError("Google service-account response did not include an access token.")
+            try:
+                expires_in = max(0, int(result.get("expires_in", 3600)))
+            except (TypeError, ValueError):
+                raise PermanentError(
+                    "Google service-account response had an invalid token lifetime."
+                ) from None
+
+            access_token = result["access_token"]
+            self._service_account_tokens[cache_key] = {
+                "fingerprint": fingerprint,
+                "access_token": access_token,
+                "expires_at": time.time() + expires_in,
+            }
+            return access_token
 
     def _token(self, account_id, force_refresh=False, rejected_token=None, resource=None):
         previous_access = None
@@ -459,6 +610,23 @@ class _TokenProvider:
 
     def token(self, force_refresh=False, rejected_token=None):
         return self.manager._token(self.account_id, force_refresh, rejected_token, self.resource)
+
+
+class _ServiceAccountTokenProvider:
+    def __init__(self, manager, account_id, subject, scope):
+        self.manager = manager
+        self.account_id = account_id
+        self.subject = subject
+        self.scope = scope
+
+    def token(self, force_refresh=False, rejected_token=None):
+        return self.manager._service_account_token(
+            self.account_id,
+            self.subject,
+            self.scope,
+            force_refresh,
+            rejected_token,
+        )
 
 
 class OAuthBearerAuth(httpx.Auth):

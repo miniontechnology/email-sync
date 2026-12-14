@@ -2,6 +2,7 @@
 
 import asyncio
 import io
+import json
 import os
 import re
 import secrets
@@ -16,13 +17,16 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
+from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import Depends, FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
-from emailsync.accounts import load_accounts, resolve_endpoint
+from emailsync.accounts import ADMIN_MODES, load_accounts, resolve_endpoint
 from emailsync.config import Settings, load_settings
 from emailsync.connectors.dav import DavClient
 from emailsync.crypto import SecretBox
@@ -49,7 +53,7 @@ from emailsync.notify.settings import (
 )
 from emailsync.oauth import OAuthService, TokenManager
 from emailsync.options import Endpoint, JobConfig, Options, act_as_error
-from emailsync.providers import PROVIDER_PRESETS
+from emailsync.providers import GOOGLE_WORKSPACE_ADMIN_SCOPES, PROVIDER_PRESETS
 from emailsync.web.auth import SESSION_COOKIE, SESSION_MAX_AGE_SECONDS, WebAuth, require_auth, safe_next
 
 PACKAGE_DIR = Path(__file__).parent
@@ -389,7 +393,32 @@ ACCOUNT_SECRET_FIELDS = (
     "refresh_token",
     "expires_at",
     "resource_tokens",
+    "service_account_key",
 )
+
+
+def _validate_service_account_key(value):
+    try:
+        key_info = json.loads(value)
+    except (TypeError, ValueError):
+        raise ValueError("Enter a valid service account JSON key.") from None
+    if not isinstance(key_info, dict):
+        raise ValueError("Service account JSON key must be an object.")
+    if key_info.get("type") != "service_account":
+        raise ValueError("Service account JSON key must have type 'service_account'.")
+    required = ("client_email", "client_id", "private_key_id", "private_key")
+    if any(not isinstance(key_info.get(field), str) or not key_info[field].strip() for field in required):
+        raise ValueError("Service account JSON key is missing required fields.")
+    try:
+        private_key = serialization.load_pem_private_key(
+            key_info["private_key"].encode(),
+            password=None,
+        )
+    except (TypeError, ValueError, UnsupportedAlgorithm):
+        raise ValueError("Service account JSON key must contain a valid RSA private key.") from None
+    if not isinstance(private_key, rsa.RSAPrivateKey):
+        raise ValueError("Service account JSON key must contain a valid RSA private key.")
+    return key_info
 
 
 def _account_port(config):
@@ -814,7 +843,7 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                         add_error(f"Bulk create: {kind} source cannot use file/mbox endpoints.")
                     account = accounts.get(int(endpoint.account_id)) if endpoint.account_id else None
                     admin_mode = (account or {}).get("config", {}).get("admin_mode", "")
-                    if admin_mode not in ("stalwart", "master", "authzid"):
+                    if admin_mode not in ADMIN_MODES - {""}:
                         add_error(f"Bulk create: {kind} {side} must use a saved account with admin access.")
 
             users, parse_errors = _parse_bulk_users(values.get("users", ""))
@@ -1764,6 +1793,7 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
             "has_password": bool(secrets.get("password")),
             "has_token": bool(secrets.get("token")),
             "has_client_secret": bool(secrets.get("client_secret")),
+            "has_service_account_key": bool(secrets.get("service_account_key")),
             "signed_in": bool(
                 secrets.get("refresh_token")
                 or (secrets.get("access_token") and float(secrets.get("expires_at", 0)) > time.time())
@@ -1785,6 +1815,7 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                     "username": account["config"].get("username", ""),
                     "url": account["config"].get("url", ""),
                     "auth_method": account["config"].get("auth_method", "password"),
+                    "has_service_account_key": bool(secrets.get("service_account_key")),
                     "signed_in": bool(
                         secrets.get("refresh_token")
                         or (secrets.get("access_token") and float(secrets.get("expires_at", 0)) > time.time())
@@ -1802,13 +1833,23 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
     @app.get("/accounts/new", response_class=HTMLResponse)
     async def new_account(request: Request):
         return templates.TemplateResponse(
-            request=request, name="account_form.html", context={"account": None, "error": ""}
+            request=request,
+            name="account_form.html",
+            context={
+                "account": None,
+                "error": "",
+                "google_workspace_scopes": ", ".join(GOOGLE_WORKSPACE_ADMIN_SCOPES),
+            },
         )
 
     def _save_account(form, account_id=None):
         name = str(form.get("name") or "").strip()
         account_type = str(form.get("type") or "jmap")
         preset = PROVIDER_PRESETS.get(account_type)
+        service_account_key_text = str(form.get("service_account_key") or "")
+        service_account_key_info = None
+        if account_type == "google_workspace" and service_account_key_text.strip():
+            service_account_key_info = _validate_service_account_key(service_account_key_text)
         config = {
             "type": account_type,
             "url": str(form.get("url") or "").strip(),
@@ -1822,24 +1863,47 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
             "client_id": str(form.get("client_id") or "").strip(),
             "scopes": str(form.get("scopes") or "").strip(),
         }
-        admin_mode = str(form.get("admin_mode") or "").strip()
-        if admin_mode not in ("", "stalwart", "master", "authzid"):
-            raise ValueError("Unsupported admin access mode.")
-        if admin_mode and (preset or config["auth_method"] != "password"):
-            raise ValueError(
-                "Admin access needs a password account; Google and Microsoft admin access aren't supported yet."
+        if account_type == "google_workspace":
+            config.update(
+                {
+                    "url": "",
+                    "host": "",
+                    "port": 0,
+                    "security": "ssl",
+                    "username": (
+                        service_account_key_info["client_email"].strip() if service_account_key_info else ""
+                    ),
+                    "insecure_tls": False,
+                    "auth_method": "service_account",
+                    "issuer_url": "",
+                    "client_id": "",
+                    "client_registered": False,
+                    "scopes": "",
+                    "tenant": "",
+                    "sa_client_id": (
+                        service_account_key_info["client_id"].strip() if service_account_key_info else ""
+                    ),
+                    "admin_mode": "google",
+                    "master_separator": "",
+                }
             )
-        master_separator = str(form.get("master_separator") or "").strip() or "*"
-        if admin_mode == "master" and (
-            len(master_separator) > 3
-            or "%" in master_separator
-            or any(not char.isprintable() or char.isspace() for char in master_separator)
-        ):
-            raise ValueError(
-                "Master user separator must be 1–3 non-whitespace characters and must not contain '%'."
-            )
-        config["admin_mode"] = admin_mode
-        config["master_separator"] = master_separator if admin_mode == "master" else ""
+        else:
+            admin_mode = str(form.get("admin_mode") or "").strip()
+            if admin_mode not in ADMIN_MODES or admin_mode == "google":
+                raise ValueError("Unsupported admin access mode.")
+            if admin_mode and (preset or config["auth_method"] != "password"):
+                raise ValueError("Admin access needs a password account for this mode.")
+            master_separator = str(form.get("master_separator") or "").strip() or "*"
+            if admin_mode == "master" and (
+                len(master_separator) > 3
+                or "%" in master_separator
+                or any(not char.isprintable() or char.isspace() for char in master_separator)
+            ):
+                raise ValueError(
+                    "Master user separator must be 1–3 non-whitespace characters and must not contain '%'."
+                )
+            config["admin_mode"] = admin_mode
+            config["master_separator"] = master_separator if admin_mode == "master" else ""
         if preset:
             if account_type == "microsoft":
                 tenant = str(form.get("tenant") or "").strip() or "common"
@@ -1870,7 +1934,10 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                 config["client_id"] = os.environ.get(preset["default_client_id_env"], "").strip()
         if not name:
             raise ValueError("Account name is required.")
-        if config["auth_method"] not in ("password", "token", "oauth"):
+        allowed_auth_methods = (
+            ("service_account",) if account_type == "google_workspace" else ("password", "token", "oauth")
+        )
+        if config["auth_method"] not in allowed_auth_methods:
             raise ValueError("Unsupported authentication method.")
         if config["auth_method"] == "token" and config["type"] == "imap":
             raise ValueError("IMAP accounts cannot use static-token authentication.")
@@ -1878,7 +1945,18 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
             current = store.get_account(account_id) if account_id else None
             secrets = secretbox.decrypt(current.get("secrets_enc")) if current else {}
             old_config = current.get("config", {}) if current else {}
-            config["client_registered"] = False if preset else bool(old_config.get("client_registered"))
+            if account_type == "google_workspace":
+                if service_account_key_info:
+                    config["username"] = service_account_key_info["client_email"].strip()
+                    config["sa_client_id"] = service_account_key_info["client_id"].strip()
+                elif current and old_config.get("type") == "google_workspace":
+                    config["username"] = old_config.get("username", "")
+                    config["sa_client_id"] = old_config.get("sa_client_id", "")
+            config["client_registered"] = (
+                False
+                if preset or account_type == "google_workspace"
+                else bool(old_config.get("client_registered"))
+            )
             if config["client_id"] and config["client_id"] != old_config.get("client_id"):
                 config["client_registered"] = False
             issuer_changed = old_config.get("issuer_url", "") != config["issuer_url"] or (
@@ -1898,6 +1976,11 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
             dropped = [field for field in ACCOUNT_SECRET_FIELDS if target_changed and secrets.get(field)]
             for field in dropped:
                 secrets.pop(field, None)
+            if account_type == "google_workspace":
+                if service_account_key_info:
+                    secrets["service_account_key"] = service_account_key_text
+                if not secrets.get("service_account_key"):
+                    raise ValueError("Paste the service account's JSON key.")
             if (
                 issuer_changed
                 and old_config.get("client_registered")
@@ -1907,10 +1990,11 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                 config["client_id"] = ""
                 config["client_registered"] = False
                 secrets.pop("client_secret", None)
-            for field in ("password", "token", "client_secret"):
-                value = str(form.get(field) or "")
-                if value:
-                    secrets[field] = value
+            if account_type != "google_workspace":
+                for field in ("password", "token", "client_secret"):
+                    value = str(form.get(field) or "")
+                    if value:
+                        secrets[field] = value
             cleared = any(field not in secrets for field in dropped)
             if preset and (
                 not config["client_id"]
@@ -1936,7 +2020,11 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
             return templates.TemplateResponse(
                 request=request,
                 name="account_form.html",
-                context={"account": None, "error": str(exc)},
+                context={
+                    "account": None,
+                    "error": str(exc),
+                    "google_workspace_scopes": ", ".join(GOOGLE_WORKSPACE_ADMIN_SCOPES),
+                },
                 status_code=422,
             )
         return RedirectResponse(f"/accounts/{account_id}", status_code=303)
@@ -1949,7 +2037,12 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
         return templates.TemplateResponse(
             request=request,
             name="account_form.html",
-            context={"account": account, "error": error, "message": message},
+            context={
+                "account": account,
+                "error": error,
+                "message": message,
+                "google_workspace_scopes": ", ".join(GOOGLE_WORKSPACE_ADMIN_SCOPES),
+            },
         )
 
     @app.post("/accounts/{account_id}")
@@ -1967,8 +2060,8 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
         message = "Account saved"
         if cleared:
             message = (
-                "Account saved. The saved password, token and sign-in were cleared because the server, "
-                "username or connection security changed; enter them again or sign in again."
+                "Account saved. Saved credentials and sign-in were cleared because the account "
+                "connection changed; enter them again or sign in again."
             )
         return RedirectResponse(f"/accounts/{account_id}?{urlencode({'message': message})}", status_code=303)
 
