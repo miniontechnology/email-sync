@@ -394,6 +394,7 @@ ACCOUNT_SECRET_FIELDS = (
     "expires_at",
     "resource_tokens",
     "service_account_key",
+    "app_client_secret",
 )
 
 
@@ -1794,6 +1795,7 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
             "has_token": bool(secrets.get("token")),
             "has_client_secret": bool(secrets.get("client_secret")),
             "has_service_account_key": bool(secrets.get("service_account_key")),
+            "has_app_client_secret": bool(secrets.get("app_client_secret")),
             "signed_in": bool(
                 secrets.get("refresh_token")
                 or (secrets.get("access_token") and float(secrets.get("expires_at", 0)) > time.time())
@@ -1814,8 +1816,10 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                     "type": account["config"].get("type", ""),
                     "username": account["config"].get("username", ""),
                     "url": account["config"].get("url", ""),
+                    "tenant": account["config"].get("tenant", ""),
                     "auth_method": account["config"].get("auth_method", "password"),
                     "has_service_account_key": bool(secrets.get("service_account_key")),
+                    "has_app_client_secret": bool(secrets.get("app_client_secret")),
                     "signed_in": bool(
                         secrets.get("refresh_token")
                         or (secrets.get("access_token") and float(secrets.get("expires_at", 0)) > time.time())
@@ -1850,6 +1854,7 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
         service_account_key_info = None
         if account_type == "google_workspace" and service_account_key_text.strip():
             service_account_key_info = _validate_service_account_key(service_account_key_text)
+        app_client_secret_text = str(form.get("app_client_secret") or "")
         config = {
             "type": account_type,
             "url": str(form.get("url") or "").strip(),
@@ -1887,9 +1892,41 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                     "master_separator": "",
                 }
             )
+        elif account_type == "microsoft_app":
+            tenant = str(form.get("tenant") or "").strip()
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,99}", tenant) or tenant.lower() in {
+                "common",
+                "organizations",
+                "consumers",
+            }:
+                raise ValueError(
+                    "Enter your tenant ID or domain; app-only access can't use common, organizations or consumers."
+                )
+            app_client_id = str(form.get("app_client_id") or "").strip()
+            if not app_client_id:
+                raise ValueError("Enter your Microsoft app's client ID.")
+            config.update(
+                {
+                    "url": "",
+                    "host": "",
+                    "port": 0,
+                    "security": "ssl",
+                    "username": "",
+                    "insecure_tls": False,
+                    "auth_method": "client_credentials",
+                    "issuer_url": "",
+                    "client_id": "",
+                    "client_registered": False,
+                    "scopes": "",
+                    "tenant": tenant,
+                    "admin_mode": "microsoft",
+                    "master_separator": "",
+                    "app_client_id": app_client_id,
+                }
+            )
         else:
             admin_mode = str(form.get("admin_mode") or "").strip()
-            if admin_mode not in ADMIN_MODES or admin_mode == "google":
+            if admin_mode not in ADMIN_MODES or admin_mode in {"google", "microsoft"}:
                 raise ValueError("Unsupported admin access mode.")
             if admin_mode and (preset or config["auth_method"] != "password"):
                 raise ValueError("Admin access needs a password account for this mode.")
@@ -1935,7 +1972,11 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
         if not name:
             raise ValueError("Account name is required.")
         allowed_auth_methods = (
-            ("service_account",) if account_type == "google_workspace" else ("password", "token", "oauth")
+            ("service_account",)
+            if account_type == "google_workspace"
+            else ("client_credentials",)
+            if account_type == "microsoft_app"
+            else ("password", "token", "oauth")
         )
         if config["auth_method"] not in allowed_auth_methods:
             raise ValueError("Unsupported authentication method.")
@@ -1945,6 +1986,19 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
             current = store.get_account(account_id) if account_id else None
             secrets = secretbox.decrypt(current.get("secrets_enc")) if current else {}
             old_config = current.get("config", {}) if current else {}
+            app_identity_changed = bool(
+                current
+                and old_config.get("type") == "microsoft_app"
+                and account_type == "microsoft_app"
+                and (
+                    old_config.get("tenant") != config["tenant"]
+                    or old_config.get("app_client_id") != config["app_client_id"]
+                )
+            )
+            if app_identity_changed and not app_client_secret_text:
+                raise ValueError(
+                    "Enter a new client secret because the tenant or application client ID changed."
+                )
             if account_type == "google_workspace":
                 if service_account_key_info:
                     config["username"] = service_account_key_info["client_email"].strip()
@@ -1981,6 +2035,11 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                     secrets["service_account_key"] = service_account_key_text
                 if not secrets.get("service_account_key"):
                     raise ValueError("Paste the service account's JSON key.")
+            if account_type == "microsoft_app":
+                if app_client_secret_text:
+                    secrets["app_client_secret"] = app_client_secret_text
+                if not secrets.get("app_client_secret"):
+                    raise ValueError("Enter the Microsoft app's client secret.")
             if (
                 issuer_changed
                 and old_config.get("client_registered")
@@ -1990,7 +2049,7 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                 config["client_id"] = ""
                 config["client_registered"] = False
                 secrets.pop("client_secret", None)
-            if account_type != "google_workspace":
+            if account_type not in ("google_workspace", "microsoft_app"):
                 for field in ("password", "token", "client_secret"):
                     value = str(form.get(field) or "")
                     if value:

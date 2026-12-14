@@ -31,6 +31,7 @@ MIGRATION_SCOPES = (
 )
 PENDING_TTL = 15 * 60
 GOOGLE_SERVICE_ACCOUNT_TOKEN_URL = "https://oauth2.googleapis.com/token"
+MICROSOFT_APP_TOKEN_URL = "https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token"
 
 
 def _base64url(value):
@@ -395,6 +396,9 @@ class TokenManager:
         self._service_account_providers = {}
         self._service_account_tokens = {}
         self._service_account_locks = {}
+        self._app_token_providers = {}
+        self._app_tokens = {}
+        self._app_locks = {}
         self._lock = threading.Lock()
 
     def provider(self, account_id, resource=None):
@@ -417,6 +421,14 @@ class TokenManager:
                 )
                 self._service_account_locks.setdefault(key, threading.Lock())
             return self._service_account_providers[key]
+
+    def app_token_provider(self, account_id, scope):
+        key = (int(account_id), str(scope))
+        with self._lock:
+            if key not in self._app_token_providers:
+                self._app_token_providers[key] = _AppTokenProvider(self, key[0], key[1])
+                self._app_locks.setdefault(key, threading.Lock())
+            return self._app_token_providers[key]
 
     def account_lock(self, account_id):
         with self._lock:
@@ -508,6 +520,95 @@ class TokenManager:
 
             access_token = result["access_token"]
             self._service_account_tokens[cache_key] = {
+                "fingerprint": fingerprint,
+                "access_token": access_token,
+                "expires_at": time.time() + expires_in,
+            }
+            return access_token
+
+    def _app_token(self, account_id, scope, force_refresh=False, rejected_token=None):
+        cache_key = (int(account_id), str(scope))
+        with self._lock:
+            mint_lock = self._app_locks.setdefault(cache_key, threading.Lock())
+
+        with mint_lock:
+            account = self.store.get_account(account_id)
+            if not account:
+                raise AuthError(f"Saved account {account_id} no longer exists.")
+            config = account.get("config") or {}
+            secret = self.secretbox.decrypt(account.get("secrets_enc"))
+            client_secret = secret.get("app_client_secret") or ""
+            if (
+                config.get("type") != "microsoft_app"
+                or config.get("admin_mode") != "microsoft"
+                or config.get("auth_method") != "client_credentials"
+                or not config.get("tenant")
+                or not config.get("app_client_id")
+                or not client_secret
+            ):
+                raise AuthError(f"Saved account {account_id} has no valid Microsoft app credentials.")
+
+            fingerprint = (
+                str(config["tenant"]),
+                str(config["app_client_id"]),
+                hashlib.sha256(client_secret.encode()).hexdigest(),
+            )
+            cached = self._app_tokens.get(cache_key)
+            now = time.time()
+            if cached and cached["fingerprint"] == fingerprint:
+                if force_refresh and rejected_token is not None and cached["access_token"] != rejected_token:
+                    return cached["access_token"]
+                if not force_refresh and float(cached["expires_at"]) >= now + 60:
+                    return cached["access_token"]
+
+            token_url = MICROSOFT_APP_TOKEN_URL.format(tenant=config["tenant"])
+            try:
+                with httpx.Client(transport=self.transport, timeout=30) as client:
+                    response = client.post(
+                        token_url,
+                        data={
+                            "grant_type": "client_credentials",
+                            "client_id": config["app_client_id"],
+                            "client_secret": client_secret,
+                            "scope": scope,
+                        },
+                    )
+            except httpx.TransportError:
+                raise TransientError("Microsoft app token request failed.") from None
+
+            if response.status_code == 429 or response.status_code >= 500:
+                raise TransientError(f"Microsoft app token request failed with HTTP {response.status_code}.")
+            try:
+                result = response.json()
+            except ValueError:
+                result = {}
+            if not isinstance(result, dict):
+                result = {}
+
+            error = result.get("error")
+            lines = str(result.get("error_description") or "").splitlines()
+            description = (lines[0] if lines else "")[:300]
+            if client_secret:
+                description = description.replace(client_secret, "[redacted]")
+            if error == "invalid_client":
+                raise AuthError(
+                    f"Microsoft rejected the app's client ID or secret for tenant {config['tenant']}. "
+                    "Check the client ID, or create a new client secret (secrets expire)."
+                )
+            if response.status_code >= 400 and error:
+                detail = f": {description}" if description else ""
+                raise AuthError(f"Microsoft app token request failed ({error}){detail}.")
+            if response.status_code >= 400:
+                raise PermanentError(f"Microsoft app token request failed with HTTP {response.status_code}.")
+            if not result.get("access_token"):
+                raise PermanentError("Microsoft app token response did not include an access token.")
+            try:
+                expires_in = max(0, int(result.get("expires_in", 3600)))
+            except (TypeError, ValueError):
+                raise PermanentError("Microsoft app token response had an invalid token lifetime.") from None
+
+            access_token = result["access_token"]
+            self._app_tokens[cache_key] = {
                 "fingerprint": fingerprint,
                 "access_token": access_token,
                 "expires_at": time.time() + expires_in,
@@ -623,6 +724,21 @@ class _ServiceAccountTokenProvider:
         return self.manager._service_account_token(
             self.account_id,
             self.subject,
+            self.scope,
+            force_refresh,
+            rejected_token,
+        )
+
+
+class _AppTokenProvider:
+    def __init__(self, manager, account_id, scope):
+        self.manager = manager
+        self.account_id = account_id
+        self.scope = scope
+
+    def token(self, force_refresh=False, rejected_token=None):
+        return self.manager._app_token(
+            self.account_id,
             self.scope,
             force_refresh,
             rejected_token,

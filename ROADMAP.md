@@ -21,7 +21,8 @@ Roughly in priority order; open an issue/PR to reprioritise.
   and bulk creation of per-user migrations — done.
 - Google Workspace service-account domain-wide delegation — done; CardDAV/CalDAV DWD has not been
   verified against a real tenant.
-- Microsoft app-only admin access.
+- Microsoft 365 app-only admin access — done; not verified against a real tenant. Certificate
+  credentials instead of client secrets remain future work.
 - EWS only for on-premises Exchange (Exchange Online turns EWS off by April 2027).
 - Exchange ActiveSync not planned (built for phones; not faster than IMAP or Graph).
 - Sieve filters / Gmail filters export, signatures, vacation responder, other account settings.

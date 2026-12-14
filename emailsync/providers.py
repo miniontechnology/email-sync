@@ -65,3 +65,12 @@ GOOGLE_WORKSPACE_SCOPES = {
     "caldav": "https://www.googleapis.com/auth/calendar",
 }
 GOOGLE_WORKSPACE_ADMIN_SCOPES = tuple(dict.fromkeys(GOOGLE_WORKSPACE_SCOPES.values()))
+
+MICROSOFT_APP_ENDPOINTS = {
+    endpoint_type: dict(endpoint)
+    for endpoint_type, endpoint in PROVIDER_PRESETS["microsoft"]["endpoints"].items()
+}
+MICROSOFT_APP_SCOPES = {
+    "imap": "https://outlook.office365.com/.default",
+    "graph": "https://graph.microsoft.com/.default",
+}

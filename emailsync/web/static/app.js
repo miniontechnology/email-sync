@@ -28,6 +28,7 @@ document.addEventListener("DOMContentLoaded", () => {
   if (accountType) {
     const updateAccountForm = () => {
       const isWorkspace = accountType.value === "google_workspace";
+      const isMicrosoftApp = accountType.value === "microsoft_app";
       for (const name of [
         "tenant", "url", "host", "port", "security", "username", "auth_method",
         "admin_mode", "master_separator", "password", "token", "issuer_url",
@@ -35,18 +36,24 @@ document.addEventListener("DOMContentLoaded", () => {
       ]) {
         const input = accountType.form.querySelector(`[name="${name}"]`);
         const field = input?.closest(".field, .check-field");
-        if (field) field.hidden = isWorkspace;
+        if (field) field.hidden = name === "tenant" ? isWorkspace : isWorkspace || isMicrosoftApp;
       }
+      const appClientId = accountType.form.querySelector('[name="app_client_id"]');
+      const appClientSecret = accountType.form.querySelector('[name="app_client_secret"]');
+      if (appClientId) appClientId.closest(".field").hidden = !isMicrosoftApp;
+      if (appClientSecret) appClientSecret.closest(".field").hidden = !isMicrosoftApp;
       const keyField = accountType.form.querySelector("[data-service-account-key-field]");
       if (keyField) keyField.hidden = !isWorkspace;
       for (const selector of ["[data-admin-help]", "[data-google-oauth-help]"]) {
         const help = accountType.form.querySelector(selector);
-        if (help) help.hidden = isWorkspace;
+        if (help) help.hidden = isWorkspace || isMicrosoftApp;
       }
       const workspaceHelp = accountType.form.querySelector("[data-google-workspace-help]");
       if (workspaceHelp) workspaceHelp.hidden = !isWorkspace;
+      const microsoftAppHelp = accountType.form.querySelector("[data-microsoft-app-help]");
+      if (microsoftAppHelp) microsoftAppHelp.hidden = !isMicrosoftApp;
       const oauthPanel = document.querySelector("[data-account-oauth-panel]");
-      if (oauthPanel) oauthPanel.hidden = isWorkspace;
+      if (oauthPanel) oauthPanel.hidden = isWorkspace || isMicrosoftApp;
     };
     accountType.addEventListener("change", updateAccountForm);
     updateAccountForm();
