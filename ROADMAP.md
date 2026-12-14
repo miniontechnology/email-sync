@@ -16,7 +16,7 @@ Roughly in priority order; open an issue/PR to reprioritise.
 - Write-back / two-way Microsoft Graph migrations.
 - Nested contact folders.
 - Contact photos and event attachments.
-- Shared-mailbox contacts and calendars.
+- Shared-mailbox contacts and calendars — done.
 - Server admin logins (Stalwart impersonation, Dovecot master user and SASL authorization identity)
   and bulk creation of per-user migrations — done.
 - Google Workspace service-account domain-wide delegation — done; CardDAV/CalDAV DWD has not been
@@ -28,8 +28,8 @@ Roughly in priority order; open an issue/PR to reprioritise.
 - Sieve filters / Gmail filters export, signatures, vacation responder, other account settings.
 
 ## Sync behaviour
-- **Two-way sync.**
-- **Propagating deletions** (source → destination), with a safety threshold.
+- **Two-way sync** — done.
+- **Propagating deletions** (source → destination), with a safety threshold — done.
 - Generic IMAP sources: a message moved to another source folder is copied again into the new
   destination folder; the old destination copy remains.
 - Fingerprint-only matches (different UID) aren't updated.
@@ -52,3 +52,12 @@ Roughly in priority order; open an issue/PR to reprioritise.
 - Notifications (email/webhook) on completion or failure, with scheduled summaries — done.
 - Export of the ledger / migration report as CSV.
 - Prometheus metrics endpoint.
+
+## Not yet verified against real services
+- Google OAuth contacts and calendars discovery.
+- Google Workspace domain-wide delegation (Gmail, and especially CardDAV/CalDAV).
+- Microsoft 365 delegated mail and Graph contacts/calendars, including shared mailboxes.
+- Microsoft 365 app-only access.
+- A real Google Takeout export.
+- Dovecot/Cyrus master-user and SASL authorize-as logins.
+- The account and job forms in a browser.

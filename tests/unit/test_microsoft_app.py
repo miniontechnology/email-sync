@@ -270,6 +270,8 @@ def test_microsoft_app_endpoint_resolution_targets_mailbox_and_scope(tmp_path, e
     assert endpoint.token_provider is provider
     assert manager.requested == [(account_id, MICROSOFT_APP_SCOPES[endpoint_type])]
     assert endpoint.insecure_tls is False
+    assert endpoint.microsoft_app_only is True
+    assert "microsoft_app_only" not in endpoint.to_dict()
     for field, value in MICROSOFT_APP_ENDPOINTS[endpoint_type].items():
         assert getattr(endpoint, field) == value
 

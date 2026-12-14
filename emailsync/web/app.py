@@ -26,7 +26,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
-from emailsync.accounts import ADMIN_MODES, load_accounts, resolve_endpoint
+from emailsync.accounts import ADMIN_MODES, load_accounts, resolve_endpoint, supports_act_as
 from emailsync.config import Settings, load_settings
 from emailsync.connectors.dav import DavClient
 from emailsync.crypto import SecretBox
@@ -58,6 +58,7 @@ from emailsync.web.auth import SESSION_COOKIE, SESSION_MAX_AGE_SECONDS, WebAuth,
 
 PACKAGE_DIR = Path(__file__).parent
 templates = Jinja2Templates(directory=str(PACKAGE_DIR / "templates"))
+templates.env.globals["supports_act_as"] = supports_act_as
 PENDING_EDIT_TTL_SECONDS = 30 * 60
 
 
@@ -843,9 +844,12 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                     if side == "source" and endpoint.type in ("file", "mbox"):
                         add_error(f"Bulk create: {kind} source cannot use file/mbox endpoints.")
                     account = accounts.get(int(endpoint.account_id)) if endpoint.account_id else None
-                    admin_mode = (account or {}).get("config", {}).get("admin_mode", "")
-                    if admin_mode not in ADMIN_MODES - {""}:
-                        add_error(f"Bulk create: {kind} {side} must use a saved account with admin access.")
+                    account_config = (account or {}).get("config", {})
+                    if not supports_act_as(account_config, endpoint.type):
+                        add_error(
+                            f"Bulk create: {kind} {side} must use a saved account with admin access "
+                            "or a Microsoft 365 account (shared mailboxes)."
+                        )
 
             users, parse_errors = _parse_bulk_users(values.get("users", ""))
             for error in parse_errors:
@@ -869,7 +873,7 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                         account = accounts.get(int(endpoint.account_id)) if endpoint.account_id else None
                         account_config = (account or {}).get("config", {})
                         mode = account_config.get("admin_mode", "")
-                        if mode:
+                        if supports_act_as(account_config, endpoint.type):
                             separator = str(account_config.get("master_separator") or "*").strip() or "*"
                             if error := act_as_error(endpoint.act_as, mode, separator):
                                 add_error(f"line {line_number}: invalid act_as: {error}")

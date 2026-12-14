@@ -75,10 +75,17 @@ document.addEventListener("DOMContentLoaded", () => {
     fields.querySelector(".credential-fields").hidden = ["none", "file", "mbox", "graph"].includes(type);
     fields.querySelector(".file-fields").hidden = type !== "file";
     const actAsField = fields.closest("form")?.querySelector(`[name="${prefix}_act_as"]`)?.closest("[data-act-as-field]");
-    const adminMode = account?.selectedOptions[0]?.dataset.adminMode || "";
+    const selectedAccount = account?.selectedOptions[0];
+    const adminMode = selectedAccount?.dataset.adminMode || "";
+    const supportsActAs = selectedAccount?.dataset.actAs === "1";
     if (actAsField) {
-      actAsField.hidden = !saved || !adminMode || fields.closest("form")?.dataset.bulk === "true";
-      if (actAsField.hidden) actAsField.querySelector("input").value = "";
+      const delegatedMicrosoft = supportsActAs && !adminMode;
+      const label = actAsField.querySelector("span");
+      const input = actAsField.querySelector("input");
+      actAsField.hidden = !saved || !supportsActAs || fields.closest("form")?.dataset.bulk === "true";
+      label.textContent = delegatedMicrosoft ? "Shared mailbox (optional)" : "Act as mailbox";
+      input.placeholder = delegatedMicrosoft ? "shared@example.com" : "user@example.com";
+      if (actAsField.hidden) input.value = "";
     }
     const mboxFields = fields.querySelector(".mbox-fields");
     if (mboxFields) mboxFields.hidden = type !== "mbox";

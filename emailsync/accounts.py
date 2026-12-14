@@ -21,6 +21,17 @@ ADMIN_ENDPOINT_TYPES = {
 }
 
 
+def supports_act_as(account_config, endpoint_type=None) -> bool:
+    admin_mode = account_config.get("admin_mode", "")
+    if admin_mode in ADMIN_MODES - {""}:
+        return True
+    return (
+        account_config.get("type") == "microsoft"
+        and account_config.get("auth_method") == "oauth"
+        and endpoint_type in (None, "imap", "graph")
+    )
+
+
 def load_accounts(store, secretbox):
     accounts = {}
     for account in store.list_accounts():
@@ -82,7 +93,7 @@ def check_account_compat(endpoint: Endpoint, account) -> str | None:
             or any(not char.isprintable() or char.isspace() for char in separator)
         ):
             return f"Account '{name}' has an invalid master user separator."
-    elif endpoint.act_as:
+    elif endpoint.act_as and not supports_act_as(config, endpoint.type):
         return "Act as mailbox needs a saved account with admin access."
     if preset:
         if endpoint.type not in preset["endpoints"]:
@@ -113,6 +124,7 @@ def resolve_endpoint(endpoint: Endpoint | None, accounts, token_manager=None) ->
     if endpoint.account_id is None:
         endpoint.login_username = ""
         endpoint.authzid = ""
+        endpoint.microsoft_app_only = False
         return endpoint
     account = accounts.get(int(endpoint.account_id))
     if account is None:
@@ -136,6 +148,7 @@ def resolve_endpoint(endpoint: Endpoint | None, accounts, token_manager=None) ->
     admin_mode = config.get("admin_mode", "")
     endpoint.login_username = ""
     endpoint.authzid = ""
+    endpoint.microsoft_app_only = admin_mode == "microsoft"
     if admin_mode in ("google", "microsoft"):
         endpoint_config = (
             GOOGLE_WORKSPACE_ENDPOINTS[endpoint.type]
@@ -176,11 +189,16 @@ def resolve_endpoint(endpoint: Endpoint | None, accounts, token_manager=None) ->
             endpoint.login_username = admin
             endpoint.authzid = endpoint.act_as
         endpoint.username = endpoint.act_as
+    elif config.get("type") == "microsoft" and auth_method == "oauth" and endpoint.act_as:
+        if endpoint.type == "imap":
+            endpoint.username = endpoint.act_as
     if auth_method == "oauth":
         if token_manager is None:
             raise AuthError(f"OAuth sign-in for account '{account['name']}' is unavailable.")
         token_scopes = preset.get("token_scopes", {}) if preset else {}
         resource = endpoint.type if endpoint.type in token_scopes else None
+        if config.get("type") == "microsoft" and endpoint.type == "graph" and endpoint.act_as:
+            resource = "graph_shared"
         if resource is not None:
             endpoint.token_provider = token_manager.provider(int(endpoint.account_id), resource=resource)
         else:
