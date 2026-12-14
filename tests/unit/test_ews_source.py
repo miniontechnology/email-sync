@@ -98,6 +98,72 @@ def _message(item_id, *, received=None, **overrides):
     return SimpleNamespace(**values)
 
 
+class FakeEwsProtocol:
+    def __init__(self, service_endpoint, credentials, auth_type):
+        self.service_endpoint = service_endpoint
+        self.credentials = credentials
+        self.auth_type = auth_type
+        self.close_calls = 0
+
+    def close(self):
+        self.close_calls += 1
+
+
+class FakeEwsProtocolCache:
+    def __init__(self):
+        self._protocol_cache = {}
+        self._protocol_cache_lock = threading.Lock()
+
+    @staticmethod
+    def _cache_key(config):
+        return config.service_endpoint, config.credentials
+
+    def __getitem__(self, config):
+        return self._protocol_cache[self._cache_key(config)]
+
+    def __delitem__(self, config):
+        del self._protocol_cache[self._cache_key(config)]
+
+
+def _mock_ews_account_components(monkeypatch, *, fail_account=False):
+    cache = FakeEwsProtocolCache()
+
+    class FakeCredentials:
+        def __init__(self, username, password):
+            self.username = username
+            self.password = password
+
+        def __hash__(self):
+            return hash((self.username, self.password))
+
+        def __eq__(self, other):
+            return isinstance(other, FakeCredentials) and (
+                self.username,
+                self.password,
+            ) == (other.username, other.password)
+
+    class FakeAccount:
+        def __init__(self, config, **_kwargs):
+            if fail_account:
+                raise RuntimeError("account construction failed")
+            cache_key = cache._cache_key(config)
+            with cache._protocol_cache_lock:
+                try:
+                    protocol, _cached_at = cache._protocol_cache[cache_key]
+                except KeyError:
+                    protocol = FakeEwsProtocol(config.service_endpoint, config.credentials, config.auth_type)
+                    cache._protocol_cache[cache_key] = protocol, None
+            self.protocol = protocol
+
+    monkeypatch.setattr(ews, "Protocol", cache)
+    monkeypatch.setattr(ews, "Configuration", lambda **kwargs: SimpleNamespace(**kwargs))
+    monkeypatch.setattr(ews, "Credentials", FakeCredentials)
+    monkeypatch.setattr(ews, "FailFast", lambda: "fail-fast")
+    monkeypatch.setattr(ews, "Account", FakeAccount)
+    monkeypatch.setattr(ews, "_ews_protocol_refcounts", {})
+    return cache
+
+
 def test_ews_folders_filter_non_mail_and_map_special_roles_and_paths():
     folders = [
         FakeFolder("inbox", "Inbox"),
@@ -132,20 +198,68 @@ def test_ews_folders_filter_non_mail_and_map_special_roles_and_paths():
     assert by_name["Online Archive"].flags == ("\\Archive",)
 
 
-def test_ews_source_close_drops_references_without_closing_shared_protocol():
-    calls = []
-    protocol = SimpleNamespace(close=lambda: calls.append("closed"))
-    source = EwsSource(Endpoint("ews"), Options())
-    source.account = SimpleNamespace(protocol=protocol)
-    source._folders_by_name["INBOX"] = object()
-    source._listed_by_scope["INBOX"] = object()
+def test_ews_sources_release_shared_protocol_after_last_close(monkeypatch):
+    cache = _mock_ews_account_components(monkeypatch)
+    endpoint = Endpoint(
+        "ews",
+        url="https://mail.example.test/EWS/Exchange.asmx",
+        username="alice@example.test",
+        password="password",
+        ews_auth="basic",
+    )
+    first = EwsSource(endpoint, Options())
+    second = EwsSource(endpoint, Options())
 
-    source.close()
+    first.connect()
+    second.connect()
+
+    account = second.account
+    protocol = first.account.protocol
+    cache_key = cache._cache_key(first.account.protocol)
+
+    assert second.account.protocol is protocol
+    assert ews._ews_protocol_refcounts[cache_key] == 2
+
+    first._folders_by_name["INBOX"] = object()
+    first._listed_by_scope["INBOX"] = object()
+    first.close()
+    first.close()
+
+    assert first.account is None
+    assert first._folders_by_name == {}
+    assert first._listed_by_scope == {}
+    assert protocol.close_calls == 0
+    assert cache_key in cache._protocol_cache
+    assert ews._ews_protocol_refcounts[cache_key] == 1
+
+    second.close()
+    ews.release_ews_account(account)
+    second.close()
+
+    assert protocol.close_calls == 1
+    assert cache_key not in cache._protocol_cache
+    assert cache_key not in ews._ews_protocol_refcounts
+
+
+def test_ews_failed_account_creation_does_not_increment_protocol_users(monkeypatch):
+    _mock_ews_account_components(monkeypatch, fail_account=True)
+    source = EwsSource(
+        Endpoint(
+            "ews",
+            url="https://mail.example.test/EWS/Exchange.asmx",
+            username="alice@example.test",
+            password="password",
+            ews_auth="basic",
+        ),
+        Options(),
+    )
+
+    with pytest.raises(RuntimeError, match="account construction failed"):
+        source.connect()
 
     assert source.account is None
-    assert calls == []
-    assert source._folders_by_name == {}
-    assert source._listed_by_scope == {}
+    assert ews._ews_protocol_refcounts == {}
+    source.close()
 
 
 def test_ews_scope_metadata_flags_key_and_stable_ids():
@@ -337,6 +451,7 @@ def test_ews_errors_are_mapped(error, expected, message):
 
 
 def test_make_ews_account_uses_login_username_auth_type_and_optional_access_type(monkeypatch):
+    monkeypatch.setattr(ews, "_ews_protocol_refcounts", {})
     captured = {}
 
     class FakeAccount:
@@ -346,6 +461,8 @@ def test_make_ews_account_uses_login_username_auth_type_and_optional_access_type
     class FakeConfiguration:
         def __init__(self, **kwargs):
             self.values = kwargs
+            self.service_endpoint = kwargs["service_endpoint"]
+            self.credentials = kwargs["credentials"]
             captured["configuration"] = self
 
     class EmptyProtocolCache:
@@ -474,6 +591,8 @@ def test_ews_job_validation_rejects_two_way_mail():
 def test_make_ews_account_invalidates_cached_protocol_with_stale_auth_type(
     monkeypatch, cached_type, should_delete
 ):
+    monkeypatch.setattr(ews, "_ews_protocol_refcounts", {})
+
     class FakeProtocolCache:
         def __init__(self, cached):
             self.cached = cached

@@ -33,6 +33,8 @@ _AUTH_TYPES = {"ntlm": NTLM, "basic": BASIC}
 _ACCESS_TYPES = {"delegate": DELEGATE, "impersonation": IMPERSONATION}
 _insecure_origins: set[tuple[str, str, int]] = set()
 _insecure_origins_lock = threading.Lock()
+_ews_protocol_refcounts = {}
+_ews_protocol_refcounts_lock = threading.Lock()
 
 
 def _origin(url):
@@ -130,20 +132,51 @@ def make_ews_account(endpoint):
         auth_type=auth_type,
         retry_policy=FailFast(),
     )
-    with Protocol._protocol_cache_lock:
-        try:
-            cached_protocol, _cached_at = Protocol[config]
-        except KeyError:
-            pass
-        else:
-            if isinstance(cached_protocol, Exception) or cached_protocol.auth_type != auth_type:
-                try:
-                    del Protocol[config]
-                except KeyError:
-                    pass
-    return Account(
-        primary_smtp_address=mailbox,
-        config=config,
-        autodiscover=False,
-        access_type=access_type,
-    )
+    cache_key = (config.service_endpoint, config.credentials)
+    with _ews_protocol_refcounts_lock:
+        with Protocol._protocol_cache_lock:
+            try:
+                cached_protocol, _cached_at = Protocol[config]
+            except KeyError:
+                pass
+            else:
+                if isinstance(cached_protocol, Exception) or cached_protocol.auth_type != auth_type:
+                    try:
+                        del Protocol[config]
+                    except KeyError:
+                        pass
+        account = Account(
+            primary_smtp_address=mailbox,
+            config=config,
+            autodiscover=False,
+            access_type=access_type,
+        )
+        _ews_protocol_refcounts[cache_key] = _ews_protocol_refcounts.get(cache_key, 0) + 1
+    return account
+
+
+def release_ews_account(account):
+    if account is None:
+        return
+    with _ews_protocol_refcounts_lock:
+        if getattr(account, "_emailsync_ews_released", False):
+            return
+        protocol = account.protocol
+        cache_key = (protocol.service_endpoint, protocol.credentials)
+        account._emailsync_ews_released = True
+        users = _ews_protocol_refcounts.get(cache_key, 0)
+        if users <= 0:
+            return
+        if users > 1:
+            _ews_protocol_refcounts[cache_key] = users - 1
+            return
+        del _ews_protocol_refcounts[cache_key]
+        with Protocol._protocol_cache_lock:
+            try:
+                cached_protocol, _cached_at = Protocol._protocol_cache[cache_key]
+            except KeyError:
+                pass
+            else:
+                if cached_protocol is protocol:
+                    Protocol._protocol_cache.pop(cache_key, None)
+            protocol.close()

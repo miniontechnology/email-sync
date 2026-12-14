@@ -9,7 +9,7 @@ from exchangelib import ExtendedProperty, Message
 from exchangelib.errors import ErrorFolderNotFound, ErrorItemNotFound
 from exchangelib.fields import InvalidField
 
-from emailsync.connectors.ews import call_ews, make_ews_account
+from emailsync.connectors.ews import call_ews, make_ews_account, release_ews_account
 from emailsync.mail.fingerprint import addresses, match_key, normalize_message_id
 from emailsync.mail.folders import Folder, map_source_folder
 from emailsync.mail.source import MessageMeta, Scope, SourceState
@@ -116,12 +116,18 @@ class EwsSource:
         self._listed_by_scope = {}
 
     def connect(self):
+        if self.account is not None:
+            self.close()
         self.account = call_ews(make_ews_account, self.endpoint)
 
     def close(self):
-        self.account = None
-        self._folders_by_name.clear()
-        self._listed_by_scope.clear()
+        try:
+            if self.account is not None:
+                release_ews_account(self.account)
+        finally:
+            self.account = None
+            self._folders_by_name.clear()
+            self._listed_by_scope.clear()
 
     def reconnect(self):
         self.close()
