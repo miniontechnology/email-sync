@@ -308,6 +308,10 @@ def test_make_ews_account_uses_login_username_auth_type_and_optional_access_type
             self.values = kwargs
             captured["configuration"] = self
 
+    class EmptyProtocolCache:
+        def __getitem__(self, _config):
+            raise KeyError
+
     class FakeCredentials:
         def __init__(self, **kwargs):
             self.values = kwargs
@@ -317,8 +321,7 @@ def test_make_ews_account_uses_login_username_auth_type_and_optional_access_type
     monkeypatch.setattr(ews, "Configuration", FakeConfiguration)
     monkeypatch.setattr(ews, "Credentials", FakeCredentials)
     monkeypatch.setattr(ews, "FailFast", lambda: "fail-fast")
-    original_adapter = object()
-    monkeypatch.setattr(ews.BaseProtocol, "HTTP_ADAPTER_CLS", original_adapter)
+    monkeypatch.setattr(ews, "Protocol", EmptyProtocolCache())
     endpoint = Endpoint(
         "ews",
         url="https://mail.example.test/EWS/Exchange.asmx",
@@ -386,3 +389,47 @@ def test_ews_job_validation_rejects_two_way_mail():
     config.options.two_way = True
     config.options.sync_interval_minutes = 15
     assert any("IMAP or Gmail mail source" in error for error in config.validate())
+
+
+@pytest.mark.parametrize(
+    ("cached_type", "should_delete"),
+    [
+        ("exception", True),
+        (ews.NTLM, True),
+        (ews.BASIC, False),
+    ],
+)
+def test_make_ews_account_invalidates_cached_protocol_with_stale_auth_type(
+    monkeypatch, cached_type, should_delete
+):
+    class FakeProtocolCache:
+        def __init__(self, cached):
+            self.cached = cached
+            self.deleted = []
+
+        def __getitem__(self, config):
+            return self.cached, None
+
+        def __delitem__(self, config):
+            self.deleted.append(config)
+
+    cached = (
+        RuntimeError("cached protocol failure")
+        if cached_type == "exception"
+        else SimpleNamespace(auth_type=cached_type)
+    )
+    cache = FakeProtocolCache(cached)
+    monkeypatch.setattr(ews, "Protocol", cache)
+    monkeypatch.setattr(ews, "Account", lambda **kwargs: kwargs)
+    endpoint = Endpoint(
+        "ews",
+        url="https://mail.example.test/EWS/Exchange.asmx",
+        username="alice@example.test",
+        password="password",
+        ews_auth="basic",
+    )
+
+    result = ews.make_ews_account(endpoint)
+
+    assert bool(cache.deleted) is should_delete
+    assert result["config"].auth_type == ews.BASIC

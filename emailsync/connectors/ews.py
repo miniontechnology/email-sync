@@ -21,7 +21,7 @@ from exchangelib.errors import (
     TransportError,
     UnauthorizedError,
 )
-from exchangelib.protocol import BaseProtocol, FailFast, NoVerifyHTTPAdapter
+from exchangelib.protocol import BaseProtocol, FailFast, NoVerifyHTTPAdapter, Protocol
 from requests import ConnectionError as RequestsConnectionError
 from requests import Timeout as RequestsTimeout
 
@@ -92,6 +92,13 @@ def make_ews_account(endpoint):
         auth_type=auth_type,
         retry_policy=FailFast(),
     )
+    try:
+        cached_protocol, _cached_at = Protocol[config]
+    except KeyError:
+        pass
+    else:
+        if isinstance(cached_protocol, Exception) or cached_protocol.auth_type != auth_type:
+            del Protocol[config]
     return Account(
         primary_smtp_address=mailbox,
         config=config,
