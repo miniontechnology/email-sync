@@ -993,6 +993,51 @@ def test_graph_contacts_destination_apis_test_and_load_collections(tmp_path, mon
     assert closed == ["destination", "source", "destination"]
 
 
+def test_ews_source_apis_preserve_manual_basic_auth_for_contacts_and_calendars(tmp_path, monkeypatch):
+    captured = []
+    closed = []
+
+    class FakeEwsDavSource:
+        def __init__(self, endpoint, kind, **_kwargs):
+            captured.append((endpoint.ews_auth, kind))
+
+        def connect(self):
+            return self
+
+        def scopes(self):
+            return [DavScope("EWS collection", {"id": "folder-1", "displayname": "EWS collection"})]
+
+        def close(self):
+            closed.append(True)
+
+    monkeypatch.setattr("emailsync.web.app.EwsDavSource", FakeEwsDavSource)
+    settings, store, manager = make_manager(tmp_path)
+    endpoint = {
+        "type": "ews",
+        "url": "http://mail.example.test/EWS/Exchange.asmx",
+        "username": "alice@example.test",
+        "password": "secret",
+        "ews_auth": "basic",
+    }
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        tested = client.post(
+            "/api/test",
+            json={"kind": "contacts", "side": "source", "endpoint": endpoint},
+        )
+        collections = client.post(
+            "/api/collections",
+            json={"kind": "calendars", "source": endpoint},
+        )
+
+    assert tested.status_code == 200
+    assert tested.json()["folders"] == [{"source": "EWS collection", "target": "EWS collection"}]
+    assert collections.json()["ok"] is True
+    assert collections.json()["rows"][0]["name"] == "EWS collection"
+    assert captured == [("basic", "contacts"), ("basic", "calendars")]
+    assert closed == [True, True]
+
+
 def test_graph_calendars_destination_apis_test_and_load_collections(tmp_path, monkeypatch):
     closed = []
 
@@ -1564,9 +1609,11 @@ def test_new_and_edit_forms_render_folder_picker_and_saved_advanced_settings(tmp
 
     with TestClient(create_app(settings, store, manager)) as client:
         new_page = client.get("/jobs/new")
+        bulk_page = client.get("/jobs/bulk")
         edit_page = client.get(f"/jobs/{job_id}/edit")
 
     assert new_page.status_code == 200
+    assert bulk_page.status_code == 200
     assert 'id="folder-picker"' in new_page.text
     assert 'id="load-folders"' in new_page.text
     assert "Advanced: exclude list and folder mapping" in new_page.text
@@ -1579,6 +1626,12 @@ def test_new_and_edit_forms_render_folder_picker_and_saved_advanced_settings(tmp
     assert '<details class="folder-advanced">' in new_page.text
     assert 'data-collection-picker="contacts"' in new_page.text
     assert 'data-collection-picker="calendars"' in new_page.text
+    for page in (new_page, bulk_page):
+        for kind in ("contacts", "calendars"):
+            source_options = page.text.split(f'name="{kind}_source_type"', 1)[1].split("</select>", 1)[0]
+            destination_options = page.text.split(f'name="{kind}_dest_type"', 1)[1].split("</select>", 1)[0]
+            assert '<option value="ews"' in source_options
+            assert '<option value="ews"' not in destination_options
     assert "Load address books" in new_page.text
     assert "Load calendars" in new_page.text
     assert 'name="address_book_map"' in new_page.text
