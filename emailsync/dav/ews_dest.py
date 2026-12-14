@@ -436,10 +436,11 @@ class EwsCalendarsDestination(EwsDavDestinationBase):
         "_end_timezone",
     )
 
-    def __init__(self, endpoint, kind="calendars"):
+    def __init__(self, endpoint, kind="calendars", preserve_attachments=False):
         if kind != "calendars":
             raise ValueError("EWS calendars destination only supports calendars")
         super().__init__(endpoint, kind)
+        self.preserve_attachments = bool(preserve_attachments)
         self._pending = {}
         self._event_types = {}
         self._event_has_attachments = {}
@@ -697,7 +698,7 @@ class EwsCalendarsDestination(EwsDavDestinationBase):
             and not exdates
             and not attachments
             and existing_type == "Single"
-            and self._event_has_attachments.get(str(ref)) is False
+            and (self.preserve_attachments or self._event_has_attachments.get(str(ref)) is False)
         ):
             fields = graph_event_to_ews(body)
             update_fields = [field for field in fields if field != "uid"]

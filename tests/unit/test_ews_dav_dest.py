@@ -239,6 +239,9 @@ class FakeItem:
             self.id = self.account.new_item_id()
         self.changekey = self.changekey or f"ck-{self.id}"
         self.save_change_keys.append(self.changekey)
+        existing = self.account.items.get(self.id)
+        if existing is not None and "update_fields" in kwargs and "attachments" not in kwargs["update_fields"]:
+            self.attachments = list(existing.attachments)
         self.account.items[self.id] = self
         if self.folder is not None:
             self.folder.items = [item for item in self.folder.items if item.id != self.id or item is self]
@@ -787,6 +790,7 @@ def test_calendar_update_recreates_when_source_removes_existing_attachments(monk
         type="Single",
         has_attachments=True,
     )
+    existing.attachments = [FileAttachment(name="agenda.txt", content=b"old agenda")]
     account.items[existing.id] = existing
     account.calendar.items.append(existing)
     destination = _destination(EwsCalendarsDestination, account, monkeypatch)
@@ -802,6 +806,44 @@ def test_calendar_update_recreates_when_source_removes_existing_attachments(monk
     assert existing.id not in account.items
     new_item = next(item for item in account.calendar.items if item.id != existing.id)
     assert destination._event_has_attachments[new_item.id] is False
+    assert new_item.attachments == []
+
+
+def test_opted_out_calendar_attachment_copy_preserves_existing_files(monkeypatch):
+    monkeypatch.setattr(ews_dest, "CalendarItem", FakeItem)
+    monkeypatch.setattr(ews_dest, "EwsDavSource", FakeReader)
+    _patch_folders(monkeypatch)
+    account = FakeAccount()
+    existing = FakeItem(
+        account=account,
+        folder=account.calendar,
+        id="existing",
+        changekey="old-etag",
+        uid="event-uid",
+        type="Single",
+        has_attachments=True,
+    )
+    existing.attachments = [FileAttachment(name="agenda.txt", content=b"keep this")]
+    account.items[existing.id] = existing
+    account.calendar.items.append(existing)
+    destination = _make_dest(
+        Endpoint("ews"),
+        "calendars",
+        Options(graph_event_attachments=False),
+    )
+    destination.account = account
+    destination.refresh_folders()
+    collection = destination.collections[0]
+
+    destination.items(collection)
+
+    assert destination.preserve_attachments is True
+    assert destination.update(collection, existing.id, existing.changekey, _simple_ics())
+
+    updated = account.items[existing.id]
+    assert existing.delete_calls == []
+    assert updated.save_calls[-1]["update_fields"]
+    assert [attachment.content for attachment in updated.attachments] == [b"keep this"]
 
 
 def test_recurring_create_refreshes_change_key_before_final_marker(monkeypatch):
