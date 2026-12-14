@@ -147,7 +147,7 @@ class GraphContactsDestination:
         if self.client is None:
             raise RuntimeError("Microsoft Graph destination is not connected")
         name = str(name or "").strip()
-        if name.casefold() == "contacts":
+        if name == "Contacts":
             return next(collection for collection in self.collections if collection["id"] is None)
         parts = [part.strip() for part in name.split(" › ")]
         if not parts or any(not part for part in parts):
@@ -159,12 +159,14 @@ class GraphContactsDestination:
         for part in parts:
             path_parts.append(part)
             path_name = " › ".join(path_parts)
+            path_key = tuple(value.casefold() for value in path_parts)
             existing = next(
                 (
                     collection
                     for collection in self.collections
                     if collection.get("folder_id")
-                    and str(collection.get("displayname") or "").casefold() == path_name.casefold()
+                    and tuple(str(value).casefold() for value in collection.get("path_parts") or ())
+                    == path_key
                 ),
                 None,
             )

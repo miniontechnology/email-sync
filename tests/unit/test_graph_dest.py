@@ -519,6 +519,39 @@ def test_graph_destination_creates_only_missing_nested_collection_levels():
         destination.close()
 
 
+def test_graph_destination_reuses_nested_folder_under_disambiguated_contacts_parent():
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        path = request.url.path
+        if path.endswith("/contactFolders"):
+            return _response(request, {"value": [{"id": "contacts-id", "displayName": "Contacts"}]})
+        if path.endswith("/contacts-id/childFolders"):
+            return _response(request, {"value": [{"id": "clients-id", "displayName": "Clients"}]})
+        if path.endswith("/clients-id/childFolders"):
+            return _response(request, {"value": []})
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    destination = _destination(handler).connect()
+    try:
+        assert next(
+            collection
+            for collection in destination.collections
+            if collection["id"] == "contacts-id"
+        )["displayname"] == "Contacts (2)"
+        existing = next(
+            collection for collection in destination.collections if collection["id"] == "clients-id"
+        )
+        assert existing["path_parts"] == ("Contacts", "Clients")
+
+        assert destination.create_collection("Contacts › Clients") is existing
+        assert destination.create_collection("contacts › CLIENTS") is existing
+        assert not any(request.method == "POST" for request in requests)
+    finally:
+        destination.close()
+
+
 def test_graph_destination_items_use_extended_uid():
     requests = []
 
