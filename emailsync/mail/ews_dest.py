@@ -135,6 +135,8 @@ class EwsDest:
                 parts = [part.replace("/", "_") for part in target.split("/") if part]
                 if not parts:
                     raise PermanentError(f"Invalid destination folder {target!r}")
+                if parts[0].casefold() == "inbox":
+                    parts[0] = "INBOX"
             name = "/".join(parts)
             existing = self._exists(name)
             if existing:

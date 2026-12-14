@@ -189,6 +189,24 @@ def test_ews_destination_folder_names_match_ews_source_helper():
     assert "Contacts" not in source_names
 
 
+def test_resolve_inbox_prefixed_nested_path_creates_under_inbox(monkeypatch):
+    inbox = _folder("inbox", "Inbox")
+    account = FakeAccount([inbox])
+    destination = _dest(account)
+    created = []
+
+    def make_messages(parent, name):
+        folder = _folder(f"created-{len(created)}", name, parent=parent)
+        created.append(folder)
+        return folder
+
+    monkeypatch.setattr(ews_dest, "Messages", make_messages)
+
+    assert destination.resolve("Inbox/Projects", create=True) == ("INBOX/Projects", True)
+    assert created[0].parent is inbox
+    assert destination.folders["INBOX/Projects"].folder is created[0]
+
+
 @pytest.mark.parametrize("include_message_id", [True, False])
 def test_key_from_ews_matches_summary_from_headers(include_message_id):
     headers = (
