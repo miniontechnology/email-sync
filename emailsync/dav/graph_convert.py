@@ -249,7 +249,7 @@ def vcard_to_graph_contact(data: bytes) -> dict:
         "department": "",
         "jobTitle": "",
         "profession": "",
-        "birthday": "",
+        "birthday": None,
         "personalNotes": "",
         "businessHomePage": "",
         "categories": [],

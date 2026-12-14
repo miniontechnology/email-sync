@@ -128,7 +128,7 @@ class GraphContactsDestination:
             vcard = contact_to_vcard({**contact, "id": uid})
             for item in _decode_objects(vcard, "contacts"):
                 item.ref = ref
-                item.etag = contact.get("changeKey")
+                item.etag = contact.get("@odata.etag")
                 items.append(item)
         return items
 
@@ -216,4 +216,4 @@ class GraphContactsDestination:
         contact = self._get_contact(ref)
         uid = self._uid(contact)
         vcard = contact_to_vcard({**contact, "id": uid})
-        return contact.get("changeKey"), vcard.encode("utf-8")
+        return contact.get("@odata.etag"), vcard.encode("utf-8")

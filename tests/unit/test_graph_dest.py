@@ -155,6 +155,7 @@ def test_vcard_4_quoted_type_and_duplicate_addresses():
     assert contact["businessPhones"] == ["+1-555-2001"]
     assert contact["businessAddress"]["street"] == "First Street"
     assert contact["otherAddress"]["street"] == "Second Street"
+    assert contact["birthday"] is None
     assert "Additional details (imported):\nEMAIL: alex.extra@example.test" in contact["personalNotes"]
 
 
@@ -505,6 +506,7 @@ def test_graph_destination_items_use_extended_uid():
                         {
                             "id": "graph-id",
                             "changeKey": "change-1",
+                            "@odata.etag": 'W/"abc"',
                             "displayName": "Imported",
                             "singleValueExtendedProperties": [{"id": UID_PROPERTY_ID, "value": "source-uid"}],
                         }
@@ -520,7 +522,7 @@ def test_graph_destination_items_use_extended_uid():
         assert len(items) == 1
         assert items[0].uid == "source-uid"
         assert items[0].ref == "graph-id"
-        assert items[0].etag == "change-1"
+        assert items[0].etag == 'W/"abc"'
         assert b"UID:source-uid" in items[0].data
         expanded = next(request for request in requests if request.url.path == "/v1.0/me/contacts")
         query = parse_qs(expanded.url.query.decode())
@@ -548,6 +550,7 @@ def test_graph_destination_falls_back_to_graph_ids_on_expand_400_once(caplog):
                         {
                             "id": "graph-id",
                             "changeKey": "change-1",
+                            "@odata.etag": 'W/"fallback"',
                             "displayName": "Imported",
                             "singleValueExtendedProperties": [{"id": UID_PROPERTY_ID, "value": "source-uid"}],
                         }
@@ -565,7 +568,7 @@ def test_graph_destination_falls_back_to_graph_ids_on_expand_400_once(caplog):
         assert len(first) == len(second) == 1
         assert first[0].uid == "graph-id"
         assert first[0].ref == "graph-id"
-        assert first[0].etag == "change-1"
+        assert first[0].etag == 'W/"fallback"'
         assert b"UID:graph-id" in first[0].data
         assert sum("rejected the contact UID expansion" in record.message for record in caplog.records) == 1
         expanded = [
@@ -605,6 +608,21 @@ def test_graph_destination_put_includes_vcard_uid_property_and_returns_id():
         body = json.loads(post.content)
         assert body["singleValueExtendedProperties"] == [{"id": UID_PROPERTY_ID, "value": "source-uid"}]
         assert body["displayName"] == "Jane"
+        assert body["birthday"] is None
+        assert all(
+            body[field] != ""
+            for field in (
+                "emailAddresses",
+                "businessPhones",
+                "homePhones",
+                "businessAddress",
+                "homeAddress",
+                "otherAddress",
+                "birthday",
+                "categories",
+                "imAddresses",
+            )
+        )
     finally:
         destination.close()
 
@@ -624,9 +642,9 @@ def test_graph_destination_update_clears_missing_fields_and_handles_404():
     destination = _destination(handler).connect()
     try:
         card = b"BEGIN:VCARD\r\nVERSION:3.0\r\nUID:source-uid\r\nFN:Jane\r\nEND:VCARD\r\n"
-        assert destination.update(destination.collections[0], "graph-id", "etag-1", card) is True
-        assert destination.update(destination.collections[0], "graph-id", "etag-1", card) is False
-        assert destination.update(destination.collections[0], "graph-id", "etag-1", card) is False
+        assert destination.update(destination.collections[0], "graph-id", 'W/"abc"', card) is True
+        assert destination.update(destination.collections[0], "graph-id", 'W/"abc"', card) is False
+        assert destination.update(destination.collections[0], "graph-id", 'W/"abc"', card) is False
         patch = next(request for request in requests if request.method == "PATCH")
         body = json.loads(patch.content)
         assert "singleValueExtendedProperties" not in body
@@ -643,8 +661,45 @@ def test_graph_destination_update_clears_missing_fields_and_handles_404():
             "postalCode": "",
             "countryOrRegion": "",
         }
-        assert patch.headers["If-Match"] == "etag-1"
+        assert patch.headers["If-Match"] == 'W/"abc"'
         assert patch.url.path == "/v1.0/me/contacts/graph-id"
+    finally:
+        destination.close()
+
+
+def test_graph_destination_updates_use_odata_etag_and_omit_if_match_when_missing():
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        if request.method == "PATCH":
+            return _response(request, {}, status=204)
+        if request.url.path.endswith("/contactFolders"):
+            return _response(request, {"value": []})
+        if request.url.path == "/v1.0/me/contacts":
+            return _response(
+                request,
+                {
+                    "value": [
+                        {"id": "with-etag", "displayName": "First", "@odata.etag": 'W/"abc"'},
+                        {"id": "without-etag", "displayName": "Second"},
+                    ]
+                },
+            )
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    destination = _destination(handler).connect()
+    try:
+        collection = destination.collections[0]
+        items = destination.items(collection)
+        assert [item.etag for item in items] == ['W/"abc"', None]
+        card = b"BEGIN:VCARD\r\nVERSION:3.0\r\nUID:source-uid\r\nFN:Changed\r\nEND:VCARD\r\n"
+        for item in items:
+            assert destination.update(collection, item.ref, item.etag, card) is True
+
+        patches = [request for request in requests if request.method == "PATCH"]
+        assert patches[0].headers["If-Match"] == 'W/"abc"'
+        assert "If-Match" not in patches[1].headers
     finally:
         destination.close()
 
@@ -674,6 +729,7 @@ def test_graph_destination_get_returns_etag_and_vcard_bytes():
                 {
                     "id": "graph-id",
                     "changeKey": "change-1",
+                    "@odata.etag": 'W/"abc"',
                     "displayName": "Imported",
                     "singleValueExtendedProperties": [{"id": UID_PROPERTY_ID, "value": "source-uid"}],
                 },
@@ -683,7 +739,7 @@ def test_graph_destination_get_returns_etag_and_vcard_bytes():
     destination = _destination(handler).connect()
     try:
         etag, data = destination.get("graph-id")
-        assert etag == "change-1"
+        assert etag == 'W/"abc"'
         assert isinstance(data, bytes)
         assert b"UID:source-uid" in data
     finally:

@@ -152,6 +152,8 @@ object ID, which can differ from its email address.
 
 Nested contact folders are migrated as address books named with their ancestor path, such as
 `Work › Clients`. Graph contact creation stores the source vCard UID for safe repeat imports.
+After upgrading, the first run of an existing Microsoft → CardDAV/JMAP contacts job rewrites each
+contact once to add profession, IM addresses, and email display names.
 Only three email addresses are written to Microsoft contacts; overflow email addresses, extra URLs
 and IM addresses, and yearless birthdays are preserved in personal notes. Contact photos are not
 copied. Event attachments are not copied, and Teams meeting settings are not copied; the meeting

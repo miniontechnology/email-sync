@@ -150,13 +150,13 @@ def test_resolve_delegated_microsoft_act_as_uses_imap_and_graph_shared_resources
         accounts,
         token_manager,
     )
-    graph_write = resolve_endpoint(
+    resolve_endpoint(
         Endpoint("graph", account_id=account_id),
         accounts,
         token_manager,
         write=True,
     )
-    graph_shared_write = resolve_endpoint(
+    resolve_endpoint(
         Endpoint("graph", account_id=account_id, act_as="shared@example.test"),
         accounts,
         token_manager,
