@@ -764,6 +764,44 @@ def test_graph_source_lists_attachment_metadata_and_materializes_eligible_files(
         source.close()
 
 
+def test_graph_source_materializes_placeholder_when_folding_splits_prefix():
+    event = _calendar_event("event-1", "event-uid", "Subject", "singleInstance")
+    name = "n" * 56 + ".pdf"
+    content_type = "application/" + "x" * 68
+    uri = f"{GRAPH_ATTACHMENT_PREFIX}event-1/attachment-1"
+    data = event_to_ics(
+        event,
+        attachment_placeholders=[(name, content_type, 3, uri)],
+    )
+    assert GRAPH_ATTACHMENT_PREFIX.encode("ascii") not in data
+
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        if request.url.path == "/v1.0/me/calendars":
+            return _response(request, {"value": [{"id": "calendar-1", "name": "Personal"}]})
+        if request.url.path == "/v1.0/me/events/event-1/attachments/attachment-1":
+            return _response(
+                request,
+                {"name": name, "contentType": content_type, "contentBytes": "YWJj"},
+            )
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    source = GraphSource(_endpoint(), "calendars", transport=httpx.MockTransport(handler)).connect()
+    try:
+        assert graph_attachment_placeholders(data) == [(uri, name, content_type, 3)]
+        materialized = source.materialize(data)
+        assert ics_to_graph_event(materialized)[3] == [(name, content_type, b"abc")]
+        assert not graph_attachment_placeholders(materialized)
+        assert [request.url.path for request in requests] == [
+            "/v1.0/me/calendars",
+            "/v1.0/me/events/event-1/attachments/attachment-1",
+        ]
+    finally:
+        source.close()
+
+
 def test_graph_source_drops_attachment_that_exceeds_limit_after_download(monkeypatch, caplog):
     monkeypatch.setattr("emailsync.dav.graph_source.MAX_ATTACHMENT_BYTES", 3)
     event = {**_calendar_event("event-1", "event-uid", "Subject", "singleInstance"), "hasAttachments": True}

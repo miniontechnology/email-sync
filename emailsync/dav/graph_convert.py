@@ -794,7 +794,7 @@ def _component_values(component, name):
 
 
 def graph_attachment_placeholders(data):
-    if GRAPH_ATTACHMENT_PREFIX.encode("ascii") not in data:
+    if GRAPH_ATTACHMENT_PREFIX.encode("ascii") not in re.sub(rb"\r?\n[ \t]", b"", data):
         return []
     calendar = Calendar.from_ical(data)
     placeholders = []
@@ -820,7 +820,7 @@ def graph_attachment_placeholders(data):
 
 
 def replace_graph_attachment_placeholders(data, replacements):
-    if GRAPH_ATTACHMENT_PREFIX.encode("ascii") not in data:
+    if GRAPH_ATTACHMENT_PREFIX.encode("ascii") not in re.sub(rb"\r?\n[ \t]", b"", data):
         return data
     calendar = Calendar.from_ical(data)
     for event in calendar.walk("VEVENT"):

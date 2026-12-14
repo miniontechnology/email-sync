@@ -4,10 +4,13 @@ import pytest
 from icalendar import Calendar
 
 from emailsync.dav.graph_convert import (
+    GRAPH_ATTACHMENT_PREFIX,
     _event_body,
     contact_to_vcard,
     event_to_ics,
+    graph_attachment_placeholders,
     ics_to_graph_event,
+    replace_graph_attachment_placeholders,
 )
 from emailsync.dav.source import _decode_objects
 from emailsync.errors import PermanentError
@@ -1130,6 +1133,26 @@ def test_graph_attachment_placeholders_are_not_uploaded_or_listed_in_event_body(
     assert placeholder not in body["body"]["content"]
     with pytest.raises(PermanentError, match="placeholders must be downloaded"):
         ics_to_graph_event(data)
+
+
+def test_folded_graph_attachment_placeholder_is_detected_and_replaced():
+    name = "n" * 56 + ".pdf"
+    content_type = "application/" + "x" * 68
+    uri = f"{GRAPH_ATTACHMENT_PREFIX}event/attachment"
+    data = event_to_ics(
+        _event(),
+        attachment_placeholders=[(name, content_type, 3, uri)],
+    )
+
+    assert GRAPH_ATTACHMENT_PREFIX.encode("ascii") not in data
+    assert graph_attachment_placeholders(data) == [(uri, name, content_type, 3)]
+
+    materialized = replace_graph_attachment_placeholders(
+        data,
+        {uri: (name, content_type, b"abc")},
+    )
+    assert not graph_attachment_placeholders(materialized)
+    assert ics_to_graph_event(materialized)[3] == [(name, content_type, b"abc")]
 
 
 @pytest.mark.parametrize(
