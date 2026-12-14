@@ -174,7 +174,9 @@ def _split_vcard(value, delimiter, *, quote_aware=False, maxsplit=-1):
         elif char == '"' and quote_aware:
             current.append(char)
             quoted = not quoted
-        elif char == delimiter and (not quote_aware or not quoted) and (maxsplit < 0 or len(parts) < maxsplit):
+        elif (
+            char == delimiter and (not quote_aware or not quoted) and (maxsplit < 0 or len(parts) < maxsplit)
+        ):
             parts.append("".join(current))
             current = []
         else:

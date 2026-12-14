@@ -12,12 +12,12 @@ from emailsync.connectors.graph import (
 from emailsync.dav.graph_convert import UID_PROPERTY_ID, contact_to_vcard, vcard_to_graph_contact
 from emailsync.dav.graph_dest import GraphContactsDestination
 from emailsync.dav.pipeline import DavMigration
+from emailsync.dav.vobjects import vcard_info
 from emailsync.db import Store
 from emailsync.errors import PermanentError
 from emailsync.jobs.control import RunControl
 from emailsync.jobs.retry import retry_call
 from emailsync.options import Endpoint, JobConfig, Options
-from emailsync.dav.vobjects import vcard_info
 
 
 class TokenStub:
@@ -535,11 +535,12 @@ def test_graph_destination_reuses_nested_folder_under_disambiguated_contacts_par
 
     destination = _destination(handler).connect()
     try:
-        assert next(
-            collection
-            for collection in destination.collections
-            if collection["id"] == "contacts-id"
-        )["displayname"] == "Contacts (2)"
+        assert (
+            next(collection for collection in destination.collections if collection["id"] == "contacts-id")[
+                "displayname"
+            ]
+            == "Contacts (2)"
+        )
         existing = next(
             collection for collection in destination.collections if collection["id"] == "clients-id"
         )
@@ -570,9 +571,7 @@ def test_graph_destination_items_use_extended_uid():
                             "changeKey": "change-1",
                             "@odata.etag": 'W/"abc"',
                             "displayName": "Imported",
-                            "singleValueExtendedProperties": [
-                                {"id": UID_PROPERTY_ID, "value": "abc\\,def"}
-                            ],
+                            "singleValueExtendedProperties": [{"id": UID_PROPERTY_ID, "value": "abc\\,def"}],
                         }
                     ]
                 },
@@ -795,9 +794,7 @@ def test_graph_destination_get_returns_etag_and_vcard_bytes():
                     "changeKey": "change-1",
                     "@odata.etag": 'W/"abc"',
                     "displayName": "Imported",
-                    "singleValueExtendedProperties": [
-                        {"id": UID_PROPERTY_ID, "value": "abc\\,def"}
-                    ],
+                    "singleValueExtendedProperties": [{"id": UID_PROPERTY_ID, "value": "abc\\,def"}],
                 },
             )
         raise AssertionError(f"Unexpected request: {request.method} {request.url}")
