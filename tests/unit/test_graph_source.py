@@ -288,9 +288,7 @@ def test_graph_calendar_expands_only_series_masters_and_requests_event_fields():
         if path == "/v1.0/me/events/series-1":
             query = parse_qs(request.url.query.decode())
             assert query["$expand"] == ["exceptionOccurrences"]
-            assert query["$select"] == [
-                f"{EVENT_FIELDS},occurrenceId,exceptionOccurrences,cancelledOccurrences"
-            ]
+            assert query["$select"] == [f"{EVENT_FIELDS},exceptionOccurrences,cancelledOccurrences"]
             assert request.headers["Prefer"] == 'outlook.body-content-type="text"'
             return _response(request, master)
         return _response(request, {})

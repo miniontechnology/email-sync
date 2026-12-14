@@ -11,7 +11,7 @@ EVENT_FIELDS = (
     "id,iCalUId,subject,body,start,end,originalStartTimeZone,originalEndTimeZone,isAllDay,"
     "location,attendees,organizer,recurrence,type,seriesMasterId,isCancelled,showAs,sensitivity,"
     "categories,isReminderOn,reminderMinutesBeforeStart,createdDateTime,lastModifiedDateTime,"
-    "originalStart,onlineMeeting,changeKey"
+    "originalStart,occurrenceId,onlineMeeting,changeKey"
 )
 EVENT_HEADERS = {"Prefer": 'outlook.body-content-type="text"'}
 READ_ONLY = "Microsoft 365 / Outlook contacts and calendars are read-only in Email Sync."
@@ -135,7 +135,7 @@ class GraphSource:
                 detail = self.client.get(
                     f"/me/events/{event_id}",
                     params={
-                        "$select": (f"{EVENT_FIELDS},occurrenceId,exceptionOccurrences,cancelledOccurrences"),
+                        "$select": (f"{EVENT_FIELDS},exceptionOccurrences,cancelledOccurrences"),
                         "$expand": "exceptionOccurrences",
                     },
                     headers=EVENT_HEADERS,

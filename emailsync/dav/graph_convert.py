@@ -293,13 +293,7 @@ def _recurrence_rule(master):
     recurrence = master.get("recurrence") or {}
     pattern = recurrence.get("pattern") or {}
     date_range = recurrence.get("range") or {}
-    start_info = master.get("start") or {}
-    rec_zone = tz_for(
-        date_range.get("recurrenceTimeZone")
-        or master.get("originalStartTimeZone")
-        or start_info.get("timeZone")
-        or "UTC"
-    )
+    rec_zone = _recurrence_zone(master)
     pattern_type = _text(pattern.get("type")).casefold()
     frequency = RECUR_FREQS.get(pattern_type)
     if not frequency:
@@ -342,25 +336,33 @@ def _recurrence_rule(master):
     return rule
 
 
-def _cancelled_dates(master, cancelled, start, start_zone):
-    all_day = bool(master.get("isAllDay"))
+def _recurrence_zone(master):
     recurrence = master.get("recurrence") or {}
     date_range = recurrence.get("range") or {}
     start_info = master.get("start") or {}
-    rec_zone = tz_for(
+    return tz_for(
         date_range.get("recurrenceTimeZone")
         or master.get("originalStartTimeZone")
         or start_info.get("timeZone")
         or "UTC"
     )
+
+
+def _occurrence_date(identifier):
+    match = re.search(r"(\d{4}-\d{2}-\d{2})$", _text(identifier))
+    return dt.date.fromisoformat(match.group(1)) if match else None
+
+
+def _cancelled_dates(master, cancelled, start, start_zone):
+    all_day = bool(master.get("isAllDay"))
+    rec_zone = _recurrence_zone(master)
     local_start = start.astimezone(rec_zone)
     values = set()
     for item in cancelled or []:
         identifier = item.get("id") or item.get("occurrenceId") or "" if isinstance(item, dict) else item
-        match = re.search(r"(\d{4}-\d{2}-\d{2})$", _text(identifier))
-        if not match:
+        occurrence_date = _occurrence_date(identifier)
+        if occurrence_date is None:
             continue
-        occurrence_date = dt.date.fromisoformat(match.group(1))
         if all_day:
             values.add(occurrence_date)
         else:
@@ -372,9 +374,18 @@ def _cancelled_dates(master, cancelled, start, start_zone):
     return values
 
 
-def _exception_recurrence_id(exception, all_day, master_start_zone):
+def _exception_recurrence_id(exception, all_day, master, master_start_zone):
     if all_day:
-        return dt.date.fromisoformat(_text(exception.get("originalStart"))[:10])
+        occurrence_date = _occurrence_date(exception.get("occurrenceId"))
+        if occurrence_date is not None:
+            return occurrence_date
+        original = _parse_datetime(
+            {
+                "dateTime": exception.get("originalStart"),
+                "timeZone": exception.get("originalStartTimeZone") or "UTC",
+            }
+        ).astimezone(_recurrence_zone(master))
+        return original.date()
     original = _parse_datetime(
         {
             "dateTime": exception.get("originalStart"),
@@ -398,7 +409,7 @@ def event_to_ics(master: dict, exceptions=(), cancelled=()) -> bytes:
     detached = []
     uid = master.get("iCalUId") or master.get("id") or ""
     for exception in exceptions or []:
-        recurrence_id = _exception_recurrence_id(exception, all_day, start_zone)
+        recurrence_id = _exception_recurrence_id(exception, all_day, master, start_zone)
         if exception.get("isCancelled"):
             exdates.add(recurrence_id)
         else:

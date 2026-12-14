@@ -310,6 +310,36 @@ def test_cancelled_occurrence_dates_use_recurrence_timezone():
     assert "EXDATE;TZID=America/Los_Angeles:20240121T170000" in different_zone
 
 
+def test_all_day_exception_recurrence_id_uses_occurrence_date_or_zone_fallback():
+    master = _event(
+        isAllDay=True,
+        start={"dateTime": "2024-05-21T00:00:00", "timeZone": "Tokyo Standard Time"},
+        end={"dateTime": "2024-05-22T00:00:00", "timeZone": "Tokyo Standard Time"},
+        originalStartTimeZone="Tokyo Standard Time",
+        originalEndTimeZone="Tokyo Standard Time",
+        recurrence={
+            "pattern": {"type": "daily", "interval": 1},
+            "range": {"type": "noEnd", "recurrenceTimeZone": "Tokyo Standard Time"},
+        },
+    )
+    exception = _event(
+        id="exception-1",
+        subject="Changed",
+        isAllDay=True,
+        start={"dateTime": "2024-05-21T00:00:00", "timeZone": "Tokyo Standard Time"},
+        end={"dateTime": "2024-05-22T00:00:00", "timeZone": "Tokyo Standard Time"},
+        originalStart="2024-05-20T15:00:00Z",
+        occurrenceId="OID.x.2024-05-21",
+    )
+
+    with_occurrence_id = event_to_ics(master, exceptions=[exception]).decode()
+    assert "RECURRENCE-ID;VALUE=DATE:20240521" in with_occurrence_id
+
+    without_occurrence_id = {key: value for key, value in exception.items() if key != "occurrenceId"}
+    fallback = event_to_ics(master, exceptions=[without_occurrence_id]).decode()
+    assert "RECURRENCE-ID;VALUE=DATE:20240521" in fallback
+
+
 def test_event_properties_and_join_link():
     value = _event(
         body={"content": "Agenda\n"},
