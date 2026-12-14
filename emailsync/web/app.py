@@ -26,6 +26,7 @@ from emailsync.config import Settings, load_settings
 from emailsync.connectors.dav import DavClient
 from emailsync.crypto import SecretBox
 from emailsync.dav.collections import collection_rows
+from emailsync.dav.graph_source import GraphSource
 from emailsync.dav.jmap_dest import JmapDavDestination
 from emailsync.dav.source import DavSource, check_takeout_files
 from emailsync.db import Store
@@ -275,7 +276,15 @@ def _notification_settings_from_form(form, store, secretbox, env_fields):
     return settings, notices
 
 
-ACCOUNT_SECRET_FIELDS = ("password", "token", "client_secret", "access_token", "refresh_token", "expires_at")
+ACCOUNT_SECRET_FIELDS = (
+    "password",
+    "token",
+    "client_secret",
+    "access_token",
+    "refresh_token",
+    "expires_at",
+    "resource_tokens",
+)
 
 
 def _account_port(config):
@@ -1080,6 +1089,13 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                     ]
                 finally:
                     client.close()
+            elif endpoint.type == "graph" and side == "source":
+                source = GraphSource(endpoint, kind)
+                try:
+                    source.connect()
+                    folders = [{"source": scope.name, "target": scope.name} for scope in source.scopes()]
+                finally:
+                    source.close()
             elif endpoint.type == "file":
                 source = DavSource(endpoint, kind)
                 scopes = source.scopes()
@@ -1248,10 +1264,20 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                     finally:
                         client.close()
 
+            elif source_endpoint.type == "graph":
+
+                def discover_source_collections():
+                    source = GraphSource(source_endpoint, kind)
+                    try:
+                        source.connect()
+                        return [scope.name for scope in source.scopes()]
+                    finally:
+                        source.close()
+
             else:
                 return {
                     **empty_response,
-                    "detail": f"Source must be {expected_source_type.upper()} or a file source.",
+                    "detail": ("Source must be CARDDAV/CALDAV, Microsoft 365 / Outlook or a file source."),
                 }
 
             names = await asyncio.to_thread(discover_source_collections)
@@ -1478,7 +1504,11 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                     "url": "",
                     "host": "",
                     "port": 0,
-                    "scopes": config["scopes"] or preset["scopes"],
+                    "scopes": (
+                        preset["scopes"]
+                        if account_type == "microsoft"
+                        else config["scopes"] or preset["scopes"]
+                    ),
                     "client_registered": False,
                     "insecure_tls": False,
                 }
@@ -1509,7 +1539,7 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                 or old_config.get("scopes", "") != config["scopes"]
             )
             if identity_changed:
-                for field in ("access_token", "refresh_token", "expires_at"):
+                for field in ("access_token", "refresh_token", "expires_at", "resource_tokens"):
                     secrets.pop(field, None)
             target_changed = current is not None and _account_target(old_config) != _account_target(config)
             dropped = [field for field in ACCOUNT_SECRET_FIELDS if target_changed and secrets.get(field)]

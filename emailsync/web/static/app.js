@@ -37,14 +37,16 @@ document.addEventListener("DOMContentLoaded", () => {
     fields.hidden = Boolean(saved);
     fields.querySelector(".imap-fields").hidden = !["imap", "gmail"].includes(type);
     fields.querySelector(".url-fields").hidden = !["jmap", "carddav", "caldav"].includes(type);
-    fields.querySelector(".credential-fields").hidden = ["none", "file", "mbox"].includes(type);
+    fields.querySelector(".credential-fields").hidden = ["none", "file", "mbox", "graph"].includes(type);
     fields.querySelector(".file-fields").hidden = type !== "file";
     const mboxFields = fields.querySelector(".mbox-fields");
     if (mboxFields) mboxFields.hidden = type !== "mbox";
     const insecureTls = fields.querySelector(`[name="${prefix}_insecure_tls"]`)?.closest(".check-field");
-    if (insecureTls) insecureTls.hidden = ["none", "file", "mbox"].includes(type);
+    if (insecureTls) insecureTls.hidden = ["none", "file", "mbox", "graph"].includes(type);
     const testButton = fields.closest(".endpoint-card")?.querySelector(".test-endpoint");
     if (testButton) testButton.hidden = type === "mbox";
+    const davPreset = fields.closest(".endpoint-card")?.querySelector('[data-preset="dav"]');
+    if (davPreset) davPreset.hidden = type === "graph";
   };
   document.querySelectorAll("[data-endpoint-type]").forEach(select => {
     select.addEventListener("change", () => updateEndpoint(select.name.replace(/_type$/, "")));

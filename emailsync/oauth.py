@@ -219,6 +219,10 @@ class OAuthService:
         preset = PROVIDER_PRESETS.get(config.get("type"))
         if preset and not config.get("client_id"):
             raise PermanentError(preset["client_required"])
+        changed = False
+        if preset and preset.get("token_scopes") and config.get("scopes") != preset["scopes"]:
+            config["scopes"] = preset["scopes"]
+            changed = True
         issuer_url = config.get("issuer_url") or config.get("url") or ""
         metadata = discover(
             issuer_url,
@@ -228,7 +232,6 @@ class OAuthService:
             oidc_only=bool(preset and preset.get("oidc_discovery")),
         )
         scopes = str(config.get("scopes") or "").split()
-        changed = False
         if not scopes:
             scopes = preset["scopes"].split() if preset else default_scopes(metadata)
             config["scopes"] = " ".join(scopes)
@@ -299,15 +302,20 @@ class OAuthService:
         if metadata.get("authorization_response_iss_parameter_supported") and params.get("iss"):
             if params["iss"] != metadata["issuer"]:
                 raise PermanentError("OAuth callback issuer does not match the discovered issuer.")
+        preset = PROVIDER_PRESETS.get(config.get("type"))
+        token_scopes = preset.get("token_scopes", {}) if preset else {}
+        token_data = {
+            "grant_type": "authorization_code",
+            "code": params["code"],
+            "redirect_uri": flow["redirect_uri"],
+            "code_verifier": flow["verifier"],
+            "client_id": config["client_id"],
+        }
+        if token_scopes:
+            token_data["scope"] = next(iter(token_scopes.values()))
         result = _oauth_post(
             metadata["token_endpoint"],
-            {
-                "grant_type": "authorization_code",
-                "code": params["code"],
-                "redirect_uri": flow["redirect_uri"],
-                "code_verifier": flow["verifier"],
-                "client_id": config["client_id"],
-            },
+            token_data,
             metadata,
             secret.get("client_secret", ""),
             insecure_tls=bool(config.get("insecure_tls")),
@@ -322,6 +330,7 @@ class OAuthService:
             secret["refresh_token"] = result["refresh_token"]
         else:
             secret.pop("refresh_token", None)
+        secret.pop("resource_tokens", None)
         secret["expires_at"] = time.time() + int(result.get("expires_in", 3600))
         preset = PROVIDER_PRESETS.get(config.get("type"))
         id_token_email = _id_token_email(result.get("id_token", ""))
@@ -342,43 +351,67 @@ class TokenManager:
         self._locks = {}
         self._lock = threading.Lock()
 
-    def provider(self, account_id):
+    def provider(self, account_id, resource=None):
+        key = (account_id, resource)
         with self._lock:
-            if account_id not in self._providers:
-                self._providers[account_id] = _TokenProvider(self, account_id)
-                self._locks[account_id] = threading.Lock()
-            return self._providers[account_id]
+            if key not in self._providers:
+                self._providers[key] = _TokenProvider(self, account_id, resource)
+                self._locks.setdefault(account_id, threading.Lock())
+            return self._providers[key]
 
     def account_lock(self, account_id):
         with self._lock:
             return self._locks.setdefault(account_id, threading.Lock())
 
-    def _token(self, account_id, force_refresh=False, rejected_token=None):
+    def _token(self, account_id, force_refresh=False, rejected_token=None, resource=None):
         previous_access = None
         if force_refresh and rejected_token is None:
             current = self.store.get_account(account_id)
             if current:
-                previous_access = self.secretbox.decrypt(current.get("secrets_enc")).get("access_token")
+                current_secret = self.secretbox.decrypt(current.get("secrets_enc"))
+                current_config = current.get("config", {})
+                current_preset = PROVIDER_PRESETS.get(current_config.get("type"))
+                token_scopes = current_preset.get("token_scopes", {}) if current_preset else {}
+                first_resource = next(iter(token_scopes), None)
+                is_default = resource is None or resource == first_resource or resource not in token_scopes
+                if is_default:
+                    previous_access = current_secret.get("access_token")
+                else:
+                    previous_access = (
+                        current_secret.get("resource_tokens", {}).get(resource, {}).get("access_token")
+                    )
         with self.account_lock(account_id):
             account = self.store.get_account(account_id)
             if not account:
                 raise ReauthRequired(f"account {account_id}")
             config = account["config"]
             secret = self.secretbox.decrypt(account.get("secrets_enc"))
+            preset = PROVIDER_PRESETS.get(config.get("type"))
+            token_scopes = preset.get("token_scopes", {}) if preset else {}
+            first_resource = next(iter(token_scopes), None)
+            is_default = resource is None or resource == first_resource or resource not in token_scopes
+            token_resource = resource if resource in token_scopes else first_resource
+            if is_default:
+                token_data = secret
+            else:
+                token_data = secret.get("resource_tokens", {}).get(resource, {})
             rejected = rejected_token or previous_access
-            if force_refresh and secret.get("access_token") and secret.get("access_token") != rejected:
-                return secret["access_token"]
+            if (
+                force_refresh
+                and token_data.get("access_token")
+                and token_data.get("access_token") != rejected
+            ):
+                return token_data["access_token"]
             if (
                 not force_refresh
-                and secret.get("access_token")
-                and float(secret.get("expires_at", 0)) >= time.time() + 60
+                and token_data.get("access_token")
+                and float(token_data.get("expires_at", 0)) >= time.time() + 60
             ):
-                return secret["access_token"]
+                return token_data["access_token"]
             refresh_token = secret.get("refresh_token")
             if not refresh_token:
                 raise ReauthRequired(account["name"])
             issuer_url = config.get("issuer_url") or config.get("url") or ""
-            preset = PROVIDER_PRESETS.get(config.get("type"))
             metadata = discover(
                 issuer_url,
                 bool(config.get("insecure_tls")),
@@ -386,13 +419,16 @@ class TokenManager:
                 transport=self.transport,
                 oidc_only=bool(preset and preset.get("oidc_discovery")),
             )
+            refresh_data = {
+                "grant_type": "refresh_token",
+                "refresh_token": refresh_token,
+                "client_id": config.get("client_id", ""),
+            }
+            if token_scopes:
+                refresh_data["scope"] = token_scopes[token_resource]
             result = _oauth_post(
                 metadata["token_endpoint"],
-                {
-                    "grant_type": "refresh_token",
-                    "refresh_token": refresh_token,
-                    "client_id": config.get("client_id", ""),
-                },
+                refresh_data,
                 metadata,
                 secret.get("client_secret", ""),
                 insecure_tls=bool(config.get("insecure_tls")),
@@ -403,20 +439,26 @@ class TokenManager:
                 raise ReauthRequired(account["name"])
             if not result.get("access_token"):
                 raise PermanentError("OAuth refresh response did not include an access token.")
-            secret["access_token"] = result["access_token"]
+            if is_default:
+                token_data = secret
+            else:
+                resource_tokens = secret.setdefault("resource_tokens", {})
+                token_data = resource_tokens.setdefault(resource, {})
+            token_data["access_token"] = result["access_token"]
+            token_data["expires_at"] = time.time() + int(result.get("expires_in", 3600))
             secret["refresh_token"] = result.get("refresh_token") or refresh_token
-            secret["expires_at"] = time.time() + int(result.get("expires_in", 3600))
             self.store.update_account_secrets(account_id, self.secretbox.encrypt(secret))
-            return secret["access_token"]
+            return token_data["access_token"]
 
 
 class _TokenProvider:
-    def __init__(self, manager, account_id):
+    def __init__(self, manager, account_id, resource=None):
         self.manager = manager
         self.account_id = account_id
+        self.resource = resource
 
     def token(self, force_refresh=False, rejected_token=None):
-        return self.manager._token(self.account_id, force_refresh, rejected_token)
+        return self.manager._token(self.account_id, force_refresh, rejected_token, self.resource)
 
 
 class OAuthBearerAuth(httpx.Auth):
