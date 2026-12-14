@@ -38,8 +38,6 @@ def test_graph_contact_scopes_sort_deduplicate_and_page_items():
         requests.append(request)
         path = request.url.path
         query = parse_qs(request.url.query.decode())
-        if path == "/v1.0/me":
-            return _response(request, {"id": "me"})
         if path == "/v1.0/me/contactFolders":
             if query.get("$skiptoken") == ["folders-page-2"]:
                 return _response(
@@ -105,6 +103,17 @@ def test_graph_contact_scopes_sort_deduplicate_and_page_items():
         assert scopes[0].collection["href"] == "/me/contacts"
         assert scopes[2].collection["href"] == "/me/contactFolders/c-folder/contacts"
         assert scopes[3].collection["href"] == "/me/contactFolders/c-folder-2/contacts"
+        connection_checks = [
+            request
+            for request in requests
+            if request.url.path == "/v1.0/me/contactFolders"
+            and parse_qs(request.url.query.decode()).get("$top") == ["1"]
+        ]
+        assert len(connection_checks) == 1
+        assert parse_qs(connection_checks[0].url.query.decode()) == {
+            "$top": ["1"],
+            "$select": ["id"],
+        }
 
         items = list(source.items(scopes[0]))
         assert [item.uid for item in items] == ["person-1", "person-2"]
@@ -268,8 +277,6 @@ def test_graph_calendar_expands_only_series_masters_and_requests_event_fields():
     def handler(request):
         requests.append(request)
         path = request.url.path
-        if path == "/v1.0/me":
-            return _response(request, {"id": "me"})
         if path == "/v1.0/me/calendars":
             return _response(request, {"value": [{"id": "calendar-1", "name": "Personal"}]})
         if path == "/v1.0/me/calendars/calendar-1/events":
@@ -292,6 +299,17 @@ def test_graph_calendar_expands_only_series_masters_and_requests_event_fields():
     try:
         [scope] = source.scopes()
         assert scope.name == "Personal"
+        connection_checks = [
+            request
+            for request in requests
+            if request.url.path == "/v1.0/me/calendars"
+            and parse_qs(request.url.query.decode()).get("$top") == ["1"]
+        ]
+        assert len(connection_checks) == 1
+        assert parse_qs(connection_checks[0].url.query.decode()) == {
+            "$top": ["1"],
+            "$select": ["id"],
+        }
         items = list(source.items(scope))
         assert [item.uid for item in items] == ["series-uid", "single-uid"]
         assert [(item.ref, item.etag) for item in items] == [
@@ -444,8 +462,6 @@ def test_graph_source_pipeline_copies_and_resumes_contacts_and_recurring_events(
 
     def handler(request):
         path = request.url.path
-        if path == "/v1.0/me":
-            return _response(request, {"id": "me"})
         if path == "/v1.0/me/contactFolders":
             return _response(request, {"value": []})
         if path == "/v1.0/me/contacts":

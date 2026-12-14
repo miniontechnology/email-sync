@@ -42,7 +42,8 @@ class GraphSource:
     def connect(self):
         client = GraphClient(self.endpoint, transport=self.transport)
         try:
-            client.get("/me", params={"$select": "id"})
+            path = "/me/contactFolders" if self.kind == "contacts" else "/me/calendars"
+            client.get(path, params={"$top": 1, "$select": "id"})
         except BaseException:
             client.close()
             raise
