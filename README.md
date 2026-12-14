@@ -148,8 +148,9 @@ For IMAP, use the mailbox's email address; for Graph contacts and calendars, use
 sign-in name (UPN) or object ID, which can differ from its email address. Existing accounts must
 sign in again once to grant the shared contacts and calendar scopes.
 
-Contact photos, nested contact folders, and event attachments are not copied. Teams meeting settings
-are not copied; the meeting join link is added to the event description.
+Nested contact folders are migrated as address books named with their ancestor path, such as
+`Work › Clients`. Contact photos and event attachments are not copied. Teams meeting settings are
+not copied; the meeting join link is added to the event description.
 
 ## Microsoft 365 app-only access
 
