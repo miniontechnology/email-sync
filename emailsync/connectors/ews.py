@@ -69,9 +69,11 @@ def make_ews_account(endpoint):
     auth_type = _AUTH_TYPES.get((endpoint.ews_auth or "ntlm").lower())
     if auth_type is None:
         raise PermanentError("EWS authentication must be NTLM or Basic.")
-    access_type = _ACCESS_TYPES.get(endpoint.ews_access_type) if endpoint.ews_access_type else None
-    if endpoint.ews_access_type and access_type is None:
-        raise PermanentError("Unsupported EWS mailbox access type.")
+    access_type = DELEGATE
+    if endpoint.ews_access_type:
+        access_type = _ACCESS_TYPES.get(endpoint.ews_access_type)
+        if access_type is None:
+            raise PermanentError("Unsupported EWS mailbox access type.")
     login = endpoint.login_username or endpoint.username
     if endpoint.ews_access_type and not endpoint.act_as:
         raise PermanentError("Enter the mailbox address to act as for EWS admin access.")

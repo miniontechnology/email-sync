@@ -344,7 +344,7 @@ def test_make_ews_account_uses_login_username_auth_type_and_optional_access_type
         "primary_smtp_address": "alice@example.test",
         "config": captured["configuration"],
         "autodiscover": False,
-        "access_type": None,
+        "access_type": ews.DELEGATE,
     }
     assert ews.BaseProtocol.HTTP_ADAPTER_CLS is original_adapter
     endpoint.ews_auth = "ntlm"
