@@ -322,18 +322,19 @@ def test_changed_contact_does_not_update_carddav_item_by_fingerprint_alone(tmp_p
         etag='"etag-1"',
     )
     state = State({"Default": [original]}, {"default": [destination_item]})
+    logs = []
 
     assert migrate(store, job_id, "contacts", state).status == "completed"
     state.items_by_scope["Default"] = [changed]
 
-    result = migrate(store, job_id, "contacts", state)
+    result = migrate(store, job_id, "contacts", state, log=lambda level, message: logs.append(message))
 
     assert result.status == "completed"
     task = store.get_tasks(job_id)[0]
     assert task["updated"] == 0
-    assert task["not_found"] == 1
     assert state.update_calls == []
     assert state.destination["default"][0].data == original.data
+    assert any("1 changed item(s) weren't found" in message for message in logs)
 
 
 def test_updated_contact_releases_old_fingerprint_for_later_source_item(tmp_path):
