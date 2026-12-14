@@ -256,7 +256,11 @@ class FakeItem:
         self.changekey = self.changekey or f"ck-{self.id}"
         self.save_change_keys.append(self.changekey)
         existing = self.account.items.get(self.id)
-        if existing is not None and "update_fields" in kwargs and "attachments" not in kwargs["update_fields"]:
+        if (
+            existing is not None
+            and "update_fields" in kwargs
+            and "attachments" not in kwargs["update_fields"]
+        ):
             self.attachments = list(existing.attachments)
         self.account.items[self.id] = self
         if self.folder is not None:
