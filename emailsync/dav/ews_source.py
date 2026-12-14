@@ -403,6 +403,31 @@ class EwsDavSource:
             items.append(self._calendar_item(event))
         return items
 
+    def _fetch_attachment(self, event_id, attachment_id, name):
+        try:
+            items = call_ews(lambda: list(self.account.fetch(ids=[event_id], only_fields=["attachments"])))
+        except ErrorItemNotFound:
+            items = []
+        for item in items:
+            if isinstance(item, Exception):
+                if isinstance(item, ErrorItemNotFound):
+                    continue
+                call_ews(_raise, item)
+            for attachment in getattr(item, "attachments", None) or ():
+                if not isinstance(attachment, FileAttachment) or _attachment_id(attachment) != attachment_id:
+                    continue
+                parent = getattr(attachment, "parent_item", None) or item
+                parent.account = self.account
+                attachment.parent_item = parent
+                self._attachments[(event_id, attachment_id)] = attachment
+                return attachment
+        logger.warning(
+            "EWS event %s or attachment %s disappeared before it could be downloaded.",
+            event_id,
+            name,
+        )
+        return None
+
     def materialize(self, data):
         if self.kind != "calendars":
             return data
@@ -423,9 +448,10 @@ class EwsDavSource:
             attachment_id = unquote(encoded_attachment_id)
             attachment = self._attachments.get((event_id, attachment_id))
             if attachment is None:
-                logger.warning("Skipping unavailable EWS attachment %s for event %s.", name, event_id)
-                replacements[uri] = None
-                continue
+                attachment = self._fetch_attachment(event_id, attachment_id, name)
+                if attachment is None:
+                    replacements[uri] = None
+                    continue
             parent = getattr(attachment, "parent_item", None)
             if parent is not None:
                 parent.account = self.account
@@ -435,9 +461,8 @@ class EwsDavSource:
                 logger.warning("EWS attachment %s for event %s disappeared before download.", name, event_id)
                 replacements[uri] = None
                 continue
-            if not content:
-                replacements[uri] = None
-                continue
+            if content is None:
+                raise PermanentError(f"EWS attachment {name} for event {event_id} returned no content.")
             if len(content) > MAX_ATTACHMENT_BYTES:
                 logger.warning(
                     "Skipping attachment %s for event %s: file exceeds the %s MiB limit.",

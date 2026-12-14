@@ -5,6 +5,7 @@ from urllib.parse import quote
 
 import pytest
 from exchangelib.attachments import FileAttachment
+from exchangelib.errors import ErrorItemNotFound, ErrorServerBusy
 from exchangelib.ewsdatetime import EWSDateTime, EWSTimeZone
 from exchangelib.recurrence import (
     AbsoluteMonthlyPattern,
@@ -32,7 +33,7 @@ from emailsync.dav.graph_convert import (
 )
 from emailsync.dav.pipeline import DavMigration, _make_source
 from emailsync.dav.source import DavItem, DavScope
-from emailsync.errors import PermanentError
+from emailsync.errors import PermanentError, TransientError
 from emailsync.jobs.control import RunControl
 from emailsync.options import CALENDARS_SOURCE_TYPES, CONTACTS_SOURCE_TYPES, Endpoint, JobConfig, Options
 
@@ -102,6 +103,15 @@ def _recurring(pattern, boundary=None, **overrides):
             boundary=boundary or NoEndPattern(start=dt.date(2024, 1, 1)),
         ),
         **overrides,
+    )
+
+
+def _attachment_placeholder_data(event_id="event/1", attachment_id="attachment/1"):
+    mapped = ews_event_to_graph(_event(id=event_id), exceptions=[], cancelled_dates=[])
+    uri = GRAPH_ATTACHMENT_PREFIX + quote(event_id, safe="") + "/" + quote(attachment_id, safe="")
+    return event_to_ics(
+        mapped,
+        attachment_placeholders=[("agenda.txt", "text/plain", 7, uri)],
     )
 
 
@@ -518,6 +528,103 @@ def test_ews_source_lists_single_and_master_items_with_attachment_placeholders()
     materialized = source.materialize(items[0].data)
     assert GRAPH_ATTACHMENT_PREFIX.encode() not in materialized
     assert base64.b64encode(b"payload") in materialized
+
+
+def test_ews_materialize_fetches_attachment_when_cache_misses():
+    account = SimpleNamespace()
+    attachment = FileAttachment(
+        name="agenda.txt",
+        content_type="text/plain",
+        size=7,
+        attachment_id=SimpleNamespace(id="attachment/1"),
+        content=b"payload",
+    )
+    parent = SimpleNamespace(attachments=[attachment], account=None)
+    attachment.parent_item = parent
+    calls = []
+
+    def fetch(**kwargs):
+        calls.append(kwargs)
+        return [parent]
+
+    account.fetch = fetch
+    source = EwsDavSource(Endpoint("ews"), "calendars")
+    source.account = account
+
+    materialized = source.materialize(_attachment_placeholder_data())
+
+    assert calls == [{"ids": ["event/1"], "only_fields": ["attachments"]}]
+    assert source._attachments[("event/1", "attachment/1")] is attachment
+    assert parent.account is account
+    assert GRAPH_ATTACHMENT_PREFIX.encode() not in materialized
+    assert base64.b64encode(b"payload") in materialized
+
+
+@pytest.mark.parametrize(
+    "result",
+    ["empty", "item-not-found", "attachment-not-found"],
+)
+def test_ews_materialize_drops_only_missing_fetched_attachments(result, caplog):
+    account = SimpleNamespace()
+
+    def fetch(**_kwargs):
+        if result == "empty":
+            return []
+        if result == "item-not-found":
+            return [ErrorItemNotFound("event disappeared")]
+        return [SimpleNamespace(attachments=[])]
+
+    account.fetch = fetch
+    source = EwsDavSource(Endpoint("ews"), "calendars")
+    source.account = account
+
+    materialized = source.materialize(_attachment_placeholder_data())
+
+    assert GRAPH_ATTACHMENT_PREFIX.encode() not in materialized
+    assert "disappeared before it could be downloaded" in caplog.text
+
+
+def test_ews_materialize_propagates_transient_cache_miss_errors():
+    account = SimpleNamespace(fetch=lambda **_kwargs: (_ for _ in ()).throw(ErrorServerBusy("busy")))
+    source = EwsDavSource(Endpoint("ews"), "calendars")
+    source.account = account
+
+    with pytest.raises(TransientError, match="Temporary EWS connection error"):
+        source.materialize(_attachment_placeholder_data())
+
+
+def test_ews_materialize_drops_attachment_when_cached_content_disappears(caplog):
+    class MissingAttachment:
+        parent_item = SimpleNamespace(account=None)
+
+        @property
+        def content(self):
+            raise ErrorItemNotFound("attachment disappeared")
+
+    source = EwsDavSource(Endpoint("ews"), "calendars")
+    source.account = SimpleNamespace()
+    source._attachments[("event/1", "attachment/1")] = MissingAttachment()
+
+    materialized = source.materialize(_attachment_placeholder_data())
+
+    assert GRAPH_ATTACHMENT_PREFIX.encode() not in materialized
+    assert "disappeared before download" in caplog.text
+
+
+def test_ews_materialize_propagates_transient_cached_content_errors():
+    class BusyAttachment:
+        parent_item = SimpleNamespace(account=None)
+
+        @property
+        def content(self):
+            raise ErrorServerBusy("busy")
+
+    source = EwsDavSource(Endpoint("ews"), "calendars")
+    source.account = SimpleNamespace()
+    source._attachments[("event/1", "attachment/1")] = BusyAttachment()
+
+    with pytest.raises(TransientError, match="Temporary EWS connection error"):
+        source.materialize(_attachment_placeholder_data())
 
 
 def test_ews_event_attachments_skip_inline_and_oversized_files(caplog):
