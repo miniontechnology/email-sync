@@ -31,6 +31,7 @@ class EwsFolderEntry:
     folder: object
     role: str | None
     flags: tuple[str, ...]
+    distinguished: bool = False
 
     @property
     def selectable(self) -> bool:
@@ -86,5 +87,13 @@ def walk_ews_folders(account) -> list[EwsFolderEntry]:
         elif name.rsplit("/", 1)[-1].casefold() in ("archive", "archives"):
             flags.append("\\Archive")
         display_folder = Folder(name=name, delimiter="/", flags=tuple(flags))
-        result.append(EwsFolderEntry(name, folder, display_folder.role, tuple(flags)))
+        result.append(
+            EwsFolderEntry(
+                name,
+                folder,
+                display_folder.role,
+                tuple(flags),
+                folder_id in distinguished,
+            )
+        )
     return result

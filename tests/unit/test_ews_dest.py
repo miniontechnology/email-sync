@@ -207,6 +207,25 @@ def test_resolve_inbox_prefixed_nested_path_creates_under_inbox(monkeypatch):
     assert destination.folders["INBOX/Projects"].folder is created[0]
 
 
+def test_distinguished_roles_take_precedence_over_inferred_folder_names():
+    inbox = _folder("inbox", "Inbox")
+    custom_sent = _folder("custom-sent", "Sent", parent=inbox)
+    sent_items = _folder("sent", "Sent Items")
+    account = FakeAccount([custom_sent, inbox, sent_items])
+    destination = _dest(account)
+
+    source = EwsSource(Endpoint("ews"), Options())
+    source.account = account
+    source_folders = source.folders()
+
+    assert destination.resolve("@sent") == ("Sent Items", True)
+    assert [(folder.name, folder.role) for folder in source_folders] == [
+        ("INBOX/Sent", "sent"),
+        ("INBOX", "inbox"),
+        ("Sent Items", "sent"),
+    ]
+
+
 @pytest.mark.parametrize("include_message_id", [True, False])
 def test_key_from_ews_matches_summary_from_headers(include_message_id):
     headers = (

@@ -98,6 +98,9 @@ class EwsDest:
         self.folders = {entry.name: entry for entry in entries}
         self._role_to_name = {}
         for entry in entries:
+            if entry.role and entry.distinguished:
+                self._role_to_name.setdefault(entry.role, entry.name)
+        for entry in entries:
             if entry.role:
                 self._role_to_name.setdefault(entry.role, entry.name)
 
