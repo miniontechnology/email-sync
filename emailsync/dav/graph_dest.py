@@ -12,7 +12,6 @@ from emailsync.connectors.graph import (
     GraphNotFoundError,
     GraphPreconditionFailedError,
 )
-from emailsync.dav.graph_attachments import fetch_event_attachments
 from emailsync.dav.graph_convert import (
     UID_PROPERTY_ID,
     _fold_line,
@@ -178,25 +177,7 @@ class GraphContactsDestination(GraphDestinationBase):
     def _contact_vcard(self, contact, uid):
         vcard = contact_to_vcard({**contact, "id": ""})
         uid_line = f"{_fold_line(f'UID:{uid}')}\r\n"
-        vcard = vcard.replace("UID:\r\n", uid_line, 1)
-        ref = str(contact.get("id") or "")
-        if ref:
-            photo = self.client.get_bytes(f"{self.user_path}/contacts/{quote(ref, safe='')}/photo/$value")
-            if photo is not None:
-                photo_bytes, content_type = photo
-                media_type = str(content_type or "image/jpeg").split(";", 1)[0].strip().lower()
-                if media_type.startswith("image/") or media_type == "application/octet-stream":
-                    photo_type = (
-                        media_type.split("/", 1)[-1].upper() if media_type.startswith("image/") else "JPEG"
-                    )
-                    photo_line = (
-                        f"PHOTO;ENCODING=b;TYPE={photo_type}:{base64.b64encode(photo_bytes).decode('ascii')}"
-                    )
-                    vcard = vcard.replace(
-                        "END:VCARD\r\n",
-                        f"{_fold_line(photo_line)}\r\nEND:VCARD\r\n",
-                    )
-        return vcard
+        return vcard.replace("UID:\r\n", uid_line, 1)
 
     def items(self, collection, strict=False):
         if self.client is None:
@@ -498,13 +479,7 @@ class GraphCalendarsDestination(GraphDestinationBase):
             if ref not in visible_refs:
                 continue
             self._event_types[ref] = str(event.get("type") or "")
-            attachments = fetch_event_attachments(
-                self.client,
-                self.user_path,
-                event,
-                MAX_DEST_ATTACHMENT_BYTES,
-            )
-            ics = event_to_ics({**event, "iCalUId": uid}, attachments=attachments)
+            ics = event_to_ics({**event, "iCalUId": uid})
             for item in _decode_objects(ics, "calendars"):
                 item.uid = uid
                 item.ref = ref
@@ -750,10 +725,4 @@ class GraphCalendarsDestination(GraphDestinationBase):
         if uid is None or not str(uid):
             raise PermanentError("Microsoft Graph did not return the stored UID for the calendar event.")
         event = {**event, "iCalUId": uid}
-        attachments = fetch_event_attachments(
-            self.client,
-            self.user_path,
-            event,
-            MAX_DEST_ATTACHMENT_BYTES,
-        )
-        return event.get("@odata.etag"), event_to_ics(event, attachments=attachments)
+        return event.get("@odata.etag"), event_to_ics(event)

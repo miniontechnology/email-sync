@@ -493,7 +493,8 @@ def test_graph_contact_vcard_round_trip_preserves_mapped_fields():
         assert converted[field] == original.get(field, "" if isinstance(converted[field], str) else [])
 
 
-def test_graph_contacts_destination_reads_photos_for_repeat_imports():
+def test_graph_contacts_destination_listing_and_readback_skip_photo_downloads():
+    requests = []
     contact = {
         "id": "contact-1",
         "displayName": "One",
@@ -501,25 +502,24 @@ def test_graph_contacts_destination_reads_photos_for_repeat_imports():
     }
 
     def handler(request):
+        requests.append(request)
         path = request.url.path
         if request.method == "GET" and path == "/v1.0/me/contactFolders":
             return _response(request, {"value": []})
         if request.method == "GET" and path == "/v1.0/me/contacts":
             return _response(request, {"value": [contact]})
-        if request.method == "GET" and path == "/v1.0/me/contacts/contact-1/photo/$value":
-            return httpx.Response(
-                200,
-                content=b"photo",
-                headers={"Content-Type": "image/png"},
-                request=request,
-            )
+        if request.method == "GET" and path == "/v1.0/me/contacts/contact-1":
+            return _response(request, contact)
         raise AssertionError(f"Unexpected request: {request.method} {request.url}")
 
     destination = _destination(handler).connect()
     try:
         [item] = destination.items(destination.collections[0])
         assert item.uid == "source-uid"
-        assert b"PHOTO;ENCODING=b;TYPE=PNG:cGhvdG8=" in item.data
+        assert b"PHOTO" not in item.data
+        _, data = destination.get("contact-1")
+        assert b"PHOTO" not in data
+        assert not any("/photo" in request.url.path for request in requests)
     finally:
         destination.close()
 
@@ -2251,41 +2251,34 @@ def test_graph_calendar_attachment_update_recreates_before_replacing_old_event()
         destination.close()
 
 
-def test_graph_calendar_items_include_existing_binary_attachments():
+def test_graph_calendar_listing_and_readback_skip_attachment_downloads():
+    requests = []
     event = {**_graph_event(ref="event-1"), "hasAttachments": True}
 
     def handler(request):
+        requests.append(request)
         path = request.url.path
         if request.method == "GET" and path == "/v1.0/me/calendars":
             return _response(request, {"value": [{"id": "calendar-1", "name": "Personal"}]})
         if request.method == "GET" and path == "/v1.0/me/calendars/calendar-1/events":
             return _response(request, {"value": [event]})
-        if request.method == "GET" and path == "/v1.0/me/events/event-1/attachments":
+        if request.method == "GET" and path == "/v1.0/me/events/event-1":
             return _response(
                 request,
                 {
-                    "value": [
-                        {
-                            "id": "attachment-1",
-                            "name": "agenda.txt",
-                            "@odata.type": "#microsoft.graph.fileAttachment",
-                            "contentType": "text/plain",
-                            "size": 3,
-                        }
-                    ]
+                    **event,
+                    "singleValueExtendedProperties": [{"id": UID_PROPERTY_ID, "value": "event-uid"}],
                 },
-            )
-        if request.method == "GET" and path == "/v1.0/me/events/event-1/attachments/attachment-1":
-            return _response(
-                request,
-                {"name": "agenda.txt", "contentType": "text/plain", "contentBytes": "YWJj"},
             )
         raise AssertionError(f"Unexpected request: {request.method} {request.url}")
 
     destination = _calendar_destination(handler).connect()
     try:
         [item] = destination.items(destination.collections[0])
-        assert ics_to_graph_event(item.data)[3] == [("agenda.txt", "text/plain", b"abc")]
+        assert ics_to_graph_event(item.data)[3] == []
+        _, data = destination.get("event-1")
+        assert ics_to_graph_event(data)[3] == []
+        assert not any("/attachments" in request.url.path for request in requests)
     finally:
         destination.close()
 
