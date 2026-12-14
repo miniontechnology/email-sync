@@ -264,7 +264,10 @@ class EwsDavDestinationBase:
         return _fields_for_account(CONTACT_FIELDS, self._account()) + ("ews_emailsync_uid",)
 
     def _calendar_fields(self):
-        return _fields_for_account(CALENDAR_FIELDS, self._account()) + ("ews_emailsync_pending",)
+        return _fields_for_account(CALENDAR_FIELDS, self._account()) + (
+            "ews_emailsync_pending",
+            "has_attachments",
+        )
 
 
 class EwsContactsDestination(EwsDavDestinationBase):
@@ -436,12 +439,14 @@ class EwsCalendarsDestination(EwsDavDestinationBase):
         super().__init__(endpoint, kind)
         self._pending = {}
         self._event_types = {}
+        self._event_has_attachments = {}
         self._calendar_items = {}
 
     def close(self):
         super().close()
         self._pending.clear()
         self._event_types.clear()
+        self._event_has_attachments.clear()
         self._calendar_items.clear()
 
     @staticmethod
@@ -501,6 +506,7 @@ class EwsCalendarsDestination(EwsDavDestinationBase):
             if ref not in visible_refs:
                 continue
             self._event_types[ref] = str(getattr(event, "type", "") or "")
+            self._event_has_attachments[ref] = bool(getattr(event, "has_attachments", False))
             item = self._calendar_item(event, reader)
             result.append(item)
         return result
@@ -671,6 +677,7 @@ class EwsCalendarsDestination(EwsDavDestinationBase):
             raise
         ref = _id(item.id)
         self._event_types[ref] = "RecurringMaster" if recurring else "Single"
+        self._event_has_attachments[ref] = bool(attachments)
         if final_pending == "2":
             self._calendar_items[ref] = item
         return ref
@@ -687,6 +694,7 @@ class EwsCalendarsDestination(EwsDavDestinationBase):
             and not exdates
             and not attachments
             and existing_type == "Single"
+            and self._event_has_attachments.get(str(ref)) is False
         ):
             fields = graph_event_to_ews(body)
             update_fields = [field for field in fields if field != "uid"]

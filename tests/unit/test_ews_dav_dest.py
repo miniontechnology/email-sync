@@ -721,6 +721,7 @@ def test_calendar_in_place_update_does_not_update_uid(monkeypatch):
     collection = destination.collections[0]
     ref = destination.put(collection, "event.ics", _simple_ics())
     destination._event_types[ref] = "Single"
+    destination._event_has_attachments[ref] = False
 
     assert destination.update(collection, ref, "etag", _simple_ics(summary="Changed"))
 
@@ -749,6 +750,38 @@ def test_calendar_attachment_write_is_pending_and_does_not_send_invitations(monk
     assert attachment.content == content
     assert item.save_markers == ["1", "0"]
     assert all(call["send_meeting_invitations"] is SEND_TO_NONE for call in item.save_calls)
+    assert destination._event_has_attachments[ref] is True
+
+
+def test_calendar_update_recreates_when_source_removes_existing_attachments(monkeypatch):
+    monkeypatch.setattr(ews_dest, "CalendarItem", FakeItem)
+    monkeypatch.setattr(ews_dest, "EwsDavSource", FakeReader)
+    FakeItem.instances.clear()
+    account = FakeAccount()
+    existing = FakeItem(
+        account=account,
+        folder=account.calendar,
+        id="existing",
+        changekey="old-etag",
+        uid="event-uid",
+        type="Single",
+        has_attachments=True,
+    )
+    account.items[existing.id] = existing
+    account.calendar.items.append(existing)
+    destination = _destination(EwsCalendarsDestination, account, monkeypatch)
+    collection = destination.collections[0]
+
+    destination.items(collection)
+
+    assert "has_attachments" in account.calendar.query.fields
+    assert destination._event_has_attachments[existing.id] is True
+    assert destination.update(collection, existing.id, existing.changekey, _simple_ics())
+
+    assert existing.save_calls == []
+    assert existing.id not in account.items
+    new_item = next(item for item in account.calendar.items if item.id != existing.id)
+    assert destination._event_has_attachments[new_item.id] is False
 
 
 def test_recurring_create_refreshes_change_key_before_final_marker(monkeypatch):
@@ -777,6 +810,7 @@ def test_calendar_simple_update_conflict_returns_false(monkeypatch):
     destination = _destination(EwsCalendarsDestination, account, monkeypatch)
     collection = destination.collections[0]
     destination._event_types["existing"] = "Single"
+    destination._event_has_attachments["existing"] = False
     FakeItem.next_save_error = ErrorIrresolvableConflict("conflict")
 
     assert not destination.update(collection, "existing", "etag", _simple_ics())
