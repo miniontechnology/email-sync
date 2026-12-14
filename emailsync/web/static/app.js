@@ -108,7 +108,11 @@ document.addEventListener("DOMContentLoaded", () => {
       ["contacts_source", "contacts_dest", ["carddav"], ["carddav"]],
       ["calendars_source", "calendars_dest", ["caldav"], ["caldav"]]
     ];
-    const available = pairs.some(([source, dest, sourceTypes, destTypes]) =>
+    const mailSource = endpointType("mail_source");
+    const mailDest = endpointType("mail_dest");
+    const mailConfigured = mailSource !== "none" && mailDest !== "none";
+    const mailEligible = ["imap", "gmail"].includes(mailSource) && ["imap", "jmap"].includes(mailDest);
+    const available = (!mailConfigured || mailEligible) && pairs.some(([source, dest, sourceTypes, destTypes]) =>
       sourceTypes.includes(endpointType(source)) && destTypes.includes(endpointType(dest))
     );
     if (!available) twoWayInput.checked = false;
