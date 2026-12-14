@@ -98,10 +98,31 @@ document.addEventListener("DOMContentLoaded", () => {
     updateAccountForm();
   }
 
+  const twoWayInput = document.querySelector('[name="two_way"]');
+  const updateTwoWayAvailability = () => {
+    if (!twoWayInput) return;
+    const endpointType = prefix =>
+      document.querySelector(`[name="${prefix}_type"]`)?.value || "none";
+    const pairs = [
+      ["mail_source", "mail_dest", ["imap", "gmail"], ["imap", "jmap"]],
+      ["contacts_source", "contacts_dest", ["carddav"], ["carddav"]],
+      ["calendars_source", "calendars_dest", ["caldav"], ["caldav"]]
+    ];
+    const available = pairs.some(([source, dest, sourceTypes, destTypes]) =>
+      sourceTypes.includes(endpointType(source)) && destTypes.includes(endpointType(dest))
+    );
+    if (!available) twoWayInput.checked = false;
+    twoWayInput.disabled = !available;
+    const field = twoWayInput.closest(".check-field");
+    if (field) field.hidden = !available;
+  };
   const updateEndpoint = (prefix) => {
     const select = document.querySelector(`select[name="${prefix}_type"]`);
     const fields = document.querySelector(`[data-endpoint-fields="${prefix}"]`);
-    if (!select || !fields) return;
+    if (!select || !fields) {
+      updateTwoWayAvailability();
+      return;
+    }
     const type = select.value;
     const photoOption = fields.closest(".endpoint-card")?.querySelector("[data-graph-contact-photos]");
     if (photoOption) photoOption.hidden = !["graph", "ews"].includes(type);
@@ -147,6 +168,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (testButton) testButton.hidden = type === "mbox";
     const davPreset = fields.closest(".endpoint-card")?.querySelector('[data-preset="dav"]');
     if (davPreset) davPreset.hidden = type === "graph";
+    updateTwoWayAvailability();
   };
   document.querySelectorAll("[data-endpoint-type]").forEach(select => {
     select.addEventListener("change", () => updateEndpoint(select.name.replace(/_type$/, "")));
@@ -156,24 +178,6 @@ document.addEventListener("DOMContentLoaded", () => {
     select.addEventListener("change", () => updateEndpoint(select.name.replace(/_account_id$/, "")));
     updateEndpoint(select.name.replace(/_account_id$/, ""));
   });
-  const twoWayInput = document.querySelector('[name="two_way"]');
-  const updateTwoWayAvailability = () => {
-    if (!twoWayInput) return;
-    const endpointType = prefix =>
-      document.querySelector(`[name="${prefix}_type"]`)?.value || "none";
-    const pairs = [
-      ["mail_source", "mail_dest", ["imap", "gmail"], ["imap", "jmap"]],
-      ["contacts_source", "contacts_dest", ["carddav"], ["carddav"]],
-      ["calendars_source", "calendars_dest", ["caldav"], ["caldav"]]
-    ];
-    const available = pairs.some(([source, dest, sourceTypes, destTypes]) =>
-      sourceTypes.includes(endpointType(source)) && destTypes.includes(endpointType(dest))
-    );
-    if (!available) twoWayInput.checked = false;
-    twoWayInput.disabled = !available;
-    const field = twoWayInput.closest(".check-field");
-    if (field) field.hidden = !available;
-  };
   document.querySelectorAll('[name$="_source_type"], [name$="_dest_type"]').forEach(select => {
     select.addEventListener("change", updateTwoWayAvailability);
   });
