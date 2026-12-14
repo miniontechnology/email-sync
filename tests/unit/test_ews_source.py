@@ -129,6 +129,22 @@ def test_ews_folders_filter_non_mail_and_map_special_roles_and_paths():
     assert by_name["Online Archive"].flags == ("\\Archive",)
 
 
+def test_ews_source_close_drops_references_without_closing_shared_protocol():
+    calls = []
+    protocol = SimpleNamespace(close=lambda: calls.append("closed"))
+    source = EwsSource(Endpoint("ews"), Options())
+    source.account = SimpleNamespace(protocol=protocol)
+    source._folders_by_name["INBOX"] = object()
+    source._listed_by_scope["INBOX"] = object()
+
+    source.close()
+
+    assert source.account is None
+    assert calls == []
+    assert source._folders_by_name == {}
+    assert source._listed_by_scope == {}
+
+
 def test_ews_scope_metadata_flags_key_and_stable_ids():
     received = dt.datetime(2024, 1, 2, 13, tzinfo=dt.UTC)
     item = _message(

@@ -115,11 +115,7 @@ class EwsSource:
         self.account = call_ews(make_ews_account, self.endpoint)
 
     def close(self):
-        account, self.account = self.account, None
-        if account is not None:
-            protocol = getattr(account, "protocol", None)
-            if protocol is not None:
-                protocol.close()
+        self.account = None
         self._folders_by_name.clear()
         self._listed_by_scope.clear()
 
