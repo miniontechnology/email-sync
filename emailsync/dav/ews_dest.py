@@ -183,6 +183,21 @@ class EwsDavDestinationBase:
             raise PermanentError(f"EWS collection {collection.get('displayname')!r} no longer exists.")
         return folder
 
+    def _collection_for_folder(self, folder_id, name):
+        collection = next(
+            (collection for collection in self.collections if collection["folder_id"] == folder_id),
+            None,
+        )
+        if collection is None:
+            self.refresh_folders()
+            collection = next(
+                (collection for collection in self.collections if collection["folder_id"] == folder_id),
+                None,
+            )
+        if collection is None:
+            raise PermanentError(f"Exchange collection {name!r} could not be found.")
+        return collection
+
     def create_collection(self, name):
         if self.account is None:
             raise RuntimeError("EWS DAV destination is not connected")
@@ -191,23 +206,23 @@ class EwsDavDestinationBase:
         if not parts or any(not part for part in parts):
             raise PermanentError("An EWS collection name cannot be empty.")
         default = self._default()
-        if parts[0].casefold() == str(getattr(default, "name", "")).casefold():
+        default_name = str(getattr(default, "name", "") or "")
+        if parts[0].casefold() == default_name.casefold():
             parent = default
+            parent_path_parts = [default_name] if default_name else []
             parts = parts[1:]
         else:
             parent = self._account().msg_folder_root
+            parent_path_parts = []
         if not parts:
-            folder_id = _id(parent.id)
-            existing = next(
-                (collection for collection in self.collections if collection["folder_id"] == folder_id),
-                None,
+            return self._collection_for_folder(
+                _id(parent.id),
+                " › ".join(parent_path_parts) or name,
             )
-            if existing:
-                return existing
-            self.refresh_folders()
-            return next(collection for collection in self.collections if collection["folder_id"] == folder_id)
 
-        for part in parts:
+        target_folder_class = "ipf.contact" if self.kind == "contacts" else "ipf.appointment"
+        folder_type = "address book" if self.kind == "contacts" else "calendar"
+        for index, part in enumerate(parts):
             existing_folder = next(
                 (
                     entry.folder
@@ -219,6 +234,7 @@ class EwsDavDestinationBase:
             )
             if existing_folder is not None:
                 parent = existing_folder
+                parent_path_parts.append(str(getattr(existing_folder, "name", "") or part))
                 continue
             children = call_ews(lambda parent=parent: list(parent.children))
             existing_folder = next(
@@ -230,16 +246,24 @@ class EwsDavDestinationBase:
                 None,
             )
             if existing_folder is not None:
+                child_class = str(getattr(existing_folder, "folder_class", "") or "").casefold()
+                if index == len(parts) - 1 and not child_class.startswith(target_folder_class):
+                    parent_path = " › ".join(parent_path_parts) or "the mailbox root"
+                    raise PermanentError(
+                        f"An Exchange folder named {part!r} that isn't a {folder_type} already exists "
+                        f"in {parent_path}; rename or map the collection to another name."
+                    )
                 parent = existing_folder
+                parent_path_parts.append(str(getattr(existing_folder, "name", "") or part))
                 continue
             folder = self._folder_class()(parent=parent, name=part)
             call_ews(folder.save)
             parent = folder
+            parent_path_parts.append(str(getattr(folder, "name", "") or part))
             self.refresh_folders()
             parent = self._folders_by_id.get(_id(folder.id), folder)
 
-        folder_id = _id(parent.id)
-        return next(collection for collection in self.collections if collection["folder_id"] == folder_id)
+        return self._collection_for_folder(_id(parent.id), name)
 
     def _listing(self, folder, fields, collection):
         query = call_ews(lambda: folder.all().only(*fields))

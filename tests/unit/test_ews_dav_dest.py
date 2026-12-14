@@ -659,6 +659,30 @@ def test_calendar_collection_creation_descends_through_existing_mail_folder(monk
     )
 
 
+def test_calendar_collection_creation_rejects_mail_folder_leaf_collision(monkeypatch):
+    account = FakeAccount()
+    mail_folder = FakeFolder(
+        "mail-team",
+        "Team",
+        account=account,
+        parent=account.msg_folder_root,
+        folder_class="IPF.Note",
+    )
+    account.msg_folder_root.folders.append(mail_folder)
+    destination = _destination(EwsCalendarsDestination, account, monkeypatch)
+
+    with pytest.raises(
+        PermanentError,
+        match="An Exchange folder named 'Team' that isn't a calendar already exists in the mailbox root",
+    ):
+        destination.create_collection("Team")
+
+    assert not any(
+        folder.name.casefold() == "team" and folder.folder_class.casefold().startswith("ipf.appointment")
+        for folder in account.msg_folder_root.folders
+    )
+
+
 def test_contact_items_skip_non_contacts_with_one_warning(monkeypatch, caplog):
     class FakeContact(FakeItem):
         pass
