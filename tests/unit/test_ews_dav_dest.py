@@ -677,6 +677,20 @@ def test_calendar_update_unknown_type_recreates_item(monkeypatch):
     assert destination._event_types[new_item.id] == "Single"
 
 
+def test_calendar_in_place_update_does_not_update_uid(monkeypatch):
+    monkeypatch.setattr(ews_dest, "CalendarItem", FakeItem)
+    account = FakeAccount()
+    destination = _destination(EwsCalendarsDestination, account, monkeypatch)
+    collection = destination.collections[0]
+    ref = destination.put(collection, "event.ics", _simple_ics())
+    destination._event_types[ref] = "Single"
+
+    assert destination.update(collection, ref, "etag", _simple_ics(summary="Changed"))
+
+    update_call = account.items[ref].save_calls[-1]
+    assert "uid" not in update_call["update_fields"]
+
+
 def test_calendar_attachment_write_is_pending_and_does_not_send_invitations(monkeypatch):
     monkeypatch.setattr(ews_dest, "CalendarItem", FakeItem)
     account = FakeAccount()

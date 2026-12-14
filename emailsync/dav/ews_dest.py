@@ -682,6 +682,7 @@ class EwsCalendarsDestination(EwsDavDestinationBase):
             and existing_type == "Single"
         ):
             fields = graph_event_to_ews(body)
+            update_fields = [field for field in fields if field != "uid"]
             item = CalendarItem(
                 account=self._account(),
                 folder=self._folder(collection),
@@ -692,7 +693,7 @@ class EwsCalendarsDestination(EwsDavDestinationBase):
             try:
                 call_ews(
                     lambda: item.save(
-                        update_fields=list(fields),
+                        update_fields=update_fields,
                         conflict_resolution=NEVER_OVERWRITE,
                         send_meeting_invitations=SEND_TO_NONE,
                     )
