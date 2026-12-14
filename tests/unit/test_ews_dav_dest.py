@@ -647,6 +647,36 @@ def test_calendar_saves_and_deletes_never_send_meeting_messages(monkeypatch):
     assert account.items.get(ref) is None
 
 
+def test_calendar_update_unknown_type_recreates_item(monkeypatch):
+    monkeypatch.setattr(ews_dest, "CalendarItem", FakeItem)
+    FakeItem.instances.clear()
+    account = FakeAccount()
+    destination = _destination(EwsCalendarsDestination, account, monkeypatch)
+    collection = destination.collections[0]
+    old_item = FakeItem(
+        account=account,
+        folder=account.calendar,
+        id="old-recurring",
+        changekey="old-etag",
+        uid="event-uid",
+        type="RecurringMaster",
+    )
+    account.items[old_item.id] = old_item
+    account.calendar.items.append(old_item)
+
+    assert destination.update(collection, old_item.id, old_item.changekey, _simple_ics())
+
+    new_item = next(item for item in account.calendar.items if item.id != old_item.id)
+    deleted_item = next(
+        item for item in FakeItem.instances if item is not old_item and item.id == old_item.id
+    )
+    assert old_item.save_calls == []
+    assert deleted_item.delete_calls[0]["send_meeting_cancellations"] is SEND_TO_NONE
+    assert old_item.id not in account.items
+    assert new_item.save_markers == ["1", "2", "0"]
+    assert destination._event_types[new_item.id] == "Single"
+
+
 def test_calendar_attachment_write_is_pending_and_does_not_send_invitations(monkeypatch):
     monkeypatch.setattr(ews_dest, "CalendarItem", FakeItem)
     account = FakeAccount()

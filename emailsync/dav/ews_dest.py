@@ -679,7 +679,7 @@ class EwsCalendarsDestination(EwsDavDestinationBase):
             and not overrides
             and not exdates
             and not attachments
-            and existing_type in (None, "Single")
+            and existing_type == "Single"
         ):
             fields = graph_event_to_ews(body)
             item = CalendarItem(
