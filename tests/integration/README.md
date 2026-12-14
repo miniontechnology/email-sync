@@ -5,6 +5,7 @@ The integration compose project uses local-only host ports:
 | Service | Host port | Test account |
 | --- | ---: | --- |
 | Stalwart JMAP / DAV | `18080` | `alice@example.org` / `Vx7-quartz-Falcon-river` |
+| Stalwart IMAP | `10143` | `alice@example.org` / `Vx7-quartz-Falcon-river` |
 | Stalwart IMAPS | `10993` | `alice@example.org` / `Vx7-quartz-Falcon-river` |
 | Stalwart HTTPS | `18443` | admin recovery account `admin` / `adminpass` |
 | GreenMail IMAP | `3143` | `alice` / `sourcepass` |
