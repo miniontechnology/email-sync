@@ -7,8 +7,8 @@ the browser, and can be paused, resumed, and retried.
 Supported sources and destinations:
 
 - Mail: generic IMAP, Gmail over IMAP, Microsoft 365 / Outlook.com over IMAP with OAuth, EWS for on-premises Exchange and Stalwart Exchange mode, Google Takeout mbox files, and JMAP destinations. EWS mail is supported as a one-way source or destination.
-- Contacts: CardDAV and Microsoft 365 / Outlook through Microsoft Graph as sources and destinations, JMAP destinations, and vCard files.
-- Calendars: CalDAV and Microsoft 365 / Outlook through Microsoft Graph as sources and destinations, JMAP destinations, and iCalendar files.
+- Contacts: CardDAV, Microsoft 365 / Outlook through Microsoft Graph, and Exchange Web Services as sources and destinations; JMAP destinations and vCard files.
+- Calendars: CalDAV, Microsoft 365 / Outlook through Microsoft Graph, and Exchange Web Services as sources and destinations; JMAP destinations and iCalendar files.
 - Takeout `.zip` archives containing `.vcf` or `.ics` files are supported.
 
 Mail migrations use incremental checks on repeat runs. The per-job **Full check every N hours**
@@ -223,7 +223,7 @@ private keys are stored encrypted and never rendered back.
 
 ## Exchange (EWS)
 
-EWS is a one-way mail source and destination for on-premises Exchange and Stalwart's Exchange mode.
+EWS is a one-way mail, contacts, and calendars source and destination for on-premises Exchange and Stalwart's Exchange mode.
 Enter the full service URL, including `/EWS/Exchange.asmx`, and choose NTLM (the default) or Basic
 authentication. Autodiscover is not used. For Exchange Online, use Microsoft 365 instead: Microsoft
 is retiring EWS in Exchange Online.
@@ -251,15 +251,30 @@ of Seen, Flagged, Answered, Draft and delivery time. Server support for some EWS
 Draft changes after the initial copy, keywords and categories are not synchronized; EWS mail is
 one-way only. EWS mail sources do not currently read categories or Answered state.
 
-EWS is also a one-way source for contacts and calendars. EWS enumerates all mail folders, contact
-folders and calendar folders on each run. Contact photos and
-event file attachments can be disabled in the job options; inline attachments and event attachments
-over 25 MiB are skipped.
+EWS contacts and calendars are one-way destinations as well as sources. EWS enumerates all mail
+folders, contact folders and calendar folders on each run. EWS sources can skip contact photos and
+event file attachments in the job options; inline attachments are not copied. Destinations copy
+contact photos and event file attachments when present in the incoming vCard or iCalendar data.
 EWS distribution lists are skipped and are not copied as contacts.
 Contact fields and phone labels not represented by vCard are preserved in the contact's notes.
-EWS-specific properties that have no Graph/vCard/iCalendar equivalent are not copied. EWS mail
-categories and answered state are not copied. The HTTP adapter is shared process-wide, but insecure
-TLS applies only to configured origins. NTLM has not been tested against a real Exchange server.
+The EWS complete-name title field is read-only in exchangelib, so vCard honorific prefixes are not
+written.
+EWS calendar destinations never set attendees or send invitations; organizer and attendee details
+remain in the event description. EWS destinations copy contacts and calendar events, including
+supported recurrence, reminders, categories, sensitivity, availability and location. Contact photos
+up to 4 MiB and event file attachments up to 150 MiB are copied; inline attachments are skipped and
+URI attachments remain in the event description. Photo and event-attachment uploads have not been
+verified against Stalwart.
+
+Stalwart does not retain the EWS `EmailSyncUid` or `EmailSyncPending` named properties. Contact
+deduplication on Stalwart therefore uses the migration pipeline's contact fingerprint; calendar
+deduplication uses the native UID. Crash-safe recovery for multi-step recurring-event and attachment
+writes relies on `EmailSyncPending` and therefore requires an Exchange server that retains named
+properties. EWS mail draft changes after the initial copy, keywords and categories are not
+synchronized; EWS mail is one-way only. EWS mail sources do not currently read categories or
+Answered state. EWS-specific properties that have no Graph/vCard/iCalendar equivalent are not copied.
+The HTTP adapter is shared process-wide, but insecure TLS applies only to configured origins. NTLM has
+not been tested against a real Exchange server.
 
 ## Google Takeout mail (mbox)
 

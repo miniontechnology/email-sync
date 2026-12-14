@@ -33,6 +33,7 @@ from emailsync.config import Settings, load_settings
 from emailsync.connectors.dav import DavClient
 from emailsync.crypto import SecretBox
 from emailsync.dav.collections import collection_rows
+from emailsync.dav.ews_dest import EwsCalendarsDestination, EwsContactsDestination
 from emailsync.dav.ews_source import EwsDavSource
 from emailsync.dav.graph_dest import GraphCalendarsDestination, GraphContactsDestination
 from emailsync.dav.graph_source import GraphSource
@@ -610,7 +611,7 @@ def _inherit_mail_settings(endpoint, mail_endpoint=None, inherit_credentials=Tru
     admin_mode = (account or {}).get("config", {}).get("admin_mode", "")
     if (
         mail_endpoint
-        and endpoint.type in ("carddav", "caldav", "jmap", "graph")
+        and endpoint.type in ("carddav", "caldav", "jmap", "graph", "ews")
         and endpoint.account_id
         and endpoint.account_id == mail_endpoint.account_id
         and not endpoint.act_as
@@ -1590,6 +1591,16 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                     ]
                 finally:
                     dest.close()
+            elif endpoint.type == "ews" and side == "dest" and kind in ("contacts", "calendars"):
+                destination_class = EwsContactsDestination if kind == "contacts" else EwsCalendarsDestination
+                dest = destination_class(endpoint, kind)
+                try:
+                    dest.connect()
+                    folders = [
+                        {"source": item["displayname"], "target": item["href"]} for item in dest.collections
+                    ]
+                finally:
+                    dest.close()
             elif endpoint.type == "ews" and side == "dest" and kind == "mail":
                 dest = make_dest(endpoint, options)
                 try:
@@ -1870,6 +1881,20 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                             dest.close()
 
                     dest_collections = await asyncio.to_thread(discover_graph_collections)
+                elif dest_endpoint.type == "ews" and kind in ("contacts", "calendars"):
+
+                    def discover_ews_collections():
+                        destination_class = (
+                            EwsContactsDestination if kind == "contacts" else EwsCalendarsDestination
+                        )
+                        dest = destination_class(dest_endpoint, kind)
+                        try:
+                            dest.connect()
+                            return [item["displayname"] for item in dest.collections]
+                        finally:
+                            dest.close()
+
+                    dest_collections = await asyncio.to_thread(discover_ews_collections)
                 elif dest_endpoint.type == expected_source_type:
 
                     def discover_dav_collections():
@@ -1884,7 +1909,7 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                 else:
                     dest_detail = (
                         f"Destination must be {expected_source_type.upper()}, JMAP or "
-                        "Microsoft 365 / Outlook."
+                        "Microsoft 365 / Outlook or Exchange Web Services."
                     )
             except Exception as exc:
                 dest_detail = str(exc)

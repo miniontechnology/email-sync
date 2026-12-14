@@ -156,19 +156,27 @@ document.addEventListener("DOMContentLoaded", () => {
     select.addEventListener("change", () => updateEndpoint(select.name.replace(/_account_id$/, "")));
     updateEndpoint(select.name.replace(/_account_id$/, ""));
   });
-  const mailSourceType = document.querySelector('[name="mail_source_type"]');
-  const mailDestType = document.querySelector('[name="mail_dest_type"]');
   const twoWayInput = document.querySelector('[name="two_way"]');
   const updateTwoWayAvailability = () => {
-    if (!mailSourceType || !mailDestType || !twoWayInput) return;
-    const unsupported = mailSourceType.value === "ews" || mailDestType.value === "ews";
-    if (unsupported) twoWayInput.checked = false;
-    twoWayInput.disabled = unsupported;
+    if (!twoWayInput) return;
+    const endpointType = prefix =>
+      document.querySelector(`[name="${prefix}_type"]`)?.value || "none";
+    const pairs = [
+      ["mail_source", "mail_dest", ["imap", "gmail"], ["imap", "jmap"]],
+      ["contacts_source", "contacts_dest", ["carddav"], ["carddav"]],
+      ["calendars_source", "calendars_dest", ["caldav"], ["caldav"]]
+    ];
+    const available = pairs.some(([source, dest, sourceTypes, destTypes]) =>
+      sourceTypes.includes(endpointType(source)) && destTypes.includes(endpointType(dest))
+    );
+    if (!available) twoWayInput.checked = false;
+    twoWayInput.disabled = !available;
     const field = twoWayInput.closest(".check-field");
-    if (field) field.hidden = unsupported;
+    if (field) field.hidden = !available;
   };
-  mailSourceType?.addEventListener("change", updateTwoWayAvailability);
-  mailDestType?.addEventListener("change", updateTwoWayAvailability);
+  document.querySelectorAll('[name$="_source_type"], [name$="_dest_type"]').forEach(select => {
+    select.addEventListener("change", updateTwoWayAvailability);
+  });
   updateTwoWayAvailability();
 
   document.querySelectorAll("[data-import-files]").forEach(block => {
