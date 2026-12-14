@@ -130,13 +130,17 @@ def make_ews_account(endpoint):
         auth_type=auth_type,
         retry_policy=FailFast(),
     )
-    try:
-        cached_protocol, _cached_at = Protocol[config]
-    except KeyError:
-        pass
-    else:
-        if isinstance(cached_protocol, Exception) or cached_protocol.auth_type != auth_type:
-            del Protocol[config]
+    with Protocol._protocol_cache_lock:
+        try:
+            cached_protocol, _cached_at = Protocol[config]
+        except KeyError:
+            pass
+        else:
+            if isinstance(cached_protocol, Exception) or cached_protocol.auth_type != auth_type:
+                try:
+                    del Protocol[config]
+                except KeyError:
+                    pass
     return Account(
         primary_smtp_address=mailbox,
         config=config,

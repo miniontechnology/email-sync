@@ -1,5 +1,6 @@
 import datetime as dt
 import logging
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -348,6 +349,8 @@ def test_make_ews_account_uses_login_username_auth_type_and_optional_access_type
             captured["configuration"] = self
 
     class EmptyProtocolCache:
+        _protocol_cache_lock = threading.Lock()
+
         def __getitem__(self, _config):
             raise KeyError
 
@@ -475,6 +478,7 @@ def test_make_ews_account_invalidates_cached_protocol_with_stale_auth_type(
         def __init__(self, cached):
             self.cached = cached
             self.deleted = []
+            self._protocol_cache_lock = threading.Lock()
 
         def __getitem__(self, config):
             return self.cached, None
@@ -502,3 +506,41 @@ def test_make_ews_account_invalidates_cached_protocol_with_stale_auth_type(
 
     assert bool(cache.deleted) is should_delete
     assert result["config"].auth_type == ews.BASIC
+
+
+def test_make_ews_account_handles_cached_protocol_deleted_concurrently(monkeypatch):
+    monkeypatch.setattr(ews, "_ews_protocol_refcounts", {}, raising=False)
+
+    class FakeProtocolCache:
+        _protocol_cache_lock = threading.Lock()
+
+        def __init__(self):
+            self.delete_calls = 0
+
+        def __getitem__(self, _config):
+            assert self._protocol_cache_lock.locked()
+            return SimpleNamespace(auth_type=ews.NTLM), None
+
+        def __delitem__(self, _config):
+            assert self._protocol_cache_lock.locked()
+            self.delete_calls += 1
+            raise KeyError
+
+    cache = FakeProtocolCache()
+    monkeypatch.setattr(ews, "Protocol", cache)
+    monkeypatch.setattr(ews, "Configuration", lambda **kwargs: SimpleNamespace(**kwargs))
+    monkeypatch.setattr(ews, "Credentials", lambda **kwargs: object())
+    monkeypatch.setattr(ews, "FailFast", lambda: "fail-fast")
+    monkeypatch.setattr(ews, "Account", lambda **kwargs: kwargs)
+    endpoint = Endpoint(
+        "ews",
+        url="https://mail.example.test/EWS/Exchange.asmx",
+        username="alice@example.test",
+        password="password",
+        ews_auth="basic",
+    )
+
+    ews.make_ews_account(endpoint)
+    ews.make_ews_account(endpoint)
+
+    assert cache.delete_calls == 2
