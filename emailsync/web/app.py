@@ -261,10 +261,12 @@ def _config_to_values(public_config, import_dir=None):
         "two_way",
         "notify",
         "graph_contact_photos",
+        "graph_event_attachments",
     ):
         if getattr(options, field):
             values[field] = "on"
     values["graph_contact_photos"] = "on" if options.graph_contact_photos else ""
+    values["graph_event_attachments"] = "on" if options.graph_event_attachments else ""
     return values
 
 
@@ -463,6 +465,7 @@ def _safe_form_values(form):
                 {"path": str(path), "name": Path(str(path)).name} for path in kept
             ]
     values["graph_contact_photos"] = "on" if form.get("graph_contact_photos") else ""
+    values["graph_event_attachments"] = "on" if form.get("graph_event_attachments") else ""
     return values
 
 
@@ -681,6 +684,13 @@ async def _build_config(
             bool(form.get("graph_contact_photos"))
             if form.get("graph_contact_photos_present")
             else previous_config.options.graph_contact_photos
+            if previous_config
+            else True
+        ),
+        graph_event_attachments=(
+            bool(form.get("graph_event_attachments"))
+            if form.get("graph_event_attachments_present")
+            else previous_config.options.graph_event_attachments
             if previous_config
             else True
         ),

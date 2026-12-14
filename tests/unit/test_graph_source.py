@@ -718,6 +718,35 @@ def test_graph_source_downloads_only_eligible_event_attachments_and_warns(caplog
         source.close()
 
 
+def test_graph_source_event_attachments_option_disables_downloads():
+    event = {**_calendar_event("event-1", "event-uid", "Subject", "singleInstance"), "hasAttachments": True}
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        if request.url.path == "/v1.0/me/calendars":
+            return _response(request, {"value": [{"id": "calendar-1", "name": "Personal"}]})
+        if request.url.path == "/v1.0/me/calendars/calendar-1/events":
+            return _response(request, {"value": [event]})
+        if "/attachments" in request.url.path:
+            raise AssertionError("attachments must not be requested when disabled")
+        return _response(request, {})
+
+    source = GraphSource(
+        _endpoint(),
+        "calendars",
+        transport=httpx.MockTransport(handler),
+        graph_event_attachments=False,
+    ).connect()
+    try:
+        [scope] = source.scopes()
+        [item] = list(source.items(scope))
+        assert ics_to_graph_event(item.data)[3] == []
+        assert not any("/attachments" in request.url.path for request in requests)
+    finally:
+        source.close()
+
+
 def test_graph_source_writes_are_read_only():
     source = GraphSource(_endpoint(), "contacts")
     for method, args in (
@@ -734,9 +763,14 @@ def test_graph_source_writes_are_read_only():
 
 
 def test_graph_source_factory_passes_photo_option():
-    source = _make_source(_endpoint(), "contacts", Options(graph_contact_photos=False))
+    source = _make_source(
+        _endpoint(),
+        "contacts",
+        Options(graph_contact_photos=False, graph_event_attachments=False),
+    )
 
     assert source.graph_contact_photos is False
+    assert source.graph_event_attachments is False
 
 
 def _job_config(kind, source, options=None):
@@ -887,11 +921,12 @@ def test_graph_source_pipeline_copies_and_resumes_contacts_and_recurring_events(
     transport = httpx.MockTransport(handler)
     monkeypatch.setattr(
         "emailsync.dav.pipeline.GraphSource",
-        lambda endpoint, kind, graph_contact_photos=True: GraphSource(
+        lambda endpoint, kind, graph_contact_photos=True, graph_event_attachments=True: GraphSource(
             endpoint,
             kind,
             transport=transport,
             graph_contact_photos=graph_contact_photos,
+            graph_event_attachments=graph_event_attachments,
         ),
     )
 

@@ -111,6 +111,7 @@ class Options:
     notify: bool = True
     dav_match_fingerprint: bool = True
     graph_contact_photos: bool = True
+    graph_event_attachments: bool = True
     two_way: bool = False
     max_deletions: int = 50
     max_deletion_percent: int = 10

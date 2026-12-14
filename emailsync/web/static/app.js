@@ -66,6 +66,10 @@ document.addEventListener("DOMContentLoaded", () => {
     const type = select.value;
     const photoOption = fields.closest(".endpoint-card")?.querySelector("[data-graph-contact-photos]");
     if (photoOption) photoOption.hidden = type !== "graph";
+    const eventAttachmentOption = fields
+      .closest(".endpoint-card")
+      ?.querySelector("[data-graph-event-attachments]");
+    if (eventAttachmentOption) eventAttachmentOption.hidden = type !== "graph";
     const account = document.querySelector(`[name="${prefix}_account_id"]`);
     const accountField = account?.closest(".field");
     if (type === "mbox" && account) account.value = "";

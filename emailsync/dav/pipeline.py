@@ -45,6 +45,7 @@ def _make_source(endpoint, kind, options=None):
             endpoint,
             kind,
             graph_contact_photos=options.graph_contact_photos if options is not None else True,
+            graph_event_attachments=options.graph_event_attachments if options is not None else True,
         )
     return DavSource(endpoint, kind)
 

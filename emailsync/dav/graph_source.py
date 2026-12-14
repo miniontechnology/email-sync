@@ -38,13 +38,16 @@ def _unique_scopes(entries):
 
 
 class GraphSource:
-    def __init__(self, endpoint, kind, transport=None, graph_contact_photos=True):
+    def __init__(
+        self, endpoint, kind, transport=None, graph_contact_photos=True, graph_event_attachments=True
+    ):
         if kind not in ("contacts", "calendars"):
             raise ValueError("kind must be contacts or calendars")
         self.endpoint = endpoint
         self.kind = kind
         self.transport = transport
         self.graph_contact_photos = graph_contact_photos
+        self.graph_event_attachments = graph_event_attachments
         self.client = None
         self.user_path = f"/users/{quote(endpoint.act_as, safe='@')}" if endpoint.act_as else "/me"
 
@@ -185,11 +188,10 @@ class GraphSource:
                 master = detail
                 exceptions = detail.get("exceptionOccurrences") or ()
                 cancelled = detail.get("cancelledOccurrences") or ()
-            attachments = fetch_event_attachments(
-                self.client,
-                self.user_path,
-                master,
-                MAX_ATTACHMENT_BYTES,
+            attachments = (
+                fetch_event_attachments(self.client, self.user_path, master, MAX_ATTACHMENT_BYTES)
+                if self.graph_event_attachments
+                else []
             )
             data = event_to_ics(
                 master,

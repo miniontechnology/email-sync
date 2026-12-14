@@ -95,6 +95,10 @@
         <input type="hidden" name="graph_contact_photos_present" value="1">
         <label class="check-field" data-graph-contact-photos {% if selected_type != "graph" %}hidden{% endif %}><input type="checkbox" name="graph_contact_photos" {% if values.get('graph_contact_photos', True) %}checked{% endif %}><span>Copy contact photos (one extra request per contact)</span></label>
         {% endif %}
+        {% if kind == "calendars" and side == "source" %}
+        <input type="hidden" name="graph_event_attachments_present" value="1">
+        <label class="check-field" data-graph-event-attachments {% if selected_type != "graph" %}hidden{% endif %}><input type="checkbox" name="graph_event_attachments" {% if values.get('graph_event_attachments', True) %}checked{% endif %}><span>Copy event attachments (downloads each attachment on every run)</span></label>
+        {% endif %}
         <div class="test-result" aria-live="polite"></div>
       </fieldset>
       {% endfor %}
