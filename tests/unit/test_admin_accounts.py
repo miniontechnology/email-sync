@@ -236,6 +236,7 @@ def test_edit_values_restore_act_as_and_mail_settings_inherit_it():
     mail = Endpoint("imap", account_id=8, act_as="source@example.test")
     same_account = Endpoint("carddav", account_id=8)
     graph_account = Endpoint("graph", account_id=8)
+    delegated_graph_account = Endpoint("graph", account_id=8)
     different_account = Endpoint("carddav", account_id=9)
     admin_accounts = {8: {"config": {"admin_mode": "stalwart"}}}
     delegated_accounts = {8: {"config": {"type": "microsoft", "auth_method": "oauth", "admin_mode": ""}}}
@@ -246,7 +247,7 @@ def test_edit_values_restore_act_as_and_mail_settings_inherit_it():
     assert _inherit_mail_settings(graph_account, mail, accounts=admin_accounts).act_as == (
         "source@example.test"
     )
-    assert _inherit_mail_settings(graph_account, mail, accounts=delegated_accounts).act_as == ""
+    assert _inherit_mail_settings(delegated_graph_account, mail, accounts=delegated_accounts).act_as == ""
     assert _inherit_mail_settings(different_account, mail, accounts=admin_accounts).act_as == ""
 
 
