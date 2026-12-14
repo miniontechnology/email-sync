@@ -155,15 +155,26 @@ Nested contact folders are migrated as address books named with their ancestor p
 After upgrading, the first run of an existing Microsoft → CardDAV/JMAP contacts job rewrites each
 contact once to add profession, IM addresses, and email display names.
 Only three email addresses are written to Microsoft contacts; overflow email addresses, extra URLs
-and IM addresses, and yearless birthdays are preserved in personal notes. Contact photos are not
-copied. For calendar destinations, attendees and the organizer are written into the event
-description because sending a Graph event with attendees sends invitations; Email Sync never sends
-the Graph `attendees` property. Unsupported repeat rules and tasks/journal entries fail clearly
-rather than being flattened. Plain monthly or yearly repeats on days 29–31 may move to the last day
-of shorter months in Outlook; Email Sync logs a warning when importing them. Floating event times
-are treated as UTC. A changed recurring event is recreated instead of patched in place. Event
-attachments are not copied, and Teams meeting settings are not copied; the meeting join link is
-added to the event description.
+and IM addresses, and yearless birthdays are preserved in personal notes. Contact photos are copied
+in both directions; Graph destinations upload photos up to 4 MiB and skip larger ones. The Graph
+contacts source's **Copy contact photos (one extra request per contact)** option is on by default
+and can be disabled per job.
+
+Binary file attachments are copied with Graph calendar events in both directions. Graph sources
+skip inline and non-file attachments and files larger than 25 MiB. Graph destinations use a
+single-request upload below 3 MiB and upload sessions for files from 3 MiB through 150 MiB; larger
+files are skipped. URI attachments are not uploaded as files; their URLs are kept in the event
+description. After upgrading, existing Microsoft-source jobs that now include photos or attachments
+rewrite affected contacts or events once to include the newly copied data; subsequent runs are
+stable.
+
+For calendar destinations, attendees and the organizer are written into the event description
+because sending a Graph event with attendees sends invitations; Email Sync never sends the Graph
+`attendees` property. Unsupported repeat rules and tasks/journal entries fail clearly rather than
+being flattened. Plain monthly or yearly repeats on days 29–31 may move to the last day of shorter
+months in Outlook; Email Sync logs a warning when importing them. Floating event times are treated
+as UTC. A changed recurring event is recreated instead of patched in place. Teams meeting settings
+are not copied; the meeting join link is added to the event description.
 
 ## Microsoft 365 app-only access
 

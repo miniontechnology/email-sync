@@ -260,9 +260,11 @@ def _config_to_values(public_config, import_dir=None):
         "update_changed_items",
         "two_way",
         "notify",
+        "graph_contact_photos",
     ):
         if getattr(options, field):
             values[field] = "on"
+    values["graph_contact_photos"] = "on" if options.graph_contact_photos else ""
     return values
 
 
@@ -460,6 +462,7 @@ def _safe_form_values(form):
             values["mail_source_kept_files"] = [
                 {"path": str(path), "name": Path(str(path)).name} for path in kept
             ]
+    values["graph_contact_photos"] = "on" if form.get("graph_contact_photos") else ""
     return values
 
 
@@ -674,6 +677,13 @@ async def _build_config(
         sync_interval_minutes=sync_interval_minutes,
         full_check_hours=int(form.get("full_check_hours") or 24),
         notify=bool(form.get("notify")),
+        graph_contact_photos=(
+            bool(form.get("graph_contact_photos"))
+            if form.get("graph_contact_photos_present")
+            else previous_config.options.graph_contact_photos
+            if previous_config
+            else True
+        ),
         two_way=bool(form.get("two_way")),
         max_deletions=int(form.get("max_deletions") or 50),
         max_deletion_percent=int(form.get("max_deletion_percent") or 10),

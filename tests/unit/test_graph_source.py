@@ -5,7 +5,9 @@ import pytest
 
 from emailsync import db
 from emailsync.connectors.graph import GraphClient
+from emailsync.dav.graph_convert import ics_to_graph_event
 from emailsync.dav.graph_source import EVENT_FIELDS, GraphSource
+from emailsync.dav.pipeline import _make_source
 from emailsync.errors import AuthError, PermanentError, ThrottledError, TransientError
 from emailsync.jobs.control import RunControl
 from emailsync.options import Endpoint, JobConfig, Options
@@ -134,6 +136,66 @@ def test_graph_contact_scopes_sort_deduplicate_and_page_items():
         )
         assert parse_qs(first_contacts_page.url.query.decode())["$top"] == ["100"]
         assert all(request.headers["Authorization"] == "Bearer graph-token" for request in requests)
+    finally:
+        source.close()
+
+
+def test_graph_source_emits_contact_photo_as_folded_vcard():
+    contact = {"id": "person", "changeKey": "v1", "displayName": "Person"}
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        if request.url.path.endswith("/photo/$value"):
+            return httpx.Response(
+                200,
+                content=b"photo bytes",
+                headers={"Content-Type": "image/png"},
+                request=request,
+            )
+        if request.url.path == "/v1.0/me/contacts":
+            return _response(request, {"value": [contact]})
+        return _response(request, {"value": []})
+
+    source = GraphSource(_endpoint(), "contacts", transport=httpx.MockTransport(handler)).connect()
+    try:
+        item = list(source.items(source.scopes()[0]))[0]
+        assert b"PHOTO;ENCODING=b;TYPE=PNG:cGhvdG8gYnl0ZXM=" in item.data
+        assert sum(request.url.path.endswith("/photo/$value") for request in requests) == 1
+    finally:
+        source.close()
+
+
+def test_graph_source_skips_missing_contact_photos_and_honors_option():
+    contact = {"id": "person", "changeKey": "v1", "displayName": "Person"}
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        if request.url.path.endswith("/photo/$value"):
+            return _response(request, {"error": {"message": "No photo"}}, status=404)
+        if request.url.path == "/v1.0/me/contacts":
+            return _response(request, {"value": [contact]})
+        return _response(request, {"value": []})
+
+    source = GraphSource(_endpoint(), "contacts", transport=httpx.MockTransport(handler)).connect()
+    try:
+        item = list(source.items(source.scopes()[0]))[0]
+        assert b"PHOTO" not in item.data
+    finally:
+        source.close()
+
+    requests.clear()
+    source = GraphSource(
+        _endpoint(),
+        "contacts",
+        transport=httpx.MockTransport(handler),
+        graph_contact_photos=False,
+    ).connect()
+    try:
+        item = list(source.items(source.scopes()[0]))[0]
+        assert b"PHOTO" not in item.data
+        assert not any(request.url.path.endswith("/photo/$value") for request in requests)
     finally:
         source.close()
 
@@ -422,6 +484,85 @@ def test_graph_client_requires_token_provider():
         GraphClient(endpoint)
 
 
+def test_graph_client_transfers_binary_data_and_handles_missing_bytes():
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        if request.method == "GET":
+            if request.url.path.endswith("/missing/$value"):
+                return _response(request, {}, status=404)
+            return httpx.Response(
+                200,
+                content=b"photo",
+                headers={"Content-Type": "image/png"},
+                request=request,
+            )
+        assert request.method == "PUT"
+        assert request.content == b"photo"
+        assert request.headers["Content-Type"] == "image/png"
+        return httpx.Response(204, request=request)
+
+    client = GraphClient(_endpoint(), transport=httpx.MockTransport(handler))
+    try:
+        assert client.get_bytes("/me/contacts/one/photo/$value") == (b"photo", "image/png")
+        assert client.get_bytes("/me/contacts/missing/$value") is None
+        assert client.put_bytes("/me/contacts/one/photo/$value", b"photo", "image/png") == {}
+        assert [request.method for request in requests] == ["GET", "GET", "PUT"]
+    finally:
+        client.close()
+
+
+def test_graph_client_upload_session_retries_unauthenticated_chunks():
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        if len(requests) == 1:
+            return _response(request, {"error": {"message": "Temporary"}}, status=503)
+        return httpx.Response(202, request=request)
+
+    client = GraphClient(_endpoint(), transport=httpx.MockTransport(handler))
+    try:
+        client.upload_session_put("https://upload.example/chunk", b"abcd", 8, 12)
+        assert len(requests) == 2
+        for request in requests:
+            assert "authorization" not in request.headers
+            assert request.headers["Content-Range"] == "bytes 8-11/12"
+            assert request.headers["Content-Length"] == "4"
+            assert request.content == b"abcd"
+    finally:
+        client.close()
+
+
+def test_graph_client_upload_session_retries_timeouts_and_rejects_4xx():
+    attempts = 0
+
+    def timeout_once(request):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise httpx.ReadTimeout("timed out", request=request)
+        return httpx.Response(200, request=request)
+
+    client = GraphClient(_endpoint(), transport=httpx.MockTransport(timeout_once))
+    try:
+        client.upload_session_put("https://upload.example/chunk", b"data", 0, 4)
+        assert attempts == 2
+    finally:
+        client.close()
+
+    def bad_request(request):
+        return _response(request, {"error": {"message": "Bad chunk"}}, status=400)
+
+    client = GraphClient(_endpoint(), transport=httpx.MockTransport(bad_request))
+    try:
+        with pytest.raises(PermanentError, match="HTTP 400"):
+            client.upload_session_put("https://upload.example/chunk", b"data", 0, 4)
+    finally:
+        client.close()
+
+
 def _calendar_event(event_id, uid, subject, event_type):
     return {
         "id": event_id,
@@ -497,8 +638,82 @@ def test_graph_calendar_expands_only_series_masters_and_requests_event_fields():
         detail_requests = [request for request in requests if request.url.path == "/v1.0/me/events/series-1"]
         assert len(detail_requests) == 1
         assert all(request.url.path != "/v1.0/me/events/single-1" for request in requests)
+        assert not any("/attachments" in request.url.path for request in requests)
         assert b"RECURRENCE-ID" in items[0].data
         assert b"EXDATE" in items[0].data
+    finally:
+        source.close()
+
+
+def test_graph_source_downloads_only_eligible_event_attachments_and_warns(caplog):
+    event = {**_calendar_event("event-1", "event-uid", "Subject", "singleInstance"), "hasAttachments": True}
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        path = request.url.path
+        if path == "/v1.0/me/calendars":
+            return _response(request, {"value": [{"id": "calendar-1", "name": "Personal"}]})
+        if path == "/v1.0/me/calendars/calendar-1/events":
+            return _response(request, {"value": [event]})
+        if path == "/v1.0/me/events/event-1/attachments":
+            return _response(
+                request,
+                {
+                    "value": [
+                        {
+                            "id": "good",
+                            "name": "agenda.txt",
+                            "@odata.type": "#microsoft.graph.fileAttachment",
+                            "contentType": "text/plain",
+                            "size": 3,
+                        },
+                        {
+                            "id": "inline",
+                            "name": "inline.png",
+                            "@odata.type": "#microsoft.graph.fileAttachment",
+                            "isInline": True,
+                            "size": 3,
+                        },
+                        {
+                            "id": "item",
+                            "name": "item",
+                            "@odata.type": "#microsoft.graph.itemAttachment",
+                            "size": 3,
+                        },
+                        {
+                            "id": "large",
+                            "name": "large.bin",
+                            "@odata.type": "#microsoft.graph.fileAttachment",
+                            "size": 25 * 1024 * 1024 + 1,
+                        },
+                    ]
+                },
+            )
+        if path == "/v1.0/me/events/event-1/attachments/good":
+            return _response(
+                request,
+                {"name": "agenda.txt", "contentType": "text/plain", "contentBytes": "YWJj"},
+            )
+        return _response(request, {})
+
+    source = GraphSource(_endpoint(), "calendars", transport=httpx.MockTransport(handler)).connect()
+    try:
+        [scope] = source.scopes()
+        with caplog.at_level("WARNING"):
+            [item] = list(source.items(scope))
+        assert ics_to_graph_event(item.data)[3] == [("agenda.txt", "text/plain", b"abc")]
+        assert "Subject (event-1)" in caplog.text
+        assert "inline attachments are not copied" in caplog.text
+        assert "only file attachments are copied" in caplog.text
+        assert "25 MiB limit" in caplog.text
+        attachment_paths = [
+            request.url.path for request in requests if "/events/event-1/attachments" in request.url.path
+        ]
+        assert attachment_paths == [
+            "/v1.0/me/events/event-1/attachments",
+            "/v1.0/me/events/event-1/attachments/good",
+        ]
     finally:
         source.close()
 
@@ -516,6 +731,12 @@ def test_graph_source_writes_are_read_only():
             match="Microsoft 365 / Outlook contacts and calendars are read-only in Email Sync",
         ):
             method(*args)
+
+
+def test_graph_source_factory_passes_photo_option():
+    source = _make_source(_endpoint(), "contacts", Options(graph_contact_photos=False))
+
+    assert source.graph_contact_photos is False
 
 
 def _job_config(kind, source, options=None):
@@ -666,7 +887,12 @@ def test_graph_source_pipeline_copies_and_resumes_contacts_and_recurring_events(
     transport = httpx.MockTransport(handler)
     monkeypatch.setattr(
         "emailsync.dav.pipeline.GraphSource",
-        lambda endpoint, kind: GraphSource(endpoint, kind, transport=transport),
+        lambda endpoint, kind, graph_contact_photos=True: GraphSource(
+            endpoint,
+            kind,
+            transport=transport,
+            graph_contact_photos=graph_contact_photos,
+        ),
     )
 
     for kind, db_name in (("contacts", "contacts.db"), ("calendars", "calendars.db")):

@@ -39,9 +39,13 @@ def _write_baseline(fingerprint, digest):
     return json.dumps({"fp": fingerprint, "hash": digest}, sort_keys=True)
 
 
-def _make_source(endpoint, kind):
+def _make_source(endpoint, kind, options=None):
     if endpoint.type == "graph":
-        return GraphSource(endpoint, kind)
+        return GraphSource(
+            endpoint,
+            kind,
+            graph_contact_photos=options.graph_contact_photos if options is not None else True,
+        )
     return DavSource(endpoint, kind)
 
 
@@ -196,7 +200,7 @@ class DavMigration:
         self.config = config
         self.control = control
         self.log = log or (lambda level, message: store.add_event(job_id, level, message))
-        self.source_factory = source_factory or _make_source
+        self.source_factory = source_factory
         self.dest_factory = dest_factory or _make_dest
         self.options = config.options
         self.progress = _DavProgress(store, job_id, kind)
@@ -553,7 +557,12 @@ class DavMigration:
         self._two_way_baseline = self.store.get_task_baseline(self.job_id, self.kind) is not None
         self._two_way_paused = False
         self._two_way_ambiguous_keys = set()
-        source = self.source_factory(self.config.endpoints[self.kind]["source"], self.kind)
+        source_endpoint = self.config.endpoints[self.kind]["source"]
+        source = (
+            self.source_factory(source_endpoint, self.kind)
+            if self.source_factory is not None
+            else _make_source(source_endpoint, self.kind, self.options)
+        )
         self.dest = self.dest_factory(self.config.endpoints[self.kind]["dest"], self.kind)
         executor = None
         try:

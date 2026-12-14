@@ -1,19 +1,25 @@
 """Read-only Microsoft Graph contacts and calendar sources."""
 
+import logging
+from base64 import b64encode
 from urllib.parse import quote
 
 from emailsync.connectors.graph import GraphClient, GraphForbiddenError, GraphNotFoundError
-from emailsync.dav.graph_convert import contact_to_vcard, event_to_ics
+from emailsync.dav.graph_attachments import fetch_event_attachments
+from emailsync.dav.graph_convert import _fold_line, contact_to_vcard, event_to_ics
 from emailsync.dav.graph_folders import contact_folder_entries
 from emailsync.dav.source import DavScope, _decode_objects
 from emailsync.errors import PermanentError
 
+logger = logging.getLogger(__name__)
+
 EVENT_FIELDS = (
     "id,iCalUId,subject,body,start,end,originalStartTimeZone,originalEndTimeZone,isAllDay,"
     "location,attendees,organizer,recurrence,type,seriesMasterId,isCancelled,showAs,sensitivity,"
-    "categories,isReminderOn,reminderMinutesBeforeStart,createdDateTime,lastModifiedDateTime,"
-    "originalStart,occurrenceId,onlineMeeting,changeKey"
+    "categories,hasAttachments,isReminderOn,reminderMinutesBeforeStart,createdDateTime,"
+    "lastModifiedDateTime,originalStart,occurrenceId,onlineMeeting,changeKey"
 )
+MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
 EVENT_HEADERS = {"Prefer": 'outlook.body-content-type="text"'}
 READ_ONLY = "Microsoft 365 / Outlook contacts and calendars are read-only in Email Sync."
 
@@ -32,12 +38,13 @@ def _unique_scopes(entries):
 
 
 class GraphSource:
-    def __init__(self, endpoint, kind, transport=None):
+    def __init__(self, endpoint, kind, transport=None, graph_contact_photos=True):
         if kind not in ("contacts", "calendars"):
             raise ValueError("kind must be contacts or calendars")
         self.endpoint = endpoint
         self.kind = kind
         self.transport = transport
+        self.graph_contact_photos = graph_contact_photos
         self.client = None
         self.user_path = f"/users/{quote(endpoint.act_as, safe='@')}" if endpoint.act_as else "/me"
 
@@ -124,7 +131,32 @@ class GraphSource:
         if self.kind == "contacts":
             items = []
             for contact in self.client.iter_values(scope.collection["href"], {"$top": 100}):
-                decoded = list(_decode_objects(contact_to_vcard(contact), "contacts"))
+                vcard = contact_to_vcard(contact)
+                if self.graph_contact_photos and contact.get("id"):
+                    photo = self.client.get_bytes(
+                        f"{self.user_path}/contacts/{quote(str(contact['id']), safe='')}/photo/$value"
+                    )
+                    if photo is not None:
+                        photo_bytes, content_type = photo
+                        media_type = str(content_type or "image/jpeg").split(";", 1)[0].strip().lower()
+                        if (
+                            not media_type
+                            or media_type.startswith("image/")
+                            or media_type == "application/octet-stream"
+                        ):
+                            photo_type = (
+                                media_type.split("/", 1)[-1].upper()
+                                if media_type.startswith("image/")
+                                else "JPEG"
+                            )
+                            photo_line = (
+                                f"PHOTO;ENCODING=b;TYPE={photo_type}:{b64encode(photo_bytes).decode('ascii')}"
+                            )
+                            vcard = vcard.replace(
+                                "END:VCARD\r\n",
+                                f"{_fold_line(photo_line)}\r\nEND:VCARD\r\n",
+                            )
+                decoded = list(_decode_objects(vcard, "contacts"))
                 for item in decoded:
                     item.ref = str(contact.get("id") or "")
                     item.etag = contact.get("changeKey")
@@ -153,7 +185,18 @@ class GraphSource:
                 master = detail
                 exceptions = detail.get("exceptionOccurrences") or ()
                 cancelled = detail.get("cancelledOccurrences") or ()
-            data = event_to_ics(master, exceptions=exceptions, cancelled=cancelled)
+            attachments = fetch_event_attachments(
+                self.client,
+                self.user_path,
+                master,
+                MAX_ATTACHMENT_BYTES,
+            )
+            data = event_to_ics(
+                master,
+                exceptions=exceptions,
+                cancelled=cancelled,
+                attachments=attachments,
+            )
             decoded = list(_decode_objects(data, "calendars"))
             if len(decoded) != 1:
                 raise PermanentError("Microsoft Graph event conversion did not produce exactly one event.")
