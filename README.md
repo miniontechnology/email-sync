@@ -186,7 +186,7 @@ Microsoft 365 app-only access uses client credentials and requires a specific te
 `common`, `organizations`, and `consumers` cannot be used:
 
 1. Register a single-tenant app in Microsoft Entra and copy its application (client) ID and tenant
-   ID or verified domain. Create a client secret and keep it private.
+   ID or verified domain. Choose a client secret or certificate credential in Email Sync.
 2. Add the **IMAP.AccessAsApp** application permission under **Office 365 Exchange Online**, and
    **Contacts.Read** and **Calendars.Read** application permissions under **Microsoft Graph** for
    sources. For destination use, also add **Contacts.ReadWrite** and **Calendars.ReadWrite**. Grant
@@ -200,10 +200,14 @@ Microsoft 365 app-only access uses client credentials and requires a specific te
    Add-MailboxPermission -Identity <mailbox> -User <service principal ID> -AccessRights FullAccess
    ```
 
-4. In Email Sync, add **Microsoft 365 (app-only)** with the tenant, app client ID, and client
-   secret. Select it for IMAP or a Microsoft Graph contacts/calendar source or destination,
-   then enter each target user's address in **Act as mailbox**. For multiple users, use **Bulk
-   create**.
+4. In Email Sync, add **Microsoft 365 (app-only)** with the tenant and app client ID. For a client
+   secret credential, paste the secret. For a certificate credential, generate a one- or two-year
+   certificate or upload a matching RSA private key and certificate PEM. Download the `.cer` from
+   the saved account, then in Entra go to **App registrations → your app → Certificates & secrets
+   → Certificates → Upload certificate** and upload it. Renew the certificate in Email Sync and
+   Entra before it expires. Select the account for IMAP or a Microsoft Graph contacts/calendar
+   source or destination, then enter each target user's address in **Act as mailbox**. For multiple
+   users, use **Bulk create**.
 
 Microsoft Graph application permissions granted in Entra reach every mailbox in the tenant. To
 limit access to selected mailboxes, do not grant `Contacts.Read`, `Calendars.Read`,
@@ -214,8 +218,8 @@ management scope. Entra grants are unscoped and override any RBAC scope.
 
 For Graph contacts and calendars, **Act as mailbox** must be the user's sign-in name (UPN) or
 object ID; either can differ from their email address. Contacts and calendars remain one-way
-migrations. Client secrets expire; replace the secret on the account page when rotated. Email Sync
-stores it encrypted and never renders it back.
+migrations. Client secrets expire; replace the secret on the account page when rotated. Certificate
+private keys are stored encrypted and never rendered back.
 
 ## Google Takeout mail (mbox)
 

@@ -8,7 +8,7 @@
 <div class="job-list">
 {% for account in accounts %}
   <a class="job-card" href="/accounts/{{ account.id }}">
-    <div class="job-card-main"><div class="job-title-row"><h2>{{ account.name }}</h2><span class="badge badge-{{ 'completed' if account.has_service_account_key or account.has_app_client_secret or account.signed_in else 'queued' }}">{% if account.type == 'google_workspace' %}Service account key saved{% elif account.type == 'microsoft_app' %}App secret saved{% else %}{{ 'Signed in' if account.signed_in else account.auth_method }}{% endif %}</span></div>
+    <div class="job-card-main"><div class="job-title-row"><h2>{{ account.name }}</h2>{% if account.type == 'microsoft_app' and account.app_credential == 'certificate' %}<span class="badge badge-{{ account.app_certificate_badge }}">Certificate expires {{ account.app_certificate_expires_date or 'unknown' }}</span>{% else %}<span class="badge badge-{{ 'completed' if account.has_service_account_key or account.has_app_client_secret or account.signed_in else 'queued' }}">{% if account.type == 'google_workspace' %}Service account key saved{% elif account.type == 'microsoft_app' %}App secret saved{% else %}{{ 'Signed in' if account.signed_in else account.auth_method }}{% endif %}</span>{% endif %}</div>
       <p class="muted">{{ account.type|upper }} · {{ (account.tenant ~ ' · app-only') if account.type == 'microsoft_app' else (account.username or account.url) }}</p>
       {% if account.signed_in and account.auth_method == 'oauth' and not account.has_refresh_token %}<p class="muted">Signed in (no refresh token — you'll need to sign in again when it expires in {{ account.no_refresh_minutes }} min)</p>{% endif %}
     </div><div class="job-card-side"><span class="arrow">→</span></div>
