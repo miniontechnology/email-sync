@@ -105,6 +105,7 @@ def test_bulk_form_previews_without_creating_and_confirm_creates_dry_runs(tmp_pa
         assert "Department: alice@example.test → alice@example.test" in preview.text
         assert "bob@old.example.test" in preview.text
         assert 'name="confirm" value="1"' in preview.text
+        assert '<button class="button secondary" type="submit">Update preview</button>' in preview.text
         assert 'name="mail_source_act_as"' not in bulk_page.text
         assert 'name="users" required' in bulk_page.text
         assert 'name="dry_run" checked disabled' in bulk_page.text

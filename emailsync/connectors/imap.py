@@ -108,16 +108,12 @@ class ImapConnection:
                 client.shutdown()
             except Exception:
                 pass
-            if isinstance(exc, (ReauthRequired, TransientError)):
+            if isinstance(exc, (ReauthRequired, TransientError, AuthError)):
                 raise
-            if isinstance(exc, AuthError):
-                if ep.token_provider is not None or str(exc) == "server doesn't support SASL PLAIN":
-                    raise
-                raise AuthError(f"Login failed for {ep.login_username or ep.username}@{ep.host}") from exc
             message = (
                 f"IMAP OAuth login failed for {ep.username}@{ep.host}"
                 if ep.token_provider is not None
-                else f"Login failed for {ep.login_username or ep.username}@{ep.host}"
+                else f"Login failed for {ep.login_username or ep.username}@{ep.host}: {exc}"
             )
             raise AuthError(message) from exc
         self.client = client

@@ -73,7 +73,7 @@ def test_imap_uses_stalwart_impersonation_login_username(monkeypatch):
     assert FakeImapClient.last.login_args == ("target@example.test%admin@example.test", "secret")
 
 
-def test_imap_authzid_requires_plain_and_login_errors_hide_password(monkeypatch):
+def test_imap_authzid_requires_plain_and_password_errors_keep_server_reason(monkeypatch):
     FakeImapClient.capabilities_list = []
     FakeImapClient.login_args = None
     FakeImapClient.plain_login_args = None
@@ -87,9 +87,10 @@ def test_imap_authzid_requires_plain_and_login_errors_hide_password(monkeypatch)
         ImapConnection(endpoint).connect()
 
     endpoint.authzid = ""
-    FakeImapClient.failure = RuntimeError("server rejected secret")
+    FakeImapClient.failure = RuntimeError("AUTHENTICATIONFAILED")
     with pytest.raises(AuthError) as error:
         ImapConnection(endpoint).connect()
+    assert str(error.value) == "Login failed for admin@imap.example.test: AUTHENTICATIONFAILED"
     assert "secret" not in str(error.value)
 
 

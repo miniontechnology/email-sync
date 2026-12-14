@@ -177,6 +177,6 @@
     </tbody></table></div>
   </section>
   {% endif %}
-  <div class="form-actions"><a class="button secondary" href="{{ '/jobs/' ~ job_id if editing else '/' }}">Cancel</a>{% if editing %}<button class="button secondary" type="submit">Save</button><button class="button primary" type="submit" name="then_run" value="1">Save and run</button>{% elif bulk and preview is defined %}<button class="button primary" type="submit" name="confirm" value="1">Create {{ preview|length }} migrations</button>{% elif bulk %}<button class="button primary" type="submit">Preview migrations</button>{% else %}<button class="button primary" type="submit">Create migration</button>{% endif %}</div>
+  <div class="form-actions"><a class="button secondary" href="{{ '/jobs/' ~ job_id if editing else '/' }}">Cancel</a>{% if editing %}<button class="button secondary" type="submit">Save</button><button class="button primary" type="submit" name="then_run" value="1">Save and run</button>{% elif bulk and preview is defined %}<button class="button secondary" type="submit">Update preview</button><button class="button primary" type="submit" name="confirm" value="1">Create {{ preview|length }} migrations</button>{% elif bulk %}<button class="button primary" type="submit">Preview migrations</button>{% else %}<button class="button primary" type="submit">Create migration</button>{% endif %}</div>
 </form>
 {% endblock %}
