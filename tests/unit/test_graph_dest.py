@@ -1181,7 +1181,18 @@ def test_graph_calendar_fallback_resolves_pending_replacements_for_single_events
                 return _response(request, {"error": {"message": "list expand unsupported"}}, status=400)
             return _response(
                 request,
-                {"value": [{"id": ref, "type": "singleInstance", "subject": ref} for ref in events]},
+                {
+                    "value": [
+                        {
+                            "id": event["id"],
+                            "type": event["type"],
+                            "subject": event["subject"],
+                            "start": event["start"],
+                            "end": event["end"],
+                        }
+                        for event in events.values()
+                    ]
+                },
             )
         if path in ("/v1.0/me/events/old", "/v1.0/me/events/new"):
             return _response(request, events[path.rsplit("/", 1)[-1]])
