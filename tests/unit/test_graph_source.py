@@ -7,8 +7,8 @@ import pytest
 from emailsync import db
 from emailsync.connectors.graph import GraphClient
 from emailsync.dav.graph_convert import (
-    add_vcard_photo,
     GRAPH_ATTACHMENT_PREFIX,
+    add_vcard_photo,
     event_to_ics,
     graph_attachment_placeholders,
     ics_to_graph_event,
