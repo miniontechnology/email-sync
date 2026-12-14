@@ -600,12 +600,16 @@ def test_destination_collections_match_source_and_create_nested_folders(monkeypa
     assert created["folder"].parent.parent is account.msg_folder_root
 
     destination.refresh_folders()
-    assert next(item for item in destination.collections if item["displayname"] == "Work")["folder_id"] == (
-        root_work["folder_id"]
+    assert (
+        next(item for item in destination.collections if item["displayname"] == "Work")["folder_id"]
+        == (root_work["folder_id"])
     )
-    assert next(
-        item for item in destination.collections if item["displayname"] == "Contacts › Work"
-    )["folder_id"] == contacts_work["folder_id"]
+    assert (
+        next(item for item in destination.collections if item["displayname"] == "Contacts › Work")[
+            "folder_id"
+        ]
+        == contacts_work["folder_id"]
+    )
 
 
 def test_contact_items_skip_non_contacts_with_one_warning(monkeypatch, caplog):
