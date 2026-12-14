@@ -3,7 +3,19 @@
 import datetime as dt
 from html.parser import HTMLParser
 
-from exchangelib.ewsdatetime import EWSDateTime, EWSTimeZone
+from exchangelib import Body, EWSDate, EWSDateTime, EWSTimeZone, HTMLBody
+from exchangelib.indexed_properties import (
+    EmailAddress as EwsEmailAddress,
+)
+from exchangelib.indexed_properties import (
+    ImAddress as EwsImAddress,
+)
+from exchangelib.indexed_properties import (
+    PhoneNumber as EwsPhoneNumber,
+)
+from exchangelib.indexed_properties import (
+    PhysicalAddress as EwsPhysicalAddress,
+)
 from exchangelib.recurrence import (
     AbsoluteMonthlyPattern,
     AbsoluteYearlyPattern,
@@ -11,6 +23,7 @@ from exchangelib.recurrence import (
     EndDatePattern,
     NoEndPattern,
     NumberedPattern,
+    Recurrence,
     RelativeMonthlyPattern,
     RelativeYearlyPattern,
     WeeklyPattern,
@@ -626,3 +639,311 @@ def ews_event_to_graph(item, *, exceptions, cancelled_dates):
         _cancelled_identifier(value, timezone_name) for value in cancelled_dates or ()
     ]
     return graph_item
+
+
+def _ews_timezone(value):
+    name = _text(value).strip()
+    if not name:
+        return _UTC
+    try:
+        return EWSTimeZone.from_ms_id(name)
+    except Exception:
+        try:
+            return EWSTimeZone(name)
+        except Exception:
+            return _UTC
+
+
+def _graph_ews_datetime(value):
+    if not isinstance(value, dict) or not value.get("dateTime"):
+        raise PermanentError("EWS calendar items need a start and end time.")
+    zone = _ews_timezone(value.get("timeZone"))
+    text = _text(value["dateTime"]).strip()
+    try:
+        parsed = dt.datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text)
+    except ValueError as exc:
+        raise PermanentError(f"Unsupported calendar date/time {text!r}.") from exc
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=zone)
+    else:
+        parsed = parsed.astimezone(zone)
+    return EWSDateTime.from_datetime(parsed), zone
+
+
+def _graph_ews_date(value):
+    if isinstance(value, dict):
+        value = value.get("dateTime")
+    text = _text(value).strip()
+    try:
+        return dt.date.fromisoformat(text[:10])
+    except ValueError as exc:
+        raise PermanentError(f"Unsupported all-day calendar date {text!r}.") from exc
+
+
+def _contact_body(body):
+    emails = [
+        _text(value.get("address")).strip()
+        for value in body.get("emailAddresses") or ()
+        if isinstance(value, dict) and _text(value.get("address")).strip()
+    ]
+    display_name = _text(body.get("displayName")).strip()
+    name = " ".join(
+        _text(body.get(field)).strip()
+        for field in ("givenName", "middleName", "surname")
+        if _text(body.get(field)).strip()
+    )
+    display_name = display_name or name or (emails[0] if emails else "")
+    if not display_name:
+        raise PermanentError("EWS contacts need a display name or email address.")
+
+    email_addresses = [
+        EwsEmailAddress(label=f"EmailAddress{index}", email=address)
+        for index, address in enumerate(emails[:3], 1)
+    ]
+    phone_numbers = []
+    for field, labels in (
+        ("businessPhones", ("BusinessPhone", "BusinessPhone2", "CompanyMainPhone", "PrimaryPhone")),
+        ("homePhones", ("HomePhone", "HomePhone2")),
+        ("mobilePhone", ("MobilePhone",)),
+    ):
+        values = body.get(field) or ()
+        if isinstance(values, str):
+            values = (values,)
+        elif field == "mobilePhone":
+            values = (values,) if values else ()
+        for label, value in zip(labels, values, strict=False):
+            if _text(value).strip():
+                phone_numbers.append(EwsPhoneNumber(label=label, phone_number=_text(value).strip()))
+
+    physical_addresses = []
+    for label, field in (
+        ("Business", "businessAddress"),
+        ("Home", "homeAddress"),
+        ("Other", "otherAddress"),
+    ):
+        address = body.get(field) or {}
+        values = {
+            "street": _text(address.get("street")).strip(),
+            "city": _text(address.get("city")).strip(),
+            "state": _text(address.get("state")).strip(),
+            "zipcode": _text(address.get("postalCode")).strip(),
+            "country": _text(address.get("countryOrRegion")).strip(),
+        }
+        if any(values.values()):
+            physical_addresses.append(EwsPhysicalAddress(label=label, **values))
+
+    im_addresses = [
+        EwsImAddress(label=f"ImAddress{index}", im_address=_text(value).strip())
+        for index, value in enumerate(body.get("imAddresses") or (), 1)
+        if _text(value).strip() and index <= 3
+    ]
+    birthday = None
+    if body.get("birthday"):
+        birthday = _graph_ews_date(body["birthday"])
+    notes = body.get("personalNotes")
+    body_type = _text((notes or {}).get("contentType")).casefold() if isinstance(notes, dict) else ""
+    body_value = notes.get("content") if isinstance(notes, dict) else notes
+    contact_body = HTMLBody(_text(body_value)) if body_type == "html" else Body(_text(body_value))
+
+    return {
+        "display_name": display_name,
+        "given_name": _text(body.get("givenName")).strip() or None,
+        "surname": _text(body.get("surname")).strip() or None,
+        "middle_name": _text(body.get("middleName")).strip() or None,
+        "initials": _text(body.get("initials")).strip() or None,
+        "generation": _text(body.get("generation")).strip() or None,
+        "nickname": _text(body.get("nickName")).strip() or None,
+        "company_name": _text(body.get("companyName")).strip() or None,
+        "department": _text(body.get("department")).strip() or None,
+        "job_title": _text(body.get("jobTitle")).strip() or None,
+        "profession": _text(body.get("profession")).strip() or None,
+        "manager": _text(body.get("manager")).strip() or None,
+        "assistant_name": _text(body.get("assistantName")).strip() or None,
+        "office": _text(body.get("officeLocation")).strip() or None,
+        "email_addresses": email_addresses,
+        "phone_numbers": phone_numbers,
+        "physical_addresses": physical_addresses,
+        "im_addresses": im_addresses,
+        "business_homepage": _text(body.get("businessHomePage")).strip() or None,
+        "birthday": birthday,
+        "spouse_name": _text(body.get("spouseName")).strip() or None,
+        "children": [_text(value) for value in body.get("children") or () if _text(value).strip()],
+        "body": contact_body,
+        "categories": list(body.get("categories") or ()),
+    }
+
+
+def graph_contact_to_ews(body):
+    return _contact_body(body)
+
+
+def _recurrence_weekday(value):
+    day = _text(value).strip().casefold()
+    values = {
+        "day": "Day",
+        "weekday": "Weekday",
+        "weekend": "WeekendDay",
+        "weekendday": "WeekendDay",
+    }
+    if day in values:
+        return values[day]
+    if day in {
+        name.casefold()
+        for name in ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+    }:
+        return day.title()
+    raise PermanentError(f"Unsupported recurrence weekday {value!r}.")
+
+
+def _relative_recurrence_weekday(values):
+    days = {_text(value).strip().casefold() for value in values or ()}
+    if days in (
+        {"day"},
+        {"weekday"},
+        {"weekend"},
+        {"weekendday"},
+    ):
+        return _recurrence_weekday(next(iter(days)))
+    weekdays = {"monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"}
+    if days == weekdays:
+        return "Day"
+    if days == {"monday", "tuesday", "wednesday", "thursday", "friday"}:
+        return "Weekday"
+    if days == {"saturday", "sunday"}:
+        return "WeekendDay"
+    if len(days) == 1:
+        return _recurrence_weekday(next(iter(days)))
+    raise PermanentError(f"Unsupported relative recurrence weekdays {sorted(days)!r}.")
+
+
+def _graph_recurrence_to_ews(value):
+    if not isinstance(value, dict):
+        raise PermanentError("EWS recurring events need a supported recurrence pattern.")
+    pattern = value.get("pattern")
+    date_range = value.get("range")
+    if not isinstance(pattern, dict) or not isinstance(date_range, dict):
+        raise PermanentError("EWS recurring events need a supported recurrence pattern and range.")
+    pattern_type = _text(pattern.get("type")).casefold()
+    try:
+        interval = int(pattern.get("interval") or 1)
+        start = EWSDate.from_date(_graph_ews_date(date_range.get("startDate")))
+        if pattern_type == "daily":
+            ews_pattern = DailyPattern(interval=interval)
+        elif pattern_type == "weekly":
+            days = [_recurrence_weekday(day) for day in pattern.get("daysOfWeek") or ()]
+            if not days:
+                days = [_recurrence_weekday(start.strftime("%A"))]
+            ews_pattern = WeeklyPattern(
+                interval=interval,
+                weekdays=days,
+                first_day_of_week=_recurrence_weekday(pattern.get("firstDayOfWeek") or "Monday"),
+            )
+        elif pattern_type == "absolutemonthly":
+            ews_pattern = AbsoluteMonthlyPattern(
+                interval=interval,
+                day_of_month=int(pattern["dayOfMonth"]),
+            )
+        elif pattern_type == "relativemonthly":
+            ews_pattern = RelativeMonthlyPattern(
+                interval=interval,
+                weekday=_relative_recurrence_weekday(pattern.get("daysOfWeek")),
+                week_number=_text(pattern["index"]).title(),
+            )
+        elif pattern_type == "absoluteyearly":
+            if interval != 1:
+                raise PermanentError("EWS yearly recurrence patterns only support an interval of one year.")
+            ews_pattern = AbsoluteYearlyPattern(
+                day_of_month=int(pattern["dayOfMonth"]),
+                month=int(pattern["month"]),
+            )
+        elif pattern_type == "relativeyearly":
+            if interval != 1:
+                raise PermanentError("EWS yearly recurrence patterns only support an interval of one year.")
+            ews_pattern = RelativeYearlyPattern(
+                weekday=_relative_recurrence_weekday(pattern.get("daysOfWeek")),
+                week_number=_text(pattern["index"]).title(),
+                month=int(pattern["month"]),
+            )
+        else:
+            raise PermanentError(f"Unsupported Graph recurrence pattern {pattern_type!r}.")
+
+        range_type = _text(date_range.get("type")).casefold()
+        if range_type == "noend":
+            boundary = NoEndPattern(start=start)
+        elif range_type == "enddate":
+            boundary = EndDatePattern(
+                start=start,
+                end=EWSDate.from_date(_graph_ews_date(date_range["endDate"])),
+            )
+        elif range_type == "numbered":
+            boundary = NumberedPattern(
+                start=start,
+                number=int(date_range["numberOfOccurrences"]),
+            )
+        else:
+            raise PermanentError(f"Unsupported Graph recurrence range {range_type!r}.")
+    except PermanentError:
+        raise
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
+        raise PermanentError("Unsupported or incomplete Graph recurrence pattern or range.") from exc
+    return Recurrence(pattern=ews_pattern, boundary=boundary)
+
+
+def graph_event_to_ews(body):
+    start, start_zone = _graph_ews_datetime(body.get("start"))
+    end_value = body.get("end")
+    is_all_day = bool(body.get("isAllDay"))
+    if is_all_day:
+        start_date = _graph_ews_date(body.get("start"))
+        exclusive_end = _graph_ews_date(end_value)
+        if exclusive_end <= start_date:
+            raise PermanentError("All-day EWS events need an exclusive end date after the start date.")
+        start = EWSDate.from_date(start_date)
+        end = EWSDate.from_date(exclusive_end - dt.timedelta(days=1))
+        end_zone = _ews_timezone((end_value or {}).get("timeZone"))
+    else:
+        end, end_zone = _graph_ews_datetime(end_value)
+
+    event_body = body.get("body") or {}
+    body_type = _text(event_body.get("contentType") if isinstance(event_body, dict) else "").casefold()
+    body_content = event_body.get("content") if isinstance(event_body, dict) else event_body
+    ews_body = HTMLBody(_text(body_content)) if body_type == "html" else Body(_text(body_content))
+
+    show_as = {
+        "free": "Free",
+        "tentative": "Tentative",
+        "busy": "Busy",
+        "oof": "OOF",
+        "outofoffice": "OOF",
+        "workingelsewhere": "WorkingElsewhere",
+        "nodata": "NoData",
+    }.get(_text(body.get("showAs")).casefold(), "Busy")
+    sensitivity = {
+        "normal": "Normal",
+        "personal": "Personal",
+        "private": "Private",
+        "confidential": "Confidential",
+    }.get(_text(body.get("sensitivity")).casefold(), "Normal")
+
+    result = {
+        "start": start,
+        "end": end,
+        "is_all_day": is_all_day,
+        "subject": _text(body.get("subject")),
+        "body": ews_body,
+        "location": _text((body.get("location") or {}).get("displayName")),
+        "categories": list(body.get("categories") or ()),
+        "sensitivity": sensitivity,
+        "legacy_free_busy_status": show_as,
+        "reminder_is_set": bool(body.get("isReminderOn")),
+        "reminder_minutes_before_start": int(body.get("reminderMinutesBeforeStart") or 0),
+        "_start_timezone": start_zone,
+        "_end_timezone": end_zone,
+        "is_response_requested": False,
+    }
+    uid = _text(body.get("iCalUId")).strip()
+    if uid:
+        result["uid"] = uid
+    if body.get("recurrence"):
+        result["recurrence"] = _graph_recurrence_to_ews(body["recurrence"])
+    return result

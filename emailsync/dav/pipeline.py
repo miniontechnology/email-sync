@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from emailsync import db
 from emailsync.connectors.dav import DavClient
 from emailsync.dav.collections import collection_target
+from emailsync.dav.ews_dest import EwsCalendarsDestination, EwsContactsDestination
 from emailsync.dav.ews_source import EwsDavSource
 from emailsync.dav.graph_dest import GraphCalendarsDestination, GraphContactsDestination
 from emailsync.dav.graph_source import GraphSource
@@ -59,6 +60,10 @@ def _make_source(endpoint, kind, options=None):
 
 
 def _make_dest(endpoint, kind):
+    if endpoint.type == "ews" and kind == "contacts":
+        return EwsContactsDestination(endpoint, kind)
+    if endpoint.type == "ews" and kind == "calendars":
+        return EwsCalendarsDestination(endpoint, kind)
     if endpoint.type == "graph" and kind == "contacts":
         return GraphContactsDestination(endpoint, kind)
     if endpoint.type == "graph" and kind == "calendars":
