@@ -203,6 +203,7 @@ class DavMigration:
         self.log = log or (lambda level, message: store.add_event(job_id, level, message))
         self.source_factory = source_factory
         self.dest_factory = dest_factory or _make_dest
+        self.source = None
         self.options = config.options
         self.progress = _DavProgress(store, job_id, kind)
         self.failed = 0
@@ -227,6 +228,10 @@ class DavMigration:
                 "warning", f"Temporary server error; retry {attempt}: {error}"
             ),
         )
+
+    def _materialize(self, data):
+        materialize = getattr(self.source, "materialize", None)
+        return materialize(data) if callable(materialize) else data
 
     def _items_fingerprint(self, item):
         return item.fingerprint
@@ -419,7 +424,11 @@ class DavMigration:
                     self.progress.update(scope.name, "updated")
                     return
                 try:
-                    updated = self._retry(lambda: self.dest.update(target, ref, etag, item.data), self.dest)
+                    write_data = self._materialize(item.data)
+                    updated = self._retry(
+                        lambda: self.dest.update(target, ref, etag, write_data),
+                        self.dest,
+                    )
                 except (AuthError, FatalError):
                     raise
                 except Exception as exc:
@@ -513,7 +522,8 @@ class DavMigration:
                 info=_write_baseline(fingerprint, digest),
                 count_attempt=True,
             )
-            created = self._retry(lambda: self.dest.put(target, filename, item.data), self.dest)
+            write_data = self._materialize(item.data)
+            created = self._retry(lambda: self.dest.put(target, filename, write_data), self.dest)
             if self.control.stopped or self.control.aborted:
                 return
             if created is None:
@@ -564,6 +574,7 @@ class DavMigration:
             if self.source_factory is not None
             else _make_source(source_endpoint, self.kind, self.options)
         )
+        self.source = source
         self.dest = self.dest_factory(self.config.endpoints[self.kind]["dest"], self.kind)
         executor = None
         try:

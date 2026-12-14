@@ -1,3 +1,4 @@
+import json
 from urllib.parse import parse_qs
 
 import httpx
@@ -5,7 +6,12 @@ import pytest
 
 from emailsync import db
 from emailsync.connectors.graph import GraphClient
-from emailsync.dav.graph_convert import ics_to_graph_event
+from emailsync.dav.graph_convert import (
+    GRAPH_ATTACHMENT_PREFIX,
+    event_to_ics,
+    graph_attachment_placeholders,
+    ics_to_graph_event,
+)
 from emailsync.dav.graph_source import EVENT_FIELDS, GraphSource
 from emailsync.dav.pipeline import _make_source
 from emailsync.errors import AuthError, PermanentError, ThrottledError, TransientError
@@ -645,7 +651,7 @@ def test_graph_calendar_expands_only_series_masters_and_requests_event_fields():
         source.close()
 
 
-def test_graph_source_downloads_only_eligible_event_attachments_and_warns(caplog):
+def test_graph_source_lists_attachment_metadata_and_materializes_eligible_files(caplog):
     event = {**_calendar_event("event-1", "event-uid", "Subject", "singleInstance"), "hasAttachments": True}
     requests = []
 
@@ -687,6 +693,13 @@ def test_graph_source_downloads_only_eligible_event_attachments_and_warns(caplog
                             "@odata.type": "#microsoft.graph.fileAttachment",
                             "size": 25 * 1024 * 1024 + 1,
                         },
+                        {
+                            "id": "deleted",
+                            "name": "deleted.txt",
+                            "@odata.type": "#microsoft.graph.fileAttachment",
+                            "contentType": "text/plain",
+                            "size": 3,
+                        },
                     ]
                 },
             )
@@ -695,6 +708,8 @@ def test_graph_source_downloads_only_eligible_event_attachments_and_warns(caplog
                 request,
                 {"name": "agenda.txt", "contentType": "text/plain", "contentBytes": "YWJj"},
             )
+        if path == "/v1.0/me/events/event-1/attachments/deleted":
+            return _response(request, {"error": {"message": "missing"}}, status=404)
         return _response(request, {})
 
     source = GraphSource(_endpoint(), "calendars", transport=httpx.MockTransport(handler)).connect()
@@ -702,18 +717,94 @@ def test_graph_source_downloads_only_eligible_event_attachments_and_warns(caplog
         [scope] = source.scopes()
         with caplog.at_level("WARNING"):
             [item] = list(source.items(scope))
-        assert ics_to_graph_event(item.data)[3] == [("agenda.txt", "text/plain", b"abc")]
+        assert graph_attachment_placeholders(item.data) == [
+            (
+                f"{GRAPH_ATTACHMENT_PREFIX}event-1/deleted",
+                "deleted.txt",
+                "text/plain",
+                3,
+            ),
+            (
+                f"{GRAPH_ATTACHMENT_PREFIX}event-1/good",
+                "agenda.txt",
+                "text/plain",
+                3,
+            ),
+        ]
         assert "Subject (event-1)" in caplog.text
         assert "inline attachments are not copied" in caplog.text
         assert "only file attachments are copied" in caplog.text
         assert "25 MiB limit" in caplog.text
+        listing_requests = [
+            request.url.path for request in requests if "/events/event-1/attachments" in request.url.path
+        ]
+        assert listing_requests == ["/v1.0/me/events/event-1/attachments"]
+        [metadata_request] = [
+            request for request in requests if request.url.path == "/v1.0/me/events/event-1/attachments"
+        ]
+        assert parse_qs(metadata_request.url.query.decode())["$select"] == [
+            "id,name,contentType,size,isInline"
+        ]
+
+        with caplog.at_level("WARNING"):
+            materialized = source.materialize(item.data)
+        expected = event_to_ics(event, attachments=[("agenda.txt", "text/plain", b"abc")])
+        assert ics_to_graph_event(materialized)[3] == ics_to_graph_event(expected)[3]
+        assert not graph_attachment_placeholders(materialized)
+        assert "attachment was deleted before it could be downloaded" in caplog.text
         attachment_paths = [
             request.url.path for request in requests if "/events/event-1/attachments" in request.url.path
         ]
         assert attachment_paths == [
             "/v1.0/me/events/event-1/attachments",
+            "/v1.0/me/events/event-1/attachments/deleted",
             "/v1.0/me/events/event-1/attachments/good",
         ]
+    finally:
+        source.close()
+
+
+def test_graph_source_drops_attachment_that_exceeds_limit_after_download(monkeypatch, caplog):
+    monkeypatch.setattr("emailsync.dav.graph_source.MAX_ATTACHMENT_BYTES", 3)
+    event = {**_calendar_event("event-1", "event-uid", "Subject", "singleInstance"), "hasAttachments": True}
+
+    def handler(request):
+        path = request.url.path
+        if path == "/v1.0/me/calendars":
+            return _response(request, {"value": [{"id": "calendar-1", "name": "Personal"}]})
+        if path == "/v1.0/me/calendars/calendar-1/events":
+            return _response(request, {"value": [event]})
+        if path == "/v1.0/me/events/event-1/attachments":
+            return _response(
+                request,
+                {
+                    "value": [
+                        {
+                            "id": "oversize",
+                            "name": "oversize.txt",
+                            "@odata.type": "#microsoft.graph.fileAttachment",
+                            "contentType": "text/plain",
+                            "size": 3,
+                        }
+                    ]
+                },
+            )
+        if path == "/v1.0/me/events/event-1/attachments/oversize":
+            return _response(
+                request,
+                {"name": "oversize.txt", "contentType": "text/plain", "contentBytes": "YWJjZA=="},
+            )
+        return _response(request, {})
+
+    source = GraphSource(_endpoint(), "calendars", transport=httpx.MockTransport(handler)).connect()
+    try:
+        [scope] = source.scopes()
+        [item] = list(source.items(scope))
+        with caplog.at_level("WARNING"):
+            materialized = source.materialize(item.data)
+        assert ics_to_graph_event(materialized)[3] == []
+        assert not graph_attachment_placeholders(materialized)
+        assert "file exceeds" in caplog.text
     finally:
         source.close()
 
@@ -742,6 +833,7 @@ def test_graph_source_event_attachments_option_disables_downloads():
         [scope] = source.scopes()
         [item] = list(source.items(scope))
         assert ics_to_graph_event(item.data)[3] == []
+        assert source.materialize(item.data) == item.data
         assert not any("/attachments" in request.url.path for request in requests)
     finally:
         source.close()
@@ -968,3 +1060,117 @@ def test_graph_source_pipeline_copies_and_resumes_contacts_and_recurring_events(
             assert third["updated"] == 1
             assert destination_state["updates"] == ["Personal/series-uid.ics"]
             assert b"SUMMARY:Planning changed" in destination_state["Personal"][0].data
+
+
+def test_graph_source_pipeline_materializes_attachments_only_for_real_writes(tmp_path, monkeypatch):
+    from emailsync.dav.pipeline import DavMigration
+    from emailsync.dav.vobjects import content_hash
+
+    event = {
+        **_calendar_event("event-1", "event-uid", "Planning", "singleInstance"),
+        "hasAttachments": True,
+    }
+    downloads = 0
+
+    def handler(request):
+        nonlocal downloads
+        path = request.url.path
+        if path == "/v1.0/me/calendars":
+            return _response(request, {"value": [{"id": "calendar-1", "name": "Personal"}]})
+        if path == "/v1.0/me/calendars/calendar-1/events":
+            return _response(request, {"value": [event]})
+        if path == "/v1.0/me/events/event-1/attachments":
+            assert parse_qs(request.url.query.decode())["$select"] == ["id,name,contentType,size,isInline"]
+            return _response(
+                request,
+                {
+                    "value": [
+                        {
+                            "id": "attachment-1",
+                            "name": "agenda.txt",
+                            "@odata.type": "#microsoft.graph.fileAttachment",
+                            "contentType": "text/plain",
+                            "size": 3,
+                        }
+                    ]
+                },
+            )
+        if path == "/v1.0/me/events/event-1/attachments/attachment-1":
+            downloads += 1
+            return _response(
+                request,
+                {"name": "agenda.txt", "contentType": "text/plain", "contentBytes": "YWJj"},
+            )
+        return _response(request, {})
+
+    transport = httpx.MockTransport(handler)
+    source_endpoint = _endpoint()
+    source_endpoint.url = "https://graph.microsoft.com/v1.0"
+    probe = GraphSource(source_endpoint, "calendars", transport=transport).connect()
+    try:
+        [scope] = probe.scopes()
+        [source_item] = probe.items(scope)
+        placeholder_hash = content_hash(source_item.data)
+        assert graph_attachment_placeholders(source_item.data)
+        assert downloads == 0
+    finally:
+        probe.close()
+
+    monkeypatch.setattr(
+        "emailsync.dav.pipeline.GraphSource",
+        lambda endpoint, kind, graph_contact_photos=True, graph_event_attachments=True: GraphSource(
+            endpoint,
+            kind,
+            transport=transport,
+            graph_contact_photos=graph_contact_photos,
+            graph_event_attachments=graph_event_attachments,
+        ),
+    )
+
+    store = db.Store(tmp_path / "attachments.db")
+    job_id = store.create_job("Graph calendars", {}, None)
+    config = _job_config("calendars", source_endpoint, Options(verify=False))
+    destination_state = {"Personal": [], "updates": []}
+
+    def migration(config=config, state=destination_state):
+        return DavMigration(
+            store,
+            job_id,
+            "calendars",
+            config,
+            RunControl(),
+            dest_factory=lambda endpoint, kind: _PipelineDestination(endpoint, kind, state),
+        ).run()
+
+    assert migration().status == "completed"
+    assert downloads == 1
+    [written] = destination_state["Personal"]
+    assert ics_to_graph_event(written.data)[3] == [("agenda.txt", "text/plain", b"abc")]
+    assert not graph_attachment_placeholders(written.data)
+    row = store.ledger_get_many(job_id, "calendars", ["Personal|event-uid"])["Personal|event-uid"]
+    assert json.loads(row["info"])["hash"] == placeholder_hash
+
+    assert migration().status == "completed"
+    assert downloads == 1
+    assert len(destination_state["Personal"]) == 1
+    assert store.get_tasks(job_id)[0]["already"] == 1
+
+    dry_store = db.Store(tmp_path / "attachments-dry-run.db")
+    dry_job_id = dry_store.create_job("Graph calendars dry run", {}, None)
+    dry_config = _job_config("calendars", source_endpoint, Options(dry_run=True, verify=False))
+    dry_destination_state = {"Personal": [], "updates": []}
+    dry_result = DavMigration(
+        dry_store,
+        dry_job_id,
+        "calendars",
+        dry_config,
+        RunControl(),
+        dest_factory=lambda endpoint, kind: _PipelineDestination(
+            endpoint,
+            kind,
+            dry_destination_state,
+        ),
+    ).run()
+    assert dry_result.status == "completed"
+    assert downloads == 1
+    assert dry_destination_state["Personal"] == []

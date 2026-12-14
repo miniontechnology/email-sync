@@ -3,7 +3,12 @@ import datetime as dt
 import pytest
 from icalendar import Calendar
 
-from emailsync.dav.graph_convert import contact_to_vcard, event_to_ics, ics_to_graph_event
+from emailsync.dav.graph_convert import (
+    _event_body,
+    contact_to_vcard,
+    event_to_ics,
+    ics_to_graph_event,
+)
 from emailsync.dav.source import _decode_objects
 from emailsync.errors import PermanentError
 
@@ -1111,6 +1116,20 @@ def test_ics_uri_attachments_are_preserved_in_event_body():
 
     assert body["body"]["content"] == "Attachments:\nhttps://example.test/agenda.ics"
     assert attachments == []
+
+
+def test_graph_attachment_placeholders_are_not_uploaded_or_listed_in_event_body():
+    placeholder = "emailsync-graph-attachment:event/attachment"
+    data = _ics_event(
+        "DTSTART:20240701T160000Z",
+        f"ATTACH;VALUE=URI;FMTTYPE=application/pdf;X-FILENAME=agenda.pdf;X-EMAILSYNC-SIZE=3:{placeholder}",
+    )
+    event = Calendar.from_ical(data).walk("VEVENT")[0]
+
+    body = _event_body(event)[0]
+    assert placeholder not in body["body"]["content"]
+    with pytest.raises(PermanentError, match="placeholders must be downloaded"):
+        ics_to_graph_event(data)
 
 
 @pytest.mark.parametrize(

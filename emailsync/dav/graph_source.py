@@ -2,11 +2,21 @@
 
 import logging
 from base64 import b64encode
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 from emailsync.connectors.graph import GraphClient, GraphForbiddenError, GraphNotFoundError
-from emailsync.dav.graph_attachments import fetch_event_attachments
-from emailsync.dav.graph_convert import _fold_line, contact_to_vcard, event_to_ics
+from emailsync.dav.graph_attachments import (
+    download_event_attachment,
+    list_event_attachment_metadata,
+)
+from emailsync.dav.graph_convert import (
+    GRAPH_ATTACHMENT_PREFIX,
+    _fold_line,
+    contact_to_vcard,
+    event_to_ics,
+    graph_attachment_placeholders,
+    replace_graph_attachment_placeholders,
+)
 from emailsync.dav.graph_folders import contact_folder_entries
 from emailsync.dav.source import DavScope, _decode_objects
 from emailsync.errors import PermanentError
@@ -188,16 +198,32 @@ class GraphSource:
                 master = detail
                 exceptions = detail.get("exceptionOccurrences") or ()
                 cancelled = detail.get("cancelledOccurrences") or ()
-            attachments = (
-                fetch_event_attachments(self.client, self.user_path, master, MAX_ATTACHMENT_BYTES)
-                if self.graph_event_attachments
-                else []
-            )
+            attachment_placeholders = []
+            if self.graph_event_attachments:
+                attachments = list_event_attachment_metadata(
+                    self.client,
+                    self.user_path,
+                    master,
+                    MAX_ATTACHMENT_BYTES,
+                )
+                event_id = str(master.get("id") or "")
+                attachment_placeholders = [
+                    (
+                        attachment["name"],
+                        attachment["content_type"],
+                        attachment["size"],
+                        GRAPH_ATTACHMENT_PREFIX
+                        + quote(event_id, safe="")
+                        + "/"
+                        + quote(attachment["id"], safe=""),
+                    )
+                    for attachment in attachments
+                ]
             data = event_to_ics(
                 master,
                 exceptions=exceptions,
                 cancelled=cancelled,
-                attachments=attachments,
+                attachment_placeholders=attachment_placeholders,
             )
             decoded = list(_decode_objects(data, "calendars"))
             if len(decoded) != 1:
@@ -207,6 +233,39 @@ class GraphSource:
             item.etag = master.get("changeKey")
             items.append(item)
         return items
+
+    def materialize(self, data: bytes) -> bytes:
+        if self.kind != "calendars":
+            return data
+        placeholders = graph_attachment_placeholders(data)
+        if not placeholders:
+            return data
+        if self.client is None:
+            raise RuntimeError("Microsoft Graph source is not connected")
+
+        replacements = {}
+        for uri, name, content_type, size in placeholders:
+            encoded_ids = uri[len(GRAPH_ATTACHMENT_PREFIX) :]
+            encoded_event_id, separator, encoded_attachment_id = encoded_ids.partition("/")
+            if not separator:
+                logger.warning("Skipping malformed Graph attachment placeholder %s.", uri)
+                replacements[uri] = None
+                continue
+            event_id = unquote(encoded_event_id)
+            metadata = {
+                "id": unquote(encoded_attachment_id),
+                "name": name,
+                "content_type": content_type,
+                "size": size,
+            }
+            replacements[uri] = download_event_attachment(
+                self.client,
+                self.user_path,
+                {"id": event_id},
+                metadata,
+                MAX_ATTACHMENT_BYTES,
+            )
+        return replace_graph_attachment_placeholders(data, replacements)
 
     def put(self, *_args, **_kwargs):
         raise PermanentError(READ_ONLY)
