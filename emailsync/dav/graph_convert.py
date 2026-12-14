@@ -82,8 +82,8 @@ def _fold_line(line):
 def add_vcard_photo(vcard, photo_bytes, content_type):
     if not photo_bytes:
         return vcard
-    media_type = _text(content_type or "image/jpeg").split(";", 1)[0].strip().lower()
-    if not media_type or not (media_type.startswith("image/") or media_type == "application/octet-stream"):
+    media_type = _text(content_type).split(";", 1)[0].strip().lower() or "image/jpeg"
+    if not (media_type.startswith("image/") or media_type == "application/octet-stream"):
         return vcard
     photo_type = media_type.split("/", 1)[-1].upper() if media_type.startswith("image/") else "JPEG"
     photo_line = f"PHOTO;ENCODING=b;TYPE={photo_type}:{base64.b64encode(photo_bytes).decode('ascii')}"
