@@ -2,14 +2,19 @@
 
 from emailsync.errors import AuthError, PermanentError
 from emailsync.options import Endpoint, act_as_error
-from emailsync.providers import PROVIDER_PRESETS
+from emailsync.providers import (
+    GOOGLE_WORKSPACE_ENDPOINTS,
+    GOOGLE_WORKSPACE_SCOPES,
+    PROVIDER_PRESETS,
+)
 
 ACCOUNT_CONNECTION_FIELDS = ("url", "host", "port", "security", "username", "insecure_tls")
-ADMIN_MODES = {"", "stalwart", "master", "authzid"}
+ADMIN_MODES = {"", "stalwart", "master", "authzid", "google"}
 ADMIN_ENDPOINT_TYPES = {
     "stalwart": {"imap", "jmap", "carddav", "caldav"},
     "master": {"imap"},
     "authzid": {"imap"},
+    "google": {"gmail", "imap", "carddav", "caldav"},
 }
 
 
@@ -29,6 +34,12 @@ def check_account_compat(endpoint: Endpoint, account) -> str | None:
     admin_mode = config.get("admin_mode", "")
     if admin_mode not in ADMIN_MODES:
         return f"Account '{name}' has an unsupported admin access mode."
+    if config.get("type") == "google_workspace" and admin_mode != "google":
+        return f"Account '{name}' has an unsupported admin access mode."
+    if admin_mode == "google" and (
+        config.get("type") != "google_workspace" or auth_method != "service_account"
+    ):
+        return f"Account '{name}' has an unsupported admin access mode."
     if endpoint.act_as:
         if error := act_as_error(
             endpoint.act_as,
@@ -37,11 +48,17 @@ def check_account_compat(endpoint: Endpoint, account) -> str | None:
         ):
             return error
     if admin_mode:
+        if admin_mode == "google":
+            if endpoint.type not in ADMIN_ENDPOINT_TYPES["google"]:
+                return (
+                    f"Account '{name}' uses google admin access, which can't be used "
+                    f"for {endpoint.type.upper()}."
+                )
+            if not endpoint.act_as:
+                return f"Account '{name}' has admin access; enter the mailbox to act as."
+            return None
         if preset or auth_method != "password":
-            return (
-                "Admin access needs a password account; Google and Microsoft admin access "
-                "aren't supported yet."
-            )
+            return "Admin access needs a password account for this mode."
         if endpoint.type not in ADMIN_ENDPOINT_TYPES[admin_mode]:
             return (
                 f"Account '{name}' uses {admin_mode} admin access, which can't be used "
@@ -110,7 +127,21 @@ def resolve_endpoint(endpoint: Endpoint | None, accounts, token_manager=None) ->
     admin_mode = config.get("admin_mode", "")
     endpoint.login_username = ""
     endpoint.authzid = ""
-    if admin_mode:
+    if admin_mode == "google":
+        for field, value in GOOGLE_WORKSPACE_ENDPOINTS[endpoint.type].items():
+            setattr(endpoint, field, value)
+        endpoint.insecure_tls = False
+        endpoint.username = endpoint.act_as
+        if token_manager is None:
+            raise AuthError(
+                f"Google Workspace service-account access for account '{account['name']}' is unavailable."
+            )
+        endpoint.token_provider = token_manager.service_account_provider(
+            int(endpoint.account_id),
+            endpoint.act_as,
+            GOOGLE_WORKSPACE_SCOPES[endpoint.type],
+        )
+    elif admin_mode:
         admin = str(config.get("username") or "")
         if admin_mode == "stalwart":
             endpoint.login_username = f"{endpoint.act_as}%{admin}"

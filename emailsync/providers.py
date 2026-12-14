@@ -53,3 +53,15 @@ PROVIDER_PRESETS = {
         },
     },
 }
+
+GOOGLE_WORKSPACE_ENDPOINTS = {
+    endpoint_type: dict(endpoint)
+    for endpoint_type, endpoint in PROVIDER_PRESETS["google"]["endpoints"].items()
+}
+GOOGLE_WORKSPACE_SCOPES = {
+    "gmail": "https://www.googleapis.com/auth/gmail.imap_admin",
+    "imap": "https://www.googleapis.com/auth/gmail.imap_admin",
+    "carddav": "https://www.googleapis.com/auth/carddav",
+    "caldav": "https://www.googleapis.com/auth/calendar",
+}
+GOOGLE_WORKSPACE_ADMIN_SCOPES = tuple(dict.fromkeys(GOOGLE_WORKSPACE_SCOPES.values()))

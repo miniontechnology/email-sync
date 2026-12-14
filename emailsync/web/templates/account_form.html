@@ -12,7 +12,7 @@
     <div class="options-grid">
       <label class="field"><span>Account name</span><input name="name" required value="{{ account.name if account else '' }}"></label>
       <label class="field"><span>Connection type</span><select name="type">
-        {% for value, label in [('jmap','JMAP'),('imap','IMAP'),('carddav','CardDAV'),('caldav','CalDAV'),('google','Google'),('microsoft','Microsoft 365 / Outlook')] %}
+        {% for value, label in [('jmap','JMAP'),('imap','IMAP'),('carddav','CardDAV'),('caldav','CalDAV'),('google','Google'),('google_workspace','Google Workspace (service account)'),('microsoft','Microsoft 365 / Outlook')] %}
         <option value="{{ value }}" {% if config.get('type','jmap') == value %}selected{% endif %}>{{ label }}</option>
         {% endfor %}
       </select></label>
@@ -41,16 +41,18 @@
       <label class="field"><span>OAuth client ID (optional)</span><input name="client_id" value="{{ config.get('client_id','') }}"></label>
       <label class="field"><span>New OAuth client secret</span><input type="password" name="client_secret" autocomplete="new-password" placeholder="{{ 'Secret saved; leave blank to keep it' if account and account.has_client_secret else 'Leave blank for public clients' }}"></label>
       <label class="field full"><span>OAuth scopes (space separated; blank uses supported migration scopes)</span><input name="scopes" value="{{ config.get('scopes','') }}"></label>
+      <label class="field full" data-service-account-key-field {% if config.get('type','jmap') != 'google_workspace' %}hidden{% endif %}><span>Service account key (JSON)</span><textarea name="service_account_key" rows="8" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="{{ 'Key saved; leave blank to keep it' if account and account.has_service_account_key else 'Paste the service account JSON key' }}"></textarea></label>
     </div>
-    <p class="muted">Username/Password are the admin’s own; each migration names the mailbox to act as. Stalwart admins need the <code>impersonate</code> permission.</p>
-    <p class="muted">Google: enter the client ID and secret of your Google Cloud Desktop OAuth client, save, then sign in. Server, host and authentication fields are ignored.<br>Microsoft 365 / Outlook: enter the client ID of your Entra app registration (no secret), and a tenant if your app is limited to one organisation, then save and sign in. Use the account as a Generic IMAP mail source or a Microsoft 365 / Outlook contacts or calendar source.</p>
+    <p class="muted" data-admin-help>Username/Password are the admin’s own; each migration names the mailbox to act as. Stalwart admins need the <code>impersonate</code> permission.</p>
+    <p class="muted" data-google-oauth-help>Google: enter the client ID and secret of your Google Cloud Desktop OAuth client, save, then sign in. Server, host and authentication fields are ignored.<br>Microsoft 365 / Outlook: enter the client ID of your Entra app registration (no secret), and a tenant if your app is limited to one organisation, then save and sign in. Use the account as a Generic IMAP mail source or a Microsoft 365 / Outlook contacts or calendar source.</p>
+    <p class="muted" data-google-workspace-help hidden>Create a Google Cloud service account, enable domain-wide delegation, and paste its JSON key. After saving, authorise the client ID and scopes shown on the account page in the Admin console. The key is a powerful credential stored encrypted. Gmail IMAP uses <code>gmail.imap_admin</code> and shows all labels, including hidden labels. CardDAV and CalDAV domain-wide delegation are expected to work but have not been verified against a real tenant.</p>
     <label class="check-field"><input type="checkbox" name="insecure_tls" {% if config.get('insecure_tls') %}checked{% endif %}><span>Allow self-signed TLS certificates</span></label>
     <div class="form-actions"><a class="button secondary" href="/accounts">Cancel</a><button class="button primary" type="submit">Save account</button></div>
   </section>
 </form>
 {% if account %}
   {% if config.get('auth_method') == 'oauth' %}
-  <section class="panel">
+  <section class="panel" data-account-oauth-panel>
     <div class="section-heading"><div><h2>Sign in</h2><p>{% if account.signed_in %}{% if not account.has_refresh_token %}Signed in (no refresh token — you'll need to sign in again when it expires in {{ account.no_refresh_minutes }} min){% else %}Signed in as {{ config.get('username') or 'user' }}; the token refreshes automatically.{% endif %}{% else %}Not signed in. Register the app with the identity provider, then approve access.{% endif %}</p></div></div>
     <a class="button primary" href="/accounts/{{ account.id }}/signin">Sign in with OAuth</a>
     <p class="muted">After approving, your browser may show a page that can’t be reached at <code>127.0.0.1</code> — copy that whole address and paste it here.</p>
@@ -60,5 +62,13 @@
   <section class="panel"><form method="post" action="/accounts/{{ account.id }}/delete" data-confirm="Delete this saved account?"><input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}">
     <button class="button danger">Delete account</button>
   </form></section>
+  {% if config.get('type') == 'google_workspace' %}
+  <section class="panel">
+    <h2>Domain-wide delegation</h2>
+    <p>In Google Admin console, open <strong>Security → Access and data control → API controls → Manage domain-wide delegation</strong>.</p>
+    <p>Client ID: <code>{{ config.get('sa_client_id','') }}</code></p>
+    <p>Authorised scopes (comma-separated):<br><code>{{ google_workspace_scopes }}</code></p>
+  </section>
+  {% endif %}
 {% endif %}
 {% endblock %}

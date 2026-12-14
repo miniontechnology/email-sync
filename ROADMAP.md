@@ -17,10 +17,11 @@ Roughly in priority order; open an issue/PR to reprioritise.
 - Nested contact folders.
 - Contact photos and event attachments.
 - Shared-mailbox contacts and calendars.
-- Admin accounts (Microsoft app-only access, Google Workspace domain-wide delegation, Stalwart/Dovecot
 - Server admin logins (Stalwart impersonation, Dovecot master user and SASL authorization identity)
   and bulk creation of per-user migrations — done.
-- Google Workspace service accounts and Microsoft app-only admin access.
+- Google Workspace service-account domain-wide delegation — done; CardDAV/CalDAV DWD has not been
+  verified against a real tenant.
+- Microsoft app-only admin access.
 - EWS only for on-premises Exchange (Exchange Online turns EWS off by April 2027).
 - Exchange ActiveSync not planned (built for phones; not faster than IMAP or Graph).
 - Sieve filters / Gmail filters export, signatures, vacation responder, other account settings.

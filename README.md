@@ -89,6 +89,32 @@ While the consent screen publishing status is **Testing**, Google refresh tokens
 to **In production** avoids this testing-mode expiry. Gmail IMAP access must also be enabled in
 Gmail settings.
 
+## Google Workspace service accounts (domain-wide delegation)
+
+For administrator-managed migrations without mailbox passwords, use a Google Workspace service
+account with domain-wide delegation (DWD):
+
+1. In Google Cloud Console, create a service account and enable domain-wide delegation for it.
+2. Create a JSON key for the service account and keep the downloaded file private.
+3. In Google Admin console, open **Security → Access and data control → API controls → Manage
+   domain-wide delegation**. Add the service account's numeric client ID and authorize these
+   comma-separated scopes:
+
+   ```text
+   https://www.googleapis.com/auth/gmail.imap_admin,https://www.googleapis.com/auth/carddav,https://www.googleapis.com/auth/calendar
+   ```
+
+4. In Email Sync, add an account of type **Google Workspace (service account)** and paste the JSON
+   key. Select it for a Gmail/IMAP, CardDAV, or CalDAV endpoint, then enter the user's address in
+   **Act as mailbox**. For many users, use **Bulk create** with the Workspace account on the
+   appropriate endpoints.
+
+The `gmail.imap_admin` scope is DWD-only; it exposes all mailbox labels, including hidden labels,
+and ignores folder size limits. CardDAV and CalDAV DWD are expected to work but have not been
+verified against a real Workspace tenant. The JSON key is a powerful credential: Email Sync stores
+it encrypted and never renders it back after saving. Keep the encryption key and data volume
+protected.
+
 Google Account app passwords and Google Takeout exports remain supported alternatives. App
 passwords can be used for Gmail IMAP; Takeout `.vcf`, `.ics`, or `.zip` files can be used as
 contacts and calendar sources. Each `.vcf`/`.ics` file (or zip entry) may be up to 200 MB, a
@@ -207,7 +233,8 @@ own username and password, then choose its **Admin access** mode:
   Dovecot and Cyrus configurations that permit this access).
 
 Choose a saved admin account for the endpoint and enter **Act as mailbox** for the user being
-migrated. Google and Microsoft OAuth accounts do not support these server admin login modes.
+migrated. Google and Microsoft OAuth accounts do not support these server admin login modes;
+Google Workspace DWD service accounts are described above.
 
 For many users, open **Bulk create** and choose the source and destination admin accounts for each
 endpoint. Enter one mailbox per line (`source`), or a source and destination using `source,

@@ -24,6 +24,34 @@ document.addEventListener("DOMContentLoaded", () => {
     if (form && !window.confirm(form.dataset.confirm)) event.preventDefault();
   });
 
+  const accountType = document.querySelector('form.form-stack select[name="type"]');
+  if (accountType) {
+    const updateAccountForm = () => {
+      const isWorkspace = accountType.value === "google_workspace";
+      for (const name of [
+        "tenant", "url", "host", "port", "security", "username", "auth_method",
+        "admin_mode", "master_separator", "password", "token", "issuer_url",
+        "client_id", "client_secret", "scopes", "insecure_tls"
+      ]) {
+        const input = accountType.form.querySelector(`[name="${name}"]`);
+        const field = input?.closest(".field, .check-field");
+        if (field) field.hidden = isWorkspace;
+      }
+      const keyField = accountType.form.querySelector("[data-service-account-key-field]");
+      if (keyField) keyField.hidden = !isWorkspace;
+      for (const selector of ["[data-admin-help]", "[data-google-oauth-help]"]) {
+        const help = accountType.form.querySelector(selector);
+        if (help) help.hidden = isWorkspace;
+      }
+      const workspaceHelp = accountType.form.querySelector("[data-google-workspace-help]");
+      if (workspaceHelp) workspaceHelp.hidden = !isWorkspace;
+      const oauthPanel = document.querySelector("[data-account-oauth-panel]");
+      if (oauthPanel) oauthPanel.hidden = isWorkspace;
+    };
+    accountType.addEventListener("change", updateAccountForm);
+    updateAccountForm();
+  }
+
   const updateEndpoint = (prefix) => {
     const select = document.querySelector(`select[name="${prefix}_type"]`);
     const fields = document.querySelector(`[data-endpoint-fields="${prefix}"]`);
