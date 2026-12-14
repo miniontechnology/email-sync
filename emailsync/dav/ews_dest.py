@@ -588,20 +588,23 @@ class EwsCalendarsDestination(EwsDavDestinationBase):
         recurrence_utc = recurrence_id.astimezone(_UTC).replace(tzinfo=None, second=0, microsecond=0)
         return start_utc == recurrence_utc
 
-    def _find_occurrence(self, folder, uid, recurrence_id, all_day):
+    def _find_occurrence(self, folder, uid, master_id, recurrence_id, all_day):
         start, end = self._occurrence_window(recurrence_id)
         occurrences = call_ews(lambda: list(folder.view(start=start, end=end)))
         for occurrence in occurrences:
             if isinstance(occurrence, Exception):
                 call_ews(_raise, occurrence)
             if self._matches_occurrence(occurrence, uid, recurrence_id, all_day):
-                return occurrence
+                master = call_ews(occurrence.recurring_master)
+                call_ews(master.refresh)
+                if _id(master.id) == _id(master_id):
+                    return occurrence
         return None
 
-    def _apply_occurrences(self, folder, uid, body, overrides, exdates):
+    def _apply_occurrences(self, folder, uid, master_id, body, overrides, exdates):
         all_day = bool(body.get("isAllDay"))
         for recurrence_id in exdates:
-            occurrence = self._find_occurrence(folder, uid, recurrence_id, all_day)
+            occurrence = self._find_occurrence(folder, uid, master_id, recurrence_id, all_day)
             if occurrence is None:
                 logger.warning(
                     "EWS did not find an occurrence to delete for UID %s on %s.", uid, recurrence_id
@@ -609,7 +612,7 @@ class EwsCalendarsDestination(EwsDavDestinationBase):
                 continue
             call_ews(lambda occurrence=occurrence: occurrence.delete(send_meeting_cancellations=SEND_TO_NONE))
         for recurrence_id, override in overrides:
-            occurrence = self._find_occurrence(folder, uid, recurrence_id, all_day)
+            occurrence = self._find_occurrence(folder, uid, master_id, recurrence_id, all_day)
             if occurrence is None:
                 logger.warning(
                     "EWS did not find an occurrence to override for UID %s on %s.", uid, recurrence_id
@@ -651,7 +654,7 @@ class EwsCalendarsDestination(EwsDavDestinationBase):
             if not _id(item.id):
                 raise PermanentError("EWS did not return an ID for the created calendar event.")
             if recurring:
-                self._apply_occurrences(item.folder, uid, body, overrides, exdates)
+                self._apply_occurrences(item.folder, uid, item.id, body, overrides, exdates)
             self._upload_attachments(item, attachments, body.get("subject"))
             if complex_write:
                 current = self._fetch(_id(item.id), ())

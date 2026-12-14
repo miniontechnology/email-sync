@@ -213,8 +213,21 @@ class FakeItem:
         self.save_change_keys = []
         self.delete_calls = []
         self.attachments = []
+        self.refresh_calls = 0
         self.__dict__.update(fields)
         type(self).instances.append(self)
+
+    def recurring_master(self):
+        return FakeItem(
+            account=self.account,
+            folder=self.folder,
+            id=getattr(self, "master_id", None),
+            type="RecurringMaster",
+        )
+
+    def refresh(self):
+        self.refresh_calls += 1
+        return self
 
     def save(self, **kwargs):
         self.save_calls.append(kwargs)
@@ -914,6 +927,7 @@ def test_calendar_occurrence_override_delete_and_missing_warning(monkeypatch, ca
         changekey="ck-cancelled",
         uid="event-uid",
         type="Occurrence",
+        master_id="master",
         original_start=EWSDateTime(2025, 4, 2, 8, tzinfo=EWSTimeZone.from_ms_id("UTC")),
         start=EWSDateTime(2025, 4, 2, 8, tzinfo=EWSTimeZone.from_ms_id("UTC")),
     )
@@ -924,6 +938,7 @@ def test_calendar_occurrence_override_delete_and_missing_warning(monkeypatch, ca
         changekey="ck-overridden",
         uid="event-uid",
         type="Occurrence",
+        master_id="master",
         original_start=EWSDateTime(2025, 4, 3, 8, tzinfo=EWSTimeZone.from_ms_id("UTC")),
         start=EWSDateTime(2025, 4, 3, 8, tzinfo=EWSTimeZone.from_ms_id("UTC")),
     )
@@ -938,6 +953,7 @@ def test_calendar_occurrence_override_delete_and_missing_warning(monkeypatch, ca
     destination._apply_occurrences(
         account.calendar,
         "event-uid",
+        "master",
         {"isAllDay": False},
         [(dt.datetime(2025, 4, 3, 8, tzinfo=dt.UTC), override)],
         [dt.datetime(2025, 4, 2, 8, tzinfo=dt.UTC)],
@@ -953,11 +969,63 @@ def test_calendar_occurrence_override_delete_and_missing_warning(monkeypatch, ca
     destination._apply_occurrences(
         account.calendar,
         "event-uid",
+        "master",
         {"isAllDay": False},
         [],
         [dt.datetime(2025, 4, 3, 8, tzinfo=dt.UTC)],
     )
     assert any("did not find an occurrence to delete" in record.message for record in caplog.records)
+
+
+def test_calendar_occurrence_changes_only_apply_to_new_master(monkeypatch):
+    monkeypatch.setattr(ews_dest, "CalendarItem", FakeItem)
+    account = FakeAccount()
+    destination = _destination(EwsCalendarsDestination, account, monkeypatch)
+    cancelled_date = dt.datetime(2025, 4, 2, 8, tzinfo=dt.UTC)
+    overridden_date = dt.datetime(2025, 4, 3, 8, tzinfo=dt.UTC)
+
+    def occurrence(item_id, master_id, start):
+        return FakeItem(
+            account=account,
+            folder=account.calendar,
+            id=item_id,
+            changekey=f"ck-{item_id}",
+            uid="event-uid",
+            type="Occurrence",
+            master_id=master_id,
+            original_start=EWSDateTime.from_datetime(start),
+            start=EWSDateTime.from_datetime(start),
+        )
+
+    old_cancelled = occurrence("old-cancelled", "old-master", cancelled_date)
+    new_cancelled = occurrence("new-cancelled", "new-master", cancelled_date)
+    old_overridden = occurrence("old-overridden", "old-master", overridden_date)
+    new_overridden = occurrence("new-overridden", "new-master", overridden_date)
+    account.calendar.occurrences = [
+        old_cancelled,
+        new_cancelled,
+        old_overridden,
+        new_overridden,
+    ]
+    override = {
+        "start": {"dateTime": "2025-04-03T10:00:00", "timeZone": "W. Europe Standard Time"},
+        "end": {"dateTime": "2025-04-03T11:00:00", "timeZone": "W. Europe Standard Time"},
+        "subject": "Moved",
+    }
+
+    destination._apply_occurrences(
+        account.calendar,
+        "event-uid",
+        "new-master",
+        {"isAllDay": False},
+        [(overridden_date, override)],
+        [cancelled_date],
+    )
+
+    assert old_cancelled.delete_calls == []
+    assert new_cancelled.delete_calls[0]["send_meeting_cancellations"] is SEND_TO_NONE
+    assert old_overridden.save_calls == []
+    assert new_overridden.save_calls[0]["send_meeting_invitations"] is SEND_TO_NONE
 
 
 def test_two_way_validation_and_ews_destination_form_parsing(tmp_path):
