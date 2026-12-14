@@ -883,6 +883,43 @@ def test_api_test_lists_jmap_dav_destination_collections(tmp_path, monkeypatch):
     assert response.json()["folders"] == [{"source": "Default", "target": "address-book-1"}]
 
 
+def test_api_test_connects_jmap_mail_destination_without_listing_folders(tmp_path, monkeypatch):
+    connected = []
+
+    class FakeJmapDestination:
+        def __init__(self, endpoint, _options):
+            connected.append(endpoint)
+
+        def connect(self):
+            return self
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("emailsync.web.app.make_dest", FakeJmapDestination)
+    settings, store, manager = make_manager(tmp_path)
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        response = client.post(
+            "/api/test",
+            json={
+                "kind": "mail",
+                "side": "dest",
+                "endpoint": {
+                    "type": "jmap",
+                    "url": "https://jmap.example",
+                    "username": "alice",
+                    "token": "jmap-token",
+                },
+            },
+        )
+
+    assert response.status_code == 200
+    assert response.json() == {"ok": True, "detail": "Connection successful.", "folders": []}
+    assert len(connected) == 1
+    assert connected[0].type == "jmap"
+
+
 def test_graph_endpoint_apis_list_source_collections(tmp_path, monkeypatch):
     closed = []
 

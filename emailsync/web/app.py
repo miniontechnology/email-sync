@@ -1604,7 +1604,7 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                 dest = make_dest(endpoint, options)
                 try:
                     dest.connect()
-                    if kind == "mail" and side in ("source", "dest"):
+                    if kind == "mail" and (side == "source" or endpoint.type == "imap"):
                         folders = [
                             {"source": folder.name, "target": folder.role or folder.name}
                             for folder in dest.folders.values()
