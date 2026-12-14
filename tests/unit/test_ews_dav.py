@@ -641,7 +641,7 @@ def test_ews_listing_requests_text_body_only_when_supported(kind, build, support
 def test_ews_modified_occurrence_requests_text_body_only_when_supported(build, supports_text_body):
     account = SimpleNamespace(version=SimpleNamespace(build=build))
     calls = []
-    account.fetch = lambda **kwargs: (calls.append(kwargs) or [SimpleNamespace()])
+    account.fetch = lambda **kwargs: calls.append(kwargs) or [SimpleNamespace()]
     source = EwsDavSource(Endpoint("ews"), "calendars")
     source.account = account
 
