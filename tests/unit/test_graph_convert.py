@@ -831,6 +831,62 @@ def test_ics_to_graph_event_maps_supported_recurrences(start, rrule, expected_pa
 
 
 @pytest.mark.parametrize(
+    ("frequency", "month_clause", "start", "month"),
+    (
+        ("MONTHLY", "", "DTSTART:20240115T090000Z", None),
+        ("YEARLY", ";BYMONTH=6", "DTSTART:20240115T090000Z", 6),
+    ),
+)
+@pytest.mark.parametrize("day", (29, 30, 31))
+def test_ics_to_graph_event_accepts_clamped_month_end_rules(frequency, month_clause, start, month, day):
+    monthdays = ",".join(str(value) for value in range(28, day + 1))
+    body, _, _ = ics_to_graph_event(
+        _ics_event(start, f"RRULE:FREQ={frequency}{month_clause};BYMONTHDAY={monthdays};BYSETPOS=-1")
+    )
+    pattern = {
+        "type": "absoluteYearly" if frequency == "YEARLY" else "absoluteMonthly",
+        "interval": 1,
+        "dayOfMonth": day,
+    }
+    if month is not None:
+        pattern["month"] = month
+
+    assert body["recurrence"]["pattern"] == pattern
+
+
+@pytest.mark.parametrize(
+    ("frequency", "month_clause", "start", "month"),
+    (
+        ("MONTHLY", "", "DTSTART:20240115T090000Z", None),
+        ("YEARLY", ";BYMONTH=6", "DTSTART:20240115T090000Z", 6),
+    ),
+)
+@pytest.mark.parametrize("day", (29, 30, 31))
+def test_ics_to_graph_event_warns_when_short_month_rule_moves_later(
+    caplog,
+    frequency,
+    month_clause,
+    start,
+    month,
+    day,
+):
+    with caplog.at_level("WARNING"):
+        body, _, _ = ics_to_graph_event(
+            _ics_event(start, f"RRULE:FREQ={frequency}{month_clause};BYMONTHDAY={day}")
+        )
+    pattern = {
+        "type": "absoluteYearly" if frequency == "YEARLY" else "absoluteMonthly",
+        "interval": 1,
+        "dayOfMonth": day,
+    }
+    if month is not None:
+        pattern["month"] = month
+
+    assert body["recurrence"]["pattern"] == pattern
+    assert sum("last day of shorter months" in record.message for record in caplog.records) == 1
+
+
+@pytest.mark.parametrize(
     "rrule",
     [
         "FREQ=HOURLY",

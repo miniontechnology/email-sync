@@ -159,9 +159,11 @@ and IM addresses, and yearless birthdays are preserved in personal notes. Contac
 copied. For calendar destinations, attendees and the organizer are written into the event
 description because sending a Graph event with attendees sends invitations; Email Sync never sends
 the Graph `attendees` property. Unsupported repeat rules and tasks/journal entries fail clearly
-rather than being flattened. Floating event times are treated as UTC. A changed recurring event is
-recreated instead of patched in place. Event attachments are not copied, and Teams meeting settings
-are not copied; the meeting join link is added to the event description.
+rather than being flattened. Plain monthly or yearly repeats on days 29–31 may move to the last day
+of shorter months in Outlook; Email Sync logs a warning when importing them. Floating event times
+are treated as UTC. A changed recurring event is recreated instead of patched in place. Event
+attachments are not copied, and Teams meeting settings are not copied; the meeting join link is
+added to the event description.
 
 ## Microsoft 365 app-only access
 

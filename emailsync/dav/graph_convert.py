@@ -1,6 +1,7 @@
 """Deterministic Microsoft Graph contacts and event conversion."""
 
 import datetime as dt
+import logging
 import re
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -8,6 +9,8 @@ from icalendar import Alarm, Calendar, Event, vCalAddress
 from icalendar.timezone.windows_to_olson import WINDOWS_TO_OLSON
 
 from emailsync.errors import PermanentError
+
+logger = logging.getLogger(__name__)
 
 DAY_CODES = {
     "sunday": "SU",
@@ -1068,9 +1071,13 @@ def _graph_recurrence(event, start_date, timezone_name, timezone):
         if frequency == "YEARLY" and month is not None and not 1 <= month <= 12:
             _unsupported_rrule(rule_text)
         month_value = month or start_date.month
-        maximum_monthday = monthdays == [28, 29, 30, 31] and setpos == -1
+        clamped_monthday = None
+        if setpos == -1 and monthdays:
+            candidate = max(monthdays)
+            if 29 <= candidate <= 31 and sorted(monthdays) == list(range(28, candidate + 1)):
+                clamped_monthday = candidate
         if weekdays:
-            if monthdays or maximum_monthday:
+            if monthdays:
                 _unsupported_rrule(rule_text)
             days, index = _relative_rule(weekdays, setpos, rule_text)
             pattern.update(
@@ -1081,14 +1088,21 @@ def _graph_recurrence(event, start_date, timezone_name, timezone):
             if frequency == "YEARLY":
                 pattern["month"] = month_value
         else:
-            if setpos is not None and not maximum_monthday:
+            if setpos is not None and clamped_monthday is None:
                 _unsupported_rrule(rule_text)
-            if maximum_monthday:
-                day_of_month = 31
+            if clamped_monthday is not None:
+                day_of_month = clamped_monthday
             elif monthdays:
                 if len(monthdays) != 1 or not 1 <= monthdays[0] <= 31:
                     _unsupported_rrule(rule_text)
                 day_of_month = monthdays[0]
+                if day_of_month >= 29:
+                    uid = _text(event.get("uid")).strip() or "unknown"
+                    logger.warning(
+                        "Outlook may move the %s recurrence for UID %s to the last day of shorter months.",
+                        day_of_month,
+                        uid,
+                    )
             else:
                 day_of_month = start_date.day
             pattern.update(
