@@ -12,11 +12,11 @@
     <div class="options-grid">
       <label class="field"><span>Account name</span><input name="name" required value="{{ account.name if account else '' }}"></label>
       <label class="field"><span>Connection type</span><select name="type">
-        {% for value, label in [('jmap','JMAP'),('imap','IMAP'),('carddav','CardDAV'),('caldav','CalDAV'),('google','Google'),('google_workspace','Google Workspace (service account)'),('microsoft','Microsoft 365 / Outlook')] %}
+        {% for value, label in [('jmap','JMAP'),('imap','IMAP'),('carddav','CardDAV'),('caldav','CalDAV'),('google','Google'),('google_workspace','Google Workspace (service account)'),('microsoft','Microsoft 365 / Outlook'),('microsoft_app','Microsoft 365 (app-only)')] %}
         <option value="{{ value }}" {% if config.get('type','jmap') == value %}selected{% endif %}>{{ label }}</option>
         {% endfor %}
       </select></label>
-      <label class="field"><span>Tenant (Microsoft only)</span><input name="tenant" value="{{ config.get('tenant','') }}" placeholder="common"></label>
+      <label class="field"><span>Tenant ID or domain (Microsoft only)</span><input name="tenant" value="{{ config.get('tenant','') }}" placeholder="common (OAuth only)"></label>
       <label class="field"><span>Server URL</span><input name="url" value="{{ config.get('url','') }}" placeholder="https://mail.example.com"></label>
       <label class="field"><span>Host</span><input name="host" value="{{ config.get('host','') }}" placeholder="imap.example.com"></label>
       <label class="field"><span>Port</span><input name="port" type="number" value="{{ config.get('port','') }}"></label>
@@ -41,11 +41,14 @@
       <label class="field"><span>OAuth client ID (optional)</span><input name="client_id" value="{{ config.get('client_id','') }}"></label>
       <label class="field"><span>New OAuth client secret</span><input type="password" name="client_secret" autocomplete="new-password" placeholder="{{ 'Secret saved; leave blank to keep it' if account and account.has_client_secret else 'Leave blank for public clients' }}"></label>
       <label class="field full"><span>OAuth scopes (space separated; blank uses supported migration scopes)</span><input name="scopes" value="{{ config.get('scopes','') }}"></label>
+      <label class="field" {% if config.get('type','jmap') != 'microsoft_app' %}hidden{% endif %}><span>App client ID</span><input name="app_client_id" value="{{ config.get('app_client_id','') }}"></label>
+      <label class="field" {% if config.get('type','jmap') != 'microsoft_app' %}hidden{% endif %}><span>New app client secret</span><input type="password" name="app_client_secret" autocomplete="new-password" placeholder="{{ 'Secret saved; leave blank to keep it' if account and account.has_app_client_secret else 'Paste the Microsoft app client secret' }}"></label>
       <label class="field full" data-service-account-key-field {% if config.get('type','jmap') != 'google_workspace' %}hidden{% endif %}><span>Service account key (JSON)</span><textarea name="service_account_key" rows="8" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="{{ 'Key saved; leave blank to keep it' if account and account.has_service_account_key else 'Paste the service account JSON key' }}"></textarea></label>
     </div>
     <p class="muted" data-admin-help>Username/Password are the admin’s own; each migration names the mailbox to act as. Stalwart admins need the <code>impersonate</code> permission.</p>
     <p class="muted" data-google-oauth-help>Google: enter the client ID and secret of your Google Cloud Desktop OAuth client, save, then sign in. Server, host and authentication fields are ignored.<br>Microsoft 365 / Outlook: enter the client ID of your Entra app registration (no secret), and a tenant if your app is limited to one organisation, then save and sign in. Use the account as a Generic IMAP mail source or a Microsoft 365 / Outlook contacts or calendar source.</p>
     <p class="muted" data-google-workspace-help hidden>Create a Google Cloud service account, enable domain-wide delegation, and paste its JSON key. After saving, authorise the client ID and scopes shown on the account page in the Admin console. The key is a powerful credential stored encrypted. Gmail IMAP uses <code>gmail.imap_admin</code> and shows all labels, including hidden labels. CardDAV and CalDAV domain-wide delegation are expected to work but have not been verified against a real tenant.</p>
+    <p class="muted" data-microsoft-app-help hidden>Use a single-tenant Entra app with application permissions and admin consent. The tenant and app client ID are required; the client secret is stored encrypted, expires, and must be replaced here when rotated.</p>
     <label class="check-field"><input type="checkbox" name="insecure_tls" {% if config.get('insecure_tls') %}checked{% endif %}><span>Allow self-signed TLS certificates</span></label>
     <div class="form-actions"><a class="button secondary" href="/accounts">Cancel</a><button class="button primary" type="submit">Save account</button></div>
   </section>
@@ -68,6 +71,17 @@
     <p>In Google Admin console, open <strong>Security → Access and data control → API controls → Manage domain-wide delegation</strong>.</p>
     <p>Client ID: <code>{{ config.get('sa_client_id','') }}</code></p>
     <p>Authorised scopes (comma-separated):<br><code>{{ google_workspace_scopes }}</code></p>
+  </section>
+  {% endif %}
+  {% if config.get('type') == 'microsoft_app' %}
+  <section class="panel">
+    <h2>Microsoft 365 app setup</h2>
+    <p>Add the <strong>IMAP.AccessAsApp</strong> application permission under <strong>Office 365 Exchange Online</strong>, and <strong>Contacts.Read</strong> and <strong>Calendars.Read</strong> application permissions under <strong>Microsoft Graph</strong>. Grant admin consent.</p>
+    <p>For IMAP mailbox access, connect to Exchange Online PowerShell and run:</p>
+    <pre><code>Connect-ExchangeOnline -Organization {{ config.get('tenant','') }}
+New-ServicePrincipal -AppId {{ config.get('app_client_id','') }} -ObjectId &lt;Enterprise application object ID&gt;
+Add-MailboxPermission -Identity &lt;mailbox&gt; -User &lt;service principal ID&gt; -AccessRights FullAccess</code></pre>
+    <p>Microsoft Graph application permissions granted in Entra reach every mailbox in the tenant. To limit access to selected mailboxes, do not grant <code>Contacts.Read</code> or <code>Calendars.Read</code> in Entra. Instead, assign the equivalent <strong>Application Contacts.Read</strong> and <strong>Application Calendars.Read</strong> roles through Exchange RBAC for Applications with a management scope. Entra grants are unscoped and override any RBAC scope. Client secrets expire; replace the secret on this page when rotated.</p>
   </section>
   {% endif %}
 {% endif %}

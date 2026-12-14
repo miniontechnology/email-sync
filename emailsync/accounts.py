@@ -5,16 +5,19 @@ from emailsync.options import Endpoint, act_as_error
 from emailsync.providers import (
     GOOGLE_WORKSPACE_ENDPOINTS,
     GOOGLE_WORKSPACE_SCOPES,
+    MICROSOFT_APP_ENDPOINTS,
+    MICROSOFT_APP_SCOPES,
     PROVIDER_PRESETS,
 )
 
 ACCOUNT_CONNECTION_FIELDS = ("url", "host", "port", "security", "username", "insecure_tls")
-ADMIN_MODES = {"", "stalwart", "master", "authzid", "google"}
+ADMIN_MODES = {"", "stalwart", "master", "authzid", "google", "microsoft"}
 ADMIN_ENDPOINT_TYPES = {
     "stalwart": {"imap", "jmap", "carddav", "caldav"},
     "master": {"imap"},
     "authzid": {"imap"},
     "google": {"gmail", "imap", "carddav", "caldav"},
+    "microsoft": {"imap", "graph"},
 }
 
 
@@ -36,8 +39,14 @@ def check_account_compat(endpoint: Endpoint, account) -> str | None:
         return f"Account '{name}' has an unsupported admin access mode."
     if config.get("type") == "google_workspace" and admin_mode != "google":
         return f"Account '{name}' has an unsupported admin access mode."
+    if config.get("type") == "microsoft_app" and admin_mode != "microsoft":
+        return f"Account '{name}' has an unsupported admin access mode."
     if admin_mode == "google" and (
         config.get("type") != "google_workspace" or auth_method != "service_account"
+    ):
+        return f"Account '{name}' has an unsupported admin access mode."
+    if admin_mode == "microsoft" and (
+        config.get("type") != "microsoft_app" or auth_method != "client_credentials"
     ):
         return f"Account '{name}' has an unsupported admin access mode."
     if endpoint.act_as:
@@ -48,10 +57,10 @@ def check_account_compat(endpoint: Endpoint, account) -> str | None:
         ):
             return error
     if admin_mode:
-        if admin_mode == "google":
-            if endpoint.type not in ADMIN_ENDPOINT_TYPES["google"]:
+        if admin_mode in ("google", "microsoft"):
+            if endpoint.type not in ADMIN_ENDPOINT_TYPES[admin_mode]:
                 return (
-                    f"Account '{name}' uses google admin access, which can't be used "
+                    f"Account '{name}' uses {admin_mode} admin access, which can't be used "
                     f"for {endpoint.type.upper()}."
                 )
             if not endpoint.act_as:
@@ -127,20 +136,35 @@ def resolve_endpoint(endpoint: Endpoint | None, accounts, token_manager=None) ->
     admin_mode = config.get("admin_mode", "")
     endpoint.login_username = ""
     endpoint.authzid = ""
-    if admin_mode == "google":
-        for field, value in GOOGLE_WORKSPACE_ENDPOINTS[endpoint.type].items():
+    if admin_mode in ("google", "microsoft"):
+        endpoint_config = (
+            GOOGLE_WORKSPACE_ENDPOINTS[endpoint.type]
+            if admin_mode == "google"
+            else MICROSOFT_APP_ENDPOINTS[endpoint.type]
+        )
+        for field, value in endpoint_config.items():
             setattr(endpoint, field, value)
         endpoint.insecure_tls = False
+        endpoint.password = ""
+        endpoint.token = ""
         endpoint.username = endpoint.act_as
         if token_manager is None:
-            raise AuthError(
-                f"Google Workspace service-account access for account '{account['name']}' is unavailable."
+            if admin_mode == "google":
+                raise AuthError(
+                    f"Google Workspace service-account access for account '{account['name']}' is unavailable."
+                )
+            raise AuthError(f"Microsoft app-only access for account '{account['name']}' is unavailable.")
+        if admin_mode == "google":
+            endpoint.token_provider = token_manager.service_account_provider(
+                int(endpoint.account_id),
+                endpoint.act_as,
+                GOOGLE_WORKSPACE_SCOPES[endpoint.type],
             )
-        endpoint.token_provider = token_manager.service_account_provider(
-            int(endpoint.account_id),
-            endpoint.act_as,
-            GOOGLE_WORKSPACE_SCOPES[endpoint.type],
-        )
+        else:
+            endpoint.token_provider = token_manager.app_token_provider(
+                int(endpoint.account_id),
+                MICROSOFT_APP_SCOPES[endpoint.type],
+            )
     elif admin_mode:
         admin = str(config.get("username") or "")
         if admin_mode == "stalwart":

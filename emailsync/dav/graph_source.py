@@ -2,7 +2,7 @@
 
 from urllib.parse import quote
 
-from emailsync.connectors.graph import GraphClient
+from emailsync.connectors.graph import GraphClient, GraphNotFoundError
 from emailsync.dav.graph_convert import contact_to_vcard, event_to_ics
 from emailsync.dav.source import DavScope, _decode_objects
 from emailsync.errors import PermanentError
@@ -38,12 +38,26 @@ class GraphSource:
         self.kind = kind
         self.transport = transport
         self.client = None
+        self.user_path = f"/users/{quote(endpoint.act_as, safe='@')}" if endpoint.act_as else "/me"
 
     def connect(self):
         client = GraphClient(self.endpoint, transport=self.transport)
         try:
-            path = "/me/contactFolders" if self.kind == "contacts" else "/me/calendars"
+            path = (
+                f"{self.user_path}/contactFolders"
+                if self.kind == "contacts"
+                else f"{self.user_path}/calendars"
+            )
             client.get(path, params={"$top": 1, "$select": "id"})
+        except GraphNotFoundError as exc:
+            client.close()
+            if self.endpoint.act_as:
+                raise PermanentError(
+                    f"Microsoft Graph found no user '{self.endpoint.act_as}'. For contacts and "
+                    "calendars, Act as mailbox must be the user's sign-in name (UPN) or object "
+                    "ID, which can differ from their email address."
+                ) from exc
+            raise
         except BaseException:
             client.close()
             raise
@@ -66,10 +80,10 @@ class GraphSource:
             entries = [
                 (
                     "Contacts",
-                    {"href": "/me/contacts", "displayname": "Contacts"},
+                    {"href": f"{self.user_path}/contacts", "displayname": "Contacts"},
                 )
             ]
-            folders = list(self.client.iter_values("/me/contactFolders", {"$top": 100}))
+            folders = list(self.client.iter_values(f"{self.user_path}/contactFolders", {"$top": 100}))
             folders.sort(
                 key=lambda item: (
                     str(item.get("displayName") or "").casefold(),
@@ -80,7 +94,10 @@ class GraphSource:
                 (
                     folder.get("displayName") or folder.get("id") or "Contacts",
                     {
-                        "href": f"/me/contactFolders/{quote(str(folder.get('id') or ''), safe='')}/contacts",
+                        "href": (
+                            f"{self.user_path}/contactFolders/"
+                            f"{quote(str(folder.get('id') or ''), safe='')}/contacts"
+                        ),
                         "id": folder.get("id"),
                         "displayname": folder.get("displayName") or "",
                     },
@@ -89,7 +106,7 @@ class GraphSource:
             )
             return _unique_scopes(entries)
 
-        calendars = list(self.client.iter_values("/me/calendars", {"$top": 100}))
+        calendars = list(self.client.iter_values(f"{self.user_path}/calendars", {"$top": 100}))
         calendars.sort(
             key=lambda item: (
                 str(item.get("name") or "").casefold(),
@@ -100,7 +117,9 @@ class GraphSource:
             (
                 calendar.get("name") or calendar.get("id") or "Calendar",
                 {
-                    "href": f"/me/calendars/{quote(str(calendar.get('id') or ''), safe='')}/events",
+                    "href": (
+                        f"{self.user_path}/calendars/{quote(str(calendar.get('id') or ''), safe='')}/events"
+                    ),
                     "id": calendar.get("id"),
                     "displayname": calendar.get("name") or "",
                 },
@@ -133,7 +152,7 @@ class GraphSource:
             if event_type == "seriesMaster":
                 event_id = quote(str(event.get("id") or ""), safe="")
                 detail = self.client.get(
-                    f"/me/events/{event_id}",
+                    f"{self.user_path}/events/{event_id}",
                     params={
                         "$select": (f"{EVENT_FIELDS},exceptionOccurrences,cancelledOccurrences"),
                         "$expand": "exceptionOccurrences",

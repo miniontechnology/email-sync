@@ -150,6 +150,40 @@ require administrator approval for these permissions.
 Contact photos, nested contact folders, and event attachments are not copied. Teams meeting settings
 are not copied; the meeting join link is added to the event description.
 
+## Microsoft 365 app-only access
+
+Microsoft 365 app-only access uses client credentials and requires a specific tenant ID or domain;
+`common`, `organizations`, and `consumers` cannot be used:
+
+1. Register a single-tenant app in Microsoft Entra and copy its application (client) ID and tenant
+   ID or verified domain. Create a client secret and keep it private.
+2. Add the **IMAP.AccessAsApp** application permission under **Office 365 Exchange Online**, and
+   **Contacts.Read** and **Calendars.Read** application permissions under **Microsoft Graph**.
+   Grant admin consent.
+3. For IMAP, connect to Exchange Online PowerShell and register the service principal and mailbox
+   access:
+
+   ```powershell
+   Connect-ExchangeOnline -Organization <tenant>
+   New-ServicePrincipal -AppId <client ID> -ObjectId <Enterprise application object ID>
+   Add-MailboxPermission -Identity <mailbox> -User <service principal ID> -AccessRights FullAccess
+   ```
+
+4. In Email Sync, add **Microsoft 365 (app-only)** with the tenant, app client ID, and client
+   secret. Select it for IMAP or a Microsoft Graph contacts/calendar source, then enter each target
+   user's address in **Act as mailbox**. For multiple users, use **Bulk create**.
+
+Microsoft Graph application permissions granted in Entra reach every mailbox in the tenant. To
+limit access to selected mailboxes, do not grant `Contacts.Read` or `Calendars.Read` in Entra.
+Instead, assign the equivalent **Application Contacts.Read** and **Application Calendars.Read**
+roles through Exchange RBAC for Applications with a management scope. Entra grants are unscoped
+and override any RBAC scope.
+
+For Graph contacts and calendars, **Act as mailbox** must be the user's sign-in name (UPN) or
+object ID; either can differ from their email address. Contacts and calendars remain one-way
+migrations. Client secrets expire; replace the secret on the account page when rotated. Email Sync
+stores it encrypted and never renders it back.
+
 ## Google Takeout mail (mbox)
 
 Choose **Google Takeout (mbox)** as the mail source to import `.mbox`, `.zip`, `.tgz`, or
