@@ -9,7 +9,8 @@ KINDS = ("mail", "contacts", "calendars")
 
 MAIL_SOURCE_TYPES = ("imap", "gmail", "ews")
 MAIL_TWO_WAY_SOURCE_TYPES = ("imap", "gmail")
-MAIL_DEST_TYPES = ("imap", "jmap")
+MAIL_DEST_TYPES = ("imap", "jmap", "ews")
+MAIL_TWO_WAY_DEST_TYPES = ("imap", "jmap")
 CONTACTS_SOURCE_TYPES = ("carddav", "file", "graph", "ews")
 CALENDARS_SOURCE_TYPES = ("caldav", "file", "graph", "ews")
 
@@ -174,7 +175,7 @@ class JobConfig:
             mail_source
             and mail_dest
             and mail_source.type in MAIL_TWO_WAY_SOURCE_TYPES
-            and mail_dest.type in MAIL_DEST_TYPES
+            and mail_dest.type in MAIL_TWO_WAY_DEST_TYPES
         ):
             kinds.append("mail")
         contacts_source, contacts_dest = (
@@ -232,7 +233,7 @@ class JobConfig:
             if mail["source"] and mail["dest"]:
                 if mail["source"].type not in MAIL_TWO_WAY_SOURCE_TYPES:
                     errors.append("Two-way sync requires an IMAP or Gmail mail source.")
-                if mail["dest"].type not in MAIL_DEST_TYPES:
+                if mail["dest"].type not in MAIL_TWO_WAY_DEST_TYPES:
                     errors.append("Two-way sync requires an IMAP or JMAP mail destination.")
             if not self.two_way_kinds():
                 errors.append(

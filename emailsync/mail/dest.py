@@ -763,4 +763,8 @@ class JmapDest:
 def make_dest(endpoint: Endpoint, options: Options):
     if endpoint.type == "jmap":
         return JmapDest(endpoint, options)
+    if endpoint.type == "ews":
+        from emailsync.mail.ews_dest import EwsDest
+
+        return EwsDest(endpoint, options)
     return ImapDest(endpoint, options)

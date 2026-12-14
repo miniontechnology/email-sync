@@ -11,6 +11,8 @@ from exchangelib import (
     Account,
     Configuration,
     Credentials,
+    ExtendedProperty,
+    Message,
 )
 from exchangelib.errors import (
     ErrorAccessDenied,
@@ -22,6 +24,7 @@ from exchangelib.errors import (
     TransportError,
     UnauthorizedError,
 )
+from exchangelib.fields import InvalidField
 from exchangelib.protocol import BaseProtocol, FailFast, Protocol
 from requests import ConnectionError as RequestsConnectionError
 from requests import Timeout as RequestsTimeout
@@ -35,6 +38,38 @@ _insecure_origins: set[tuple[str, str, int]] = set()
 _insecure_origins_lock = threading.Lock()
 _ews_protocol_refcounts = {}
 _ews_protocol_refcounts_lock = threading.Lock()
+
+
+class EwsFlagStatus(ExtendedProperty):
+    property_tag = 0x1090
+    property_type = "Integer"
+
+
+class EwsMessageFlags(ExtendedProperty):
+    property_tag = 0x0E07
+    property_type = "Integer"
+
+
+class EwsDeliveryTime(ExtendedProperty):
+    property_tag = 0x0E06
+    property_type = "SystemTime"
+
+
+class EwsLastVerbExecuted(ExtendedProperty):
+    property_tag = 0x1081
+    property_type = "Integer"
+
+
+for _field_name, _field in (
+    ("ews_flag_status", EwsFlagStatus),
+    ("ews_message_flags", EwsMessageFlags),
+    ("ews_delivery_time", EwsDeliveryTime),
+    ("ews_last_verb_executed", EwsLastVerbExecuted),
+):
+    try:
+        Message.get_field_by_fieldname(_field_name)
+    except InvalidField:
+        Message.register(_field_name, _field)
 
 
 def _origin(url):

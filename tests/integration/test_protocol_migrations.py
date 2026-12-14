@@ -543,6 +543,152 @@ def test_greenmail_to_stalwart_imap_is_idempotent(tmp_path):
     assert store.get_tasks(job_id)[0]["copied"] == 0
 
 
+def test_greenmail_to_stalwart_ews_destination_is_idempotent_and_syncs_seen(tmp_path, request):
+    _clear_stalwart()
+    source = _seed_greenmail([])
+    folder = f"EwsMail-{uuid4().hex[:8]}"
+    nested = f"{folder}/Nested"
+    message_specs = [
+        ("INBOX", f"ews-dest-seen-{uuid4()}", "EWS destination seen", [b"\\Seen"]),
+        (folder, f"ews-dest-flagged-{uuid4()}", "EWS destination flagged", [b"\\Flagged"]),
+        (nested, f"ews-dest-unflagged-{uuid4()}", "EWS destination unflagged", []),
+        (nested, f"ews-dest-answered-{uuid4()}", "EWS destination answered", [b"\\Answered"]),
+    ]
+    internaldate = datetime(2020, 1, 2, 3, 4, 5, tzinfo=UTC)
+    seed_conn = _imap(source)
+    try:
+        seed_conn.create_folder(folder)
+        seed_conn.create_folder(nested)
+        for source_folder, message_id, subject, flags in message_specs:
+            seed_conn.append(
+                source_folder,
+                _raw(message_id, subject),
+                flags=flags,
+                msg_time=internaldate,
+            )
+    finally:
+        seed_conn.logout()
+
+    destination = Endpoint(
+        "ews",
+        url="http://127.0.0.1:18080/EWS/Exchange.asmx",
+        username=STALWART_USER,
+        password=STALWART_PASSWORD,
+        ews_auth="basic",
+    )
+    destination_imap = Endpoint(
+        "imap",
+        host="127.0.0.1",
+        port=10143,
+        security="none",
+        username=STALWART_USER,
+        password=STALWART_PASSWORD,
+    )
+
+    def cleanup():
+        _seed_greenmail([])
+        for endpoint in (source, destination_imap):
+            conn = _imap(endpoint)
+            try:
+                for folder_name in (nested, folder):
+                    try:
+                        conn.delete_folder(folder_name)
+                    except Exception:
+                        pass
+            finally:
+                try:
+                    conn.logout()
+                except Exception:
+                    pass
+        _clear_stalwart()
+
+    request.addfinalizer(cleanup)
+    config = _mail_config(source, destination, workers=1)
+    config.options.sync_flags_labels = True
+    config.options.folder_map[nested] = nested
+    result, store, job_id = _run_mail(tmp_path, source, destination, config=config)
+    assert result.status == "completed", (
+        result.error,
+        store.get_tasks(job_id),
+        [
+            (row["source_key"], row["status"], row.get("error"))
+            for row in store.ledger_items(job_id, "mail", limit=None)
+        ],
+    )
+    assert store.get_tasks(job_id)[0]["copied"] == len(message_specs)
+
+    read_conn = _imap(destination_imap)
+    try:
+        destination_folders = {
+            value.decode() if isinstance(value, bytes) else str(value)
+            for _flags, _delimiter, value in read_conn.list_folders()
+        }
+        assert {"INBOX", folder, nested} <= destination_folders
+        for source_folder, message_id, subject, source_flags in message_specs:
+            read_conn.select_folder(source_folder, readonly=True)
+            uids = read_conn.search(["ALL"])
+            messages = read_conn.fetch(uids, [b"RFC822", b"FLAGS", b"INTERNALDATE"])
+            message = next(
+                data for data in messages.values() if data[b"RFC822"].find(message_id.encode()) >= 0
+            )
+            parsed = message_from_bytes(message[b"RFC822"])
+            assert parsed["Message-ID"] == f"<{message_id}>"
+            assert parsed["Subject"] == subject
+            assert parsed.get_payload(decode=True).decode().strip() == f"Body for {subject}."
+            actual_flags = {
+                flag.decode().casefold() if isinstance(flag, bytes) else str(flag).casefold()
+                for flag in message[b"FLAGS"]
+            }
+            if b"\\Seen" in source_flags:
+                assert "\\seen" in actual_flags
+            if b"\\Flagged" in source_flags:
+                assert "\\flagged" in actual_flags
+            if b"\\Answered" in source_flags:
+                assert "\\answered" in actual_flags
+            if not source_flags:
+                assert not ({"\\seen", "\\flagged"} & actual_flags)
+            actual_internaldate = message[b"INTERNALDATE"]
+            if actual_internaldate.tzinfo is None:
+                actual_internaldate = actual_internaldate.replace(tzinfo=UTC)
+            assert actual_internaldate.astimezone(UTC) == internaldate
+    finally:
+        read_conn.logout()
+
+    rerun, store, job_id = _run_mail(tmp_path, source, destination, config=config, store=store, job_id=job_id)
+    assert rerun.status == "completed", rerun.error
+    assert store.get_tasks(job_id)[0]["copied"] == 0
+
+    new_job, store, new_job_id = _run_mail(tmp_path, source, destination, config=config, store=store)
+    assert new_job.status == "completed", new_job.error
+    assert store.get_tasks(new_job_id)[0]["copied"] == 0
+
+    source_conn = _imap(source)
+    try:
+        source_conn.select_folder("INBOX", readonly=False)
+        source_conn.remove_flags(source_conn.search(["ALL"]), ["\\Seen"], silent=True)
+    finally:
+        source_conn.logout()
+    changed, store, job_id = _run_mail(
+        tmp_path, source, destination, config=config, store=store, job_id=job_id
+    )
+    assert changed.status == "completed", changed.error
+    assert store.get_tasks(job_id)[0]["copied"] == 0
+
+    read_conn = _imap(destination_imap)
+    try:
+        read_conn.select_folder("INBOX", readonly=True)
+        uids = read_conn.search(["ALL"])
+        inbox_messages = read_conn.fetch(uids, [b"RFC822", b"FLAGS"])
+        seen_uid = next(uid for uid, data in inbox_messages.items() if b"ews-dest-seen-" in data[b"RFC822"])
+        seen_flags = {
+            flag.decode().casefold() if isinstance(flag, bytes) else str(flag).casefold()
+            for flag in inbox_messages[seen_uid][b"FLAGS"]
+        }
+        assert "\\seen" not in seen_flags
+    finally:
+        read_conn.logout()
+
+
 def test_stalwart_ews_to_greenmail_imap_is_idempotent(tmp_path, request):
     _clear_stalwart()
     _seed_greenmail([])
