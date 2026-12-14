@@ -1,5 +1,6 @@
 """Job configuration: endpoints (where to read/write) and migration options."""
 
+import unicodedata
 from dataclasses import asdict, dataclass, field, fields
 from typing import Any
 
@@ -10,6 +11,21 @@ MAIL_SOURCE_TYPES = ("imap", "gmail")
 MAIL_DEST_TYPES = ("imap", "jmap")
 CONTACTS_SOURCE_TYPES = ("carddav", "file", "graph")
 CALENDARS_SOURCE_TYPES = ("caldav", "file", "graph")
+
+
+def act_as_error(act_as: str, admin_mode: str = "", master_separator: str = "*") -> str | None:
+    if (
+        len(act_as) > 254
+        or "%" in act_as
+        or any(char.isspace() or unicodedata.category(char) == "Cc" for char in act_as)
+    ):
+        return (
+            "Act as mailbox must be at most 254 characters and contain no whitespace, "
+            "control characters, or '%'."
+        )
+    if admin_mode == "master" and master_separator and master_separator in act_as:
+        return f"Act as mailbox must not contain the master user separator '{master_separator}'."
+    return None
 
 
 @dataclass
@@ -25,7 +41,13 @@ class Endpoint:
     url: str = ""  # JMAP / DAV base URL
     insecure_tls: bool = False
     files: list[str] = field(default_factory=list)  # uploaded or mounted source file paths
+    act_as: str = ""
     token_provider = None
+    login_username = ""
+    authzid = ""
+
+    def __post_init__(self):
+        self.act_as = str(self.act_as or "").strip()
 
     @classmethod
     def from_dict(cls, data: dict | None) -> "Endpoint | None":
@@ -46,15 +68,16 @@ class Endpoint:
         return d
 
     def describe(self) -> str:
+        username = self.act_as or self.username
         if self.type == "graph":
-            return f"Microsoft 365 / Outlook {self.username}".strip()
+            return f"Microsoft 365 / Outlook {username}".strip()
         if self.type in ("imap", "gmail"):
-            return f"{self.type.upper()} {self.username}@{self.host}:{self.effective_port()}"
+            return f"{self.type.upper()} {username}@{self.host}:{self.effective_port()}"
         if self.type == "mbox":
             return f"{len(self.files)} Takeout file(s)"
         if self.type == "file":
             return f"{len(self.files)} uploaded file(s)"
-        return f"{self.type.upper()} {self.username} @ {self.url}"
+        return f"{self.type.upper()} {username} @ {self.url}"
 
     def effective_port(self) -> int:
         if self.port:
@@ -90,6 +113,7 @@ class Options:
     max_deletions: int = 50
     max_deletion_percent: int = 10
     full_check_hours: int = 24
+    bulk_batch: str = ""
 
     def __post_init__(self):
         self.max_deletions = max(0, int(self.max_deletions))
@@ -218,6 +242,12 @@ class JobConfig:
                 ep = self.endpoints[kind][side]
                 if ep is None:
                     continue
+                if ep.act_as and not ep.account_id:
+                    if error := act_as_error(ep.act_as):
+                        errors.append(f"{kind.capitalize()} {side}: {error}")
+                    errors.append(
+                        f"{kind.capitalize()} {side}: Act as mailbox needs a saved account with admin access."
+                    )
                 if ep.type not in allowed[kind][idx]:
                     errors.append(f"{kind} {side}: unsupported type {ep.type!r}.")
                     continue

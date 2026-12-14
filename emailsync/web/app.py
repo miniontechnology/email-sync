@@ -10,6 +10,7 @@ import time
 import uuid
 import zipfile
 from contextlib import asynccontextmanager, nullcontext
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -30,7 +31,13 @@ from emailsync.dav.graph_source import GraphSource
 from emailsync.dav.jmap_dest import JmapDavDestination
 from emailsync.dav.source import DavSource, check_takeout_files
 from emailsync.db import Store
-from emailsync.jobs.manager import JobManager, ResetConfirmationRequired, merge_saved_settings, url_key
+from emailsync.jobs.manager import (
+    JobManager,
+    ResetConfirmationRequired,
+    _identity,
+    merge_saved_settings,
+    url_key,
+)
 from emailsync.mail.dest import make_dest
 from emailsync.mail.folders import folder_rows, format_folder_map, mbox_label_rows, parse_folder_map
 from emailsync.mail.mbox import MBOX_FILE_SUFFIXES
@@ -41,7 +48,7 @@ from emailsync.notify.settings import (
     save_notification_settings,
 )
 from emailsync.oauth import OAuthService, TokenManager
-from emailsync.options import Endpoint, JobConfig, Options
+from emailsync.options import Endpoint, JobConfig, Options, act_as_error
 from emailsync.providers import PROVIDER_PRESETS
 from emailsync.web.auth import SESSION_COOKIE, SESSION_MAX_AGE_SECONDS, WebAuth, require_auth, safe_next
 
@@ -84,11 +91,102 @@ def _format_job(job, store=None):
     }
 
 
+def _parse_bulk_users(text):
+    users = []
+    errors = []
+    sources = {}
+    destinations = {}
+    for line_number, raw_line in enumerate(str(text or "").splitlines(), 1):
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if "->" in line or "→" in line:
+            groups = re.split(r"\s*(?:->|→)\s*", line)
+            if len(groups) > 2:
+                errors.append(f"line {line_number}: more than two addresses.")
+                continue
+            if len(groups) != 2:
+                errors.append(f"line {line_number}: enter a source and destination mailbox.")
+                continue
+            addresses = [token for group in groups for token in re.split(r"[\s,]+", group.strip()) if token]
+            if len(addresses) > 2:
+                errors.append(f"line {line_number}: more than two addresses.")
+                continue
+            if len(addresses) != 2 or any(not group.strip() for group in groups):
+                errors.append(f"line {line_number}: enter a source and destination mailbox.")
+                continue
+            source, destination = addresses
+        elif "," in line:
+            groups = line.split(",")
+            if len(groups) > 2:
+                errors.append(f"line {line_number}: more than two addresses.")
+                continue
+            addresses = [token for group in groups for token in group.split()]
+            if len(addresses) > 2:
+                errors.append(f"line {line_number}: more than two addresses.")
+                continue
+            if len(groups) != 2 or len(addresses) != 2 or any(not group.strip() for group in groups):
+                errors.append(f"line {line_number}: enter a source and destination mailbox.")
+                continue
+            source, destination = addresses
+        else:
+            addresses = line.split()
+            if len(addresses) > 2:
+                errors.append(f"line {line_number}: more than two addresses.")
+                continue
+            if not addresses:
+                errors.append(f"line {line_number}: enter a mailbox.")
+                continue
+            source = addresses[0]
+            destination = addresses[1] if len(addresses) == 2 else source
+
+        for mailbox in (source, destination):
+            if error := act_as_error(mailbox):
+                message = f"line {line_number}: invalid act_as: {error}"
+                if message not in errors:
+                    errors.append(message)
+        source_key, destination_key = source.casefold(), destination.casefold()
+        if source_key in sources:
+            errors.append(
+                f"line {line_number}: source mailbox is repeated (first seen on line {sources[source_key]})."
+            )
+        else:
+            sources[source_key] = line_number
+        if destination_key in destinations:
+            errors.append(
+                f"line {line_number}: destination mailbox is repeated "
+                f"(first seen on line {destinations[destination_key]})."
+            )
+        else:
+            destinations[destination_key] = line_number
+        users.append((line_number, source, destination))
+    if not users:
+        errors.append("Bulk create: enter at least one user.")
+    return users, errors
+
+
+def _duplicate_job(config, jobs):
+    configured = [
+        (kind, side, endpoint)
+        for kind, pair in config.endpoints.items()
+        for side, endpoint in pair.items()
+        if endpoint is not None
+    ]
+    for job in jobs:
+        existing = JobConfig.from_dict(job["config"])
+        if configured and all(
+            _identity(existing.endpoints[kind].get(side)) == _identity(endpoint)
+            for kind, side, endpoint in configured
+        ):
+            return job
+    return None
+
+
 def _config_to_values(public_config, import_dir=None):
     values = {"name": public_config.get("name", "")}
     endpoints = public_config.get("endpoints") or {}
     import_root = Path(import_dir).expanduser().resolve() if import_dir is not None else None
-    endpoint_fields = ("type", "account_id", "host", "port", "security", "url", "username")
+    endpoint_fields = ("type", "account_id", "host", "port", "security", "url", "username", "act_as")
     for kind in ("mail", "contacts", "calendars"):
         pair = endpoints.get(kind) or {}
         for side in ("source", "dest"):
@@ -367,6 +465,14 @@ def _save_upload(source, path, filename, max_bytes):
 
 def _inherit_mail_settings(endpoint, mail_endpoint=None, inherit_credentials=True):
     if (
+        mail_endpoint
+        and endpoint.type in ("carddav", "caldav", "jmap", "graph")
+        and endpoint.account_id
+        and endpoint.account_id == mail_endpoint.account_id
+        and not endpoint.act_as
+    ):
+        endpoint.act_as = mail_endpoint.act_as
+    if (
         inherit_credentials
         and endpoint.type in ("carddav", "caldav", "jmap")
         and (not endpoint.username or not endpoint.password)
@@ -458,6 +564,7 @@ def _endpoint_from_form(
         url=url,
         insecure_tls=bool(form.get(prefix + "insecure_tls")),
         files=files,
+        act_as=str(form.get(prefix + "act_as") or "").strip(),
     )
     return _inherit_mail_settings(endpoint, mail_endpoint, inherit_mail_credentials)
 
@@ -526,6 +633,7 @@ async def _build_config(
         two_way=bool(form.get("two_way")),
         max_deletions=int(form.get("max_deletions") or 50),
         max_deletion_percent=int(form.get("max_deletion_percent") or 10),
+        bulk_batch=previous_config.options.bulk_batch if previous_config else "",
     )
     config = JobConfig(
         name=str(form.get("name") or ""),
@@ -655,6 +763,224 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                 "form_action": "/jobs",
             },
         )
+
+    @app.get("/jobs/bulk", response_class=HTMLResponse)
+    async def bulk_job_form(request: Request):
+        return templates.TemplateResponse(
+            request=request,
+            name="new_job.html",
+            context={
+                "errors": [],
+                "values": {},
+                "accounts": store.list_accounts(),
+                "editing": False,
+                "bulk": True,
+                "form_action": "/jobs/bulk",
+            },
+        )
+
+    @app.post("/jobs/bulk", response_class=HTMLResponse)
+    async def create_bulk_jobs(request: Request):
+        upload_dirs = set()
+        values = {}
+        errors = []
+
+        def add_error(message):
+            if message not in errors:
+                errors.append(message)
+
+        try:
+            form = await request.form()
+            values = _safe_form_values(form)
+            base_config, values, _ = await _build_config(request, settings, upload_dirs)
+            base_config.name = str(values.get("name") or "").strip() or "Bulk migration"
+            base_config.options.dry_run = True
+            accounts = {int(account["id"]): account for account in store.list_accounts()}
+            for error in base_config.validate():
+                add_error(error)
+
+            for kind, pair in base_config.endpoints.items():
+                for side, endpoint in pair.items():
+                    if endpoint is None:
+                        continue
+                    if side == "source" and endpoint.type in ("file", "mbox"):
+                        add_error(f"Bulk create: {kind} source cannot use file/mbox endpoints.")
+                    account = accounts.get(int(endpoint.account_id)) if endpoint.account_id else None
+                    admin_mode = (account or {}).get("config", {}).get("admin_mode", "")
+                    if admin_mode not in ("stalwart", "master", "authzid"):
+                        add_error(f"Bulk create: {kind} {side} must use a saved account with admin access.")
+
+            users, parse_errors = _parse_bulk_users(values.get("users", ""))
+            for error in parse_errors:
+                add_error(error)
+
+            existing_jobs = store.list_jobs()
+            configs = []
+            preview = []
+            for line_number, source, destination in users:
+                config = deepcopy(base_config)
+                prefix = str(values.get("name") or "").strip()
+                config.name = f"{prefix}: {source} → {destination}" if prefix else f"{source} → {destination}"
+                config.options.dry_run = True
+                for _kind, pair in config.endpoints.items():
+                    for side, endpoint in pair.items():
+                        if endpoint is None:
+                            continue
+                        endpoint.act_as = source if side == "source" else destination
+                        account = accounts.get(int(endpoint.account_id)) if endpoint.account_id else None
+                        account_config = (account or {}).get("config", {})
+                        mode = account_config.get("admin_mode", "")
+                        if mode:
+                            separator = str(account_config.get("master_separator") or "*").strip() or "*"
+                            if error := act_as_error(endpoint.act_as, mode, separator):
+                                add_error(f"line {line_number}: invalid act_as: {error}")
+
+                for error in manager._validate(config):
+                    add_error(f"line {line_number}: {error}")
+                if duplicate := _duplicate_job(config, existing_jobs):
+                    add_error(f"line {line_number}: already has a migration: {duplicate['name']}")
+                configs.append(config)
+                preview.append({"name": config.name, "source": source, "dest": destination})
+
+            _remove_upload_dirs(upload_dirs)
+            if errors:
+                return templates.TemplateResponse(
+                    request=request,
+                    name="new_job.html",
+                    context={
+                        "errors": errors,
+                        "values": values,
+                        "accounts": store.list_accounts(),
+                        "editing": False,
+                        "bulk": True,
+                        "form_action": "/jobs/bulk",
+                    },
+                    status_code=422,
+                )
+            if str(values.get("confirm") or "") != "1":
+                return templates.TemplateResponse(
+                    request=request,
+                    name="new_job.html",
+                    context={
+                        "errors": [],
+                        "values": values,
+                        "accounts": store.list_accounts(),
+                        "editing": False,
+                        "bulk": True,
+                        "form_action": "/jobs/bulk",
+                        "preview": preview,
+                    },
+                )
+
+            batch = uuid.uuid4().hex
+            for config in configs:
+                config.options.bulk_batch = batch
+            created = []
+            try:
+                with manager._lock:
+                    try:
+                        for config in configs:
+                            created.append(manager.create_job(config))
+                    except Exception:
+                        for job_id in created:
+                            try:
+                                store.delete_job(job_id)
+                            except Exception:
+                                pass
+                        raise
+            except Exception as exc:
+                return templates.TemplateResponse(
+                    request=request,
+                    name="new_job.html",
+                    context={
+                        "errors": [str(exc)],
+                        "values": values,
+                        "accounts": store.list_accounts(),
+                        "editing": False,
+                        "bulk": True,
+                        "form_action": "/jobs/bulk",
+                    },
+                    status_code=422,
+                )
+            return RedirectResponse(f"/jobs/bulk/{batch}", status_code=303)
+        except (ValueError, OSError) as exc:
+            _remove_upload_dirs(upload_dirs)
+            return templates.TemplateResponse(
+                request=request,
+                name="new_job.html",
+                context={
+                    "errors": [str(exc)],
+                    "values": values,
+                    "accounts": store.list_accounts(),
+                    "editing": False,
+                    "bulk": True,
+                    "form_action": "/jobs/bulk",
+                },
+                status_code=422,
+            )
+
+    def _bulk_batch_jobs(batch):
+        jobs = []
+        for job in store.list_jobs():
+            options = job["config"].get("options") or {}
+            if options.get("bulk_batch") == batch:
+                jobs.append(
+                    {
+                        "id": job["id"],
+                        "name": job["name"],
+                        "status": job["status"],
+                        "dry_run": bool(options.get("dry_run")),
+                    }
+                )
+        return sorted(jobs, key=lambda job: job["id"])
+
+    def _bulk_batch_page(request, batch, started=None, skipped=None):
+        jobs = _bulk_batch_jobs(batch)
+        if not jobs:
+            return HTMLResponse("Bulk migration batch not found", status_code=404)
+        return templates.TemplateResponse(
+            request=request,
+            name="bulk_batch.html",
+            context={
+                "batch": batch,
+                "jobs": jobs,
+                "started": started,
+                "skipped": skipped,
+            },
+        )
+
+    @app.get("/jobs/bulk/{batch}", response_class=HTMLResponse)
+    async def bulk_batch_page(request: Request, batch: str):
+        return _bulk_batch_page(request, batch)
+
+    @app.post("/jobs/bulk/{batch}/run-real", response_class=HTMLResponse)
+    async def run_bulk_batch_for_real(request: Request, batch: str):
+        jobs = _bulk_batch_jobs(batch)
+        if not jobs:
+            return HTMLResponse("Bulk migration batch not found", status_code=404)
+        started = 0
+        skipped = 0
+        for job in jobs:
+            stored = store.get_job(job["id"])
+            if stored is None:
+                skipped += 1
+                continue
+            config_options = stored["config"].get("options") or {}
+            if (
+                not config_options.get("dry_run")
+                or stored["status"] != "completed"
+                or stored.get("last_error")
+            ):
+                skipped += 1
+                continue
+            try:
+                if manager.run_for_real(job["id"]):
+                    started += 1
+                else:
+                    skipped += 1
+            except (KeyError, ValueError):
+                skipped += 1
+        return _bulk_batch_page(request, batch, started, skipped)
 
     @app.post("/jobs", response_class=HTMLResponse)
     async def create_job(request: Request):
@@ -1487,6 +1813,24 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
             "client_id": str(form.get("client_id") or "").strip(),
             "scopes": str(form.get("scopes") or "").strip(),
         }
+        admin_mode = str(form.get("admin_mode") or "").strip()
+        if admin_mode not in ("", "stalwart", "master", "authzid"):
+            raise ValueError("Unsupported admin access mode.")
+        if admin_mode and (preset or config["auth_method"] != "password"):
+            raise ValueError(
+                "Admin access needs a password account; Google and Microsoft admin access aren't supported yet."
+            )
+        master_separator = str(form.get("master_separator") or "").strip() or "*"
+        if admin_mode == "master" and (
+            len(master_separator) > 3
+            or "%" in master_separator
+            or any(not char.isprintable() or char.isspace() for char in master_separator)
+        ):
+            raise ValueError(
+                "Master user separator must be 1–3 non-whitespace characters and must not contain '%'."
+            )
+        config["admin_mode"] = admin_mode
+        config["master_separator"] = master_separator if admin_mode == "master" else ""
         if preset:
             if account_type == "microsoft":
                 tenant = str(form.get("tenant") or "").strip() or "common"

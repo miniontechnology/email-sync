@@ -193,6 +193,29 @@ complete address from the browser and paste it into the saved account page to fi
 Google preset uses this authorization-code flow; the OAuth device authorization flow is not
 included.
 
+## Admin accounts and bulk migrations
+
+For server-side mailbox administration, create a saved password account using the administrator’s
+own username and password, then choose its **Admin access** mode:
+
+- **Stalwart impersonation** uses `mailbox%admin` and supports IMAP, JMAP, CardDAV, and CalDAV.
+  Give the Stalwart administrator the `impersonate` permission.
+- **Master user** uses `mailbox*admin` by default and supports IMAP. Set **Master user separator**
+  to match the Dovecot `master_user_separator` value when it is not `*`.
+- **SASL authorization identity** logs in as the administrator and requests the target mailbox as
+  the authorization identity. It supports IMAP servers that advertise `AUTH=PLAIN` (including
+  Dovecot and Cyrus configurations that permit this access).
+
+Choose a saved admin account for the endpoint and enter **Act as mailbox** for the user being
+migrated. Google and Microsoft OAuth accounts do not support these server admin login modes.
+
+For many users, open **Bulk create** and choose the source and destination admin accounts for each
+endpoint. Enter one mailbox per line (`source`), or a source and destination using `source,
+destination`, `source destination`, `source -> destination`, or `source → destination`. Blank
+lines and lines beginning with `#` are ignored. Bulk creation previews one migration per line and
+creates all of them as dry runs in a batch. Review the dry-run results; **Run all for real** starts
+only the batch jobs that completed successfully without errors.
+
 ## Resume and duplicate handling
 
 Each source item is recorded in a local ledger before and after upload. When a run resumes, it

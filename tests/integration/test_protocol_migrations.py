@@ -8,6 +8,7 @@ import pytest
 from imapclient import IMAPClient
 
 from emailsync import db
+from emailsync.accounts import resolve_endpoint
 from emailsync.connectors.dav import DavClient
 from emailsync.connectors.imap import ImapConnection, ssl_context
 from emailsync.connectors.jmap import MAIL, JmapClient, flags_to_keywords, keywords_to_flags
@@ -653,6 +654,49 @@ def test_greenmail_to_stalwart_jmap_and_resume_after_pause(tmp_path):
     assert rerun.status == "completed"
     assert store.get_tasks(job_id)[0]["copied"] == 0
     assert store.get_job(job_id) is not None
+
+
+def test_stalwart_admin_impersonates_mailbox_over_imap_and_jmap(tmp_path):
+    _clear_stalwart()
+    account = {
+        "id": 1,
+        "name": "Stalwart admin",
+        "config": {
+            "type": "jmap",
+            "host": "127.0.0.1",
+            "port": 10993,
+            "security": "ssl",
+            "url": "http://127.0.0.1:18080",
+            "username": "admin",
+            "insecure_tls": True,
+            "auth_method": "password",
+            "admin_mode": "stalwart",
+        },
+        "secrets": {"password": "adminpass"},
+    }
+    imap_endpoint = resolve_endpoint(Endpoint("imap", account_id=1, act_as=STALWART_USER), {1: account})
+    assert imap_endpoint.login_username == f"{STALWART_USER}%admin"
+    imap = ImapConnection(imap_endpoint).connect()
+    try:
+        assert imap.list_folders()
+    finally:
+        imap.close()
+
+    destination = resolve_endpoint(Endpoint("jmap", account_id=1, act_as=STALWART_USER), {1: account})
+    assert destination.login_username == f"{STALWART_USER}%admin"
+    source = _seed_greenmail([("INBOX", _raw(f"impersonation-{uuid4()}", "Impersonated mail"))])
+    config = _mail_config(source, destination, workers=1)
+    config.options.verify = False
+    result, store, job_id = _run_mail(tmp_path, source, destination, config=config)
+
+    assert result.status == "completed", f"{result.error}; {_job_failure_context(store, job_id)}"
+    assert store.get_tasks(job_id)[0]["copied"] == 1
+    client = JmapClient(destination)
+    try:
+        client.connect(MAIL)
+        assert len(list(client.iter_email_index())) == 1
+    finally:
+        client.close()
 
 
 @pytest.mark.parametrize("destination_kind", ["imap", "jmap"])

@@ -39,6 +39,12 @@ document.addEventListener("DOMContentLoaded", () => {
     fields.querySelector(".url-fields").hidden = !["jmap", "carddav", "caldav"].includes(type);
     fields.querySelector(".credential-fields").hidden = ["none", "file", "mbox", "graph"].includes(type);
     fields.querySelector(".file-fields").hidden = type !== "file";
+    const actAsField = fields.closest("form")?.querySelector(`[name="${prefix}_act_as"]`)?.closest("[data-act-as-field]");
+    const adminMode = account?.selectedOptions[0]?.dataset.adminMode || "";
+    if (actAsField) {
+      actAsField.hidden = !saved || !adminMode || fields.closest("form")?.dataset.bulk === "true";
+      if (actAsField.hidden) actAsField.querySelector("input").value = "";
+    }
     const mboxFields = fields.querySelector(".mbox-fields");
     if (mboxFields) mboxFields.hidden = type !== "mbox";
     const insecureTls = fields.querySelector(`[name="${prefix}_insecure_tls"]`)?.closest(".check-field");
@@ -152,6 +158,7 @@ document.addEventListener("DOMContentLoaded", () => {
       account_id: Number(value(`${prefix}_account_id`) || 0) || null,
       port: Number(value(`${prefix}_port`) || 0), security: value(`${prefix}_security`) || "ssl",
       username: value(`${prefix}_username`), password: value(`${prefix}_password`),
+      act_as: value(`${prefix}_act_as`),
       token: value(`${prefix}_token`), url: value(`${prefix}_url`),
       insecure_tls: Boolean(form.querySelector(`[name="${prefix}_insecure_tls"]`)?.checked),
       files: [...form.querySelectorAll(`[name="${prefix}_import_files"]:checked`)].map(input => input.value)};

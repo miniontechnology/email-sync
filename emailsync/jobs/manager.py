@@ -130,6 +130,7 @@ def _identity(endpoint):
         endpoint.host.lower(),
         endpoint.effective_port() if endpoint.type in ("imap", "gmail") else 0,
         endpoint.username.lower(),
+        endpoint.act_as.lower(),
         endpoint.url.rstrip("/").lower(),
     )
     if endpoint.type == "mbox":
