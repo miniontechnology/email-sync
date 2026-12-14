@@ -376,7 +376,7 @@ class GraphCalendarsDestination(GraphDestinationBase):
         value = self._extended_property(event, PENDING_PROPERTY_ID)
         return str(value) if value is not None else None
 
-    def _pending_series_details(self, ref):
+    def _pending_event_details(self, ref):
         try:
             return self.client.get(
                 self._event_path(ref),
@@ -388,7 +388,7 @@ class GraphCalendarsDestination(GraphDestinationBase):
         except GraphBadRequestError as exc:
             raise PermanentError(
                 "Microsoft Graph rejected the pending-marker lookup needed to safely resume "
-                "a calendar series."
+                "a calendar event."
             ) from exc
 
     def _event_items(self, collection):
@@ -401,29 +401,55 @@ class GraphCalendarsDestination(GraphDestinationBase):
     def items(self, collection, strict=False):
         if self.client is None:
             raise RuntimeError("Microsoft Graph destination is not connected")
-        items = []
+        events_by_uid = {}
+        records = []
         for event in self._event_items(collection):
             ref = str(event.get("id") or "")
-            uid = self._event_uid(event)
-            if not ref or not uid:
+            if not ref:
                 continue
             pending_event = event
-            if not self._uid_expand_supported and event.get("type") == "seriesMaster":
-                pending_event = self._pending_series_details(ref)
+            if not self._uid_expand_supported and event.get("type") in ("seriesMaster", "singleInstance"):
+                pending_event = self._pending_event_details(ref)
                 if pending_event is None:
                     continue
-            pending_value = (
-                str(self._raw_extended_property(pending_event, PENDING_PROPERTY_ID))
-                if not self._uid_expand_supported
-                else self._pending_value(pending_event)
-            )
-            if pending_value == "1":
-                pending_uid = self._raw_extended_property(pending_event, UID_PROPERTY_ID)
-                if pending_uid is None or not str(pending_uid):
-                    raise PermanentError(
-                        "Microsoft Graph marked a calendar series as pending without its sync UID."
-                    )
-                self._pending.setdefault(str(pending_uid), []).append(ref)
+            if self._uid_expand_supported:
+                uid = self._event_uid(event)
+                pending_value = self._pending_value(event)
+                stored_uid = self._raw_extended_property(event, UID_PROPERTY_ID)
+            else:
+                stored_uid = self._raw_extended_property(pending_event, UID_PROPERTY_ID)
+                uid = str(stored_uid) if stored_uid is not None and str(stored_uid) else str(event.get("id") or "")
+                pending_value = self._raw_extended_property(pending_event, PENDING_PROPERTY_ID)
+                pending_value = str(pending_value) if pending_value is not None else None
+            if pending_value in ("1", "2") and (stored_uid is None or not str(stored_uid)):
+                raise PermanentError(
+                    "Microsoft Graph marked a calendar event as pending without its sync UID."
+                )
+            if not uid:
+                continue
+            record = (event, uid, ref, pending_value)
+            records.append(record)
+            events_by_uid.setdefault(uid, []).append(record)
+
+        visible_refs = set()
+        for uid, uid_events in events_by_uid.items():
+            visible = [record for record in uid_events if record[3] not in ("1", "2")]
+            replacing = [record for record in uid_events if record[3] == "2"]
+            incomplete = [record for record in uid_events if record[3] == "1"]
+            pending_refs = [record[2] for record in incomplete]
+            if visible:
+                visible_refs.update(record[2] for record in visible)
+                pending_refs.extend(record[2] for record in replacing)
+            elif replacing:
+                visible_refs.add(replacing[0][2])
+                pending_refs.extend(record[2] for record in replacing[1:])
+            if pending_refs:
+                tracked = self._pending.setdefault(uid, [])
+                tracked.extend(ref for ref in pending_refs if ref not in tracked)
+
+        items = []
+        for event, uid, ref, _pending_value in records:
+            if ref not in visible_refs:
                 continue
             self._event_types[ref] = str(event.get("type") or "")
             ics = event_to_ics({**event, "iCalUId": uid})
@@ -517,11 +543,12 @@ class GraphCalendarsDestination(GraphDestinationBase):
             patch = {key: override[key] for key in self.patch_fields}
             self.client.patch(self._event_path(instance["id"]), patch)
 
-    def put(self, collection, filename, data):
+    def _create(self, collection, data, final_pending):
         body, overrides, exdates = ics_to_graph_event(data)
         uid = self._put_uid(data)
         self._clear_pending_for_uid(uid)
-        if "recurrence" not in body:
+        recurring = "recurrence" in body
+        if not recurring and final_pending == "0":
             body["singleValueExtendedProperties"] = [{"id": UID_PROPERTY_ID, "value": uid}]
             response = self.client.post(collection["href"], body)
             ref = str(response.get("id") or "")
@@ -535,23 +562,31 @@ class GraphCalendarsDestination(GraphDestinationBase):
             {"id": PENDING_PROPERTY_ID, "value": "1"},
         ]
         response = self.client.post(collection["href"], body)
-        series_id = str(response.get("id") or "")
-        if not series_id:
-            raise PermanentError("Microsoft Graph did not return an ID for the created series.")
+        created_ref = str(response.get("id") or "")
+        if not created_ref:
+            raise PermanentError("Microsoft Graph did not return an ID for the created calendar event.")
         try:
-            self._apply_series_exceptions(series_id, uid, body, overrides, exdates)
+            if recurring:
+                self._apply_series_exceptions(created_ref, uid, body, overrides, exdates)
             self.client.patch(
-                self._event_path(series_id),
-                {"singleValueExtendedProperties": [{"id": PENDING_PROPERTY_ID, "value": "0"}]},
+                self._event_path(created_ref),
+                {
+                    "singleValueExtendedProperties": [
+                        {"id": PENDING_PROPERTY_ID, "value": final_pending}
+                    ]
+                },
             )
         except BaseException:
             try:
-                self.client.delete(self._event_path(series_id))
+                self.client.delete(self._event_path(created_ref))
             except BaseException:
                 pass
             raise
-        self._event_types[series_id] = "seriesMaster"
-        return series_id
+        self._event_types[created_ref] = "seriesMaster" if recurring else "singleInstance"
+        return created_ref
+
+    def put(self, collection, filename, data):
+        return self._create(collection, data, final_pending="0")
 
     def update(self, collection, ref, etag, data):
         body, overrides, exdates = ics_to_graph_event(data)
@@ -564,17 +599,15 @@ class GraphCalendarsDestination(GraphDestinationBase):
                     return False
                 return True
 
-        new_ref = self.put(collection, "", data)
+        new_ref = self._create(collection, data, final_pending="2")
         try:
             self.client.delete(self._event_path(ref))
         except GraphNotFoundError:
-            return True
-        except BaseException:
-            try:
-                self.client.delete(self._event_path(new_ref))
-            except BaseException:
-                pass
-            raise
+            pass
+        self.client.patch(
+            self._event_path(new_ref),
+            {"singleValueExtendedProperties": [{"id": PENDING_PROPERTY_ID, "value": "0"}]},
+        )
         return True
 
     def delete(self, ref, etag):

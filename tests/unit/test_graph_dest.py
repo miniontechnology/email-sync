@@ -97,6 +97,17 @@ def _calendar_ics(*events):
     return "\r\n".join(("BEGIN:VCALENDAR", "VERSION:2.0", *events, "END:VCALENDAR", "")).encode()
 
 
+def _replacement_ics(summary="Recreated"):
+    return _calendar_ics(
+        _event_block(
+            "source-uid",
+            "DTSTART:20240701T160000Z",
+            "DTEND:20240701T170000Z",
+            f"SUMMARY:{summary}",
+        )
+    )
+
+
 def _graph_event(
     ref="event-1",
     uid="source-uid",
@@ -125,6 +136,82 @@ def _graph_event(
             {"id": PENDING_PROPERTY_ID, "value": pending},
         ],
     }
+
+
+class MemoryCalendarServer:
+    def __init__(self):
+        self.events = {
+            "old": _graph_event(ref="old", uid="source-uid", event_type="seriesMaster"),
+        }
+        self.requests = []
+        self.delete_mode = "success"
+        self.fail_promotion = False
+        self.next_ref = 0
+
+    def destination(self):
+        return _calendar_destination(self).connect()
+
+    def __call__(self, request):
+        self.requests.append(request)
+        path = request.url.path
+        if request.method == "GET" and path == "/v1.0/me/calendars":
+            return _response(request, {"value": [{"id": "calendar-1", "name": "Personal"}]})
+        if request.method == "GET" and path == "/v1.0/me/calendars/calendar-1/events":
+            return _response(request, {"value": list(self.events.values())})
+        if request.method == "POST" and path == "/v1.0/me/calendars/calendar-1/events":
+            body = json.loads(request.content)
+            self.next_ref += 1
+            ref = f"new-{self.next_ref}"
+            properties = {prop["id"]: prop.get("value") for prop in body.get("singleValueExtendedProperties", [])}
+            event = _graph_event(
+                ref=ref,
+                uid=properties.get(UID_PROPERTY_ID, ""),
+                pending=properties.get(PENDING_PROPERTY_ID, "0"),
+                event_type="seriesMaster" if body.get("recurrence") else "singleInstance",
+                etag=f'W/"{ref}"',
+            )
+            for field in ("subject", "body", "start", "end", "isAllDay", "location", "showAs", "categories"):
+                if field in body:
+                    event[field] = body[field]
+            self.events[ref] = event
+            return _response(request, {"id": ref}, status=201)
+        if path.startswith("/v1.0/me/events/"):
+            ref = path.rsplit("/", 1)[-1]
+            if request.method == "PATCH":
+                event = self.events.get(ref)
+                if event is None:
+                    return _response(request, {"error": {"message": "missing"}}, status=404)
+                body = json.loads(request.content)
+                properties = body.get("singleValueExtendedProperties") or []
+                if any(
+                    prop.get("id") == PENDING_PROPERTY_ID and prop.get("value") == "0" for prop in properties
+                ) and self.fail_promotion:
+                    self.fail_promotion = False
+                    return _response(request, {"error": {"message": "promotion timed out"}}, status=500)
+                for prop in properties:
+                    existing = next(
+                        (
+                            item
+                            for item in event["singleValueExtendedProperties"]
+                            if item.get("id") == prop.get("id")
+                        ),
+                        None,
+                    )
+                    if existing is None:
+                        event["singleValueExtendedProperties"].append(prop)
+                    else:
+                        existing["value"] = prop.get("value")
+                return _response(request, {}, status=204)
+            if request.method == "DELETE":
+                if ref not in self.events:
+                    return _response(request, {"error": {"message": "missing"}}, status=404)
+                if ref == "old" and self.delete_mode == "fail_keep":
+                    return _response(request, {"error": {"message": "delete timed out"}}, status=500)
+                self.events.pop(ref)
+                if ref == "old" and self.delete_mode == "delete_then_fail":
+                    return _response(request, {"error": {"message": "delete timed out"}}, status=500)
+                return _response(request, {}, status=204)
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
 
 
 def test_vcard_3_maps_contact_fields_and_escaped_values():
@@ -1000,7 +1087,7 @@ def test_graph_calendar_destination_falls_back_without_expansion_once(caplog):
         with caplog.at_level("WARNING"):
             first = destination.items(destination.collections[0])
             second = destination.items(destination.collections[0])
-        assert [item.uid for item in first] == [item.uid for item in second] == ["graph-id"]
+        assert [item.uid for item in first] == [item.uid for item in second] == ["stored-source-uid"]
         assert (
             sum("calendar event UID and pending marker expansion" in r.message for r in caplog.records) == 1
         )
@@ -1051,6 +1138,57 @@ def test_graph_calendar_fallback_checks_pending_marker_for_series_master():
         destination.close()
 
 
+def test_graph_calendar_fallback_resolves_pending_replacements_for_single_events():
+    requests = []
+    events = {
+        "old": {
+            "id": "old",
+            "type": "singleInstance",
+            "subject": "Old",
+            "singleValueExtendedProperties": [
+                {"id": UID_PROPERTY_ID, "value": "source-uid"},
+                {"id": PENDING_PROPERTY_ID, "value": "0"},
+            ],
+        },
+        "new": {
+            "id": "new",
+            "type": "singleInstance",
+            "subject": "New",
+            "singleValueExtendedProperties": [
+                {"id": UID_PROPERTY_ID, "value": "source-uid"},
+                {"id": PENDING_PROPERTY_ID, "value": "2"},
+            ],
+        },
+    }
+
+    def handler(request):
+        requests.append(request)
+        path = request.url.path
+        if path == "/v1.0/me/calendars":
+            return _response(request, {"value": [{"id": "calendar-1", "name": "Personal"}]})
+        if path.endswith("/calendar-1/events"):
+            if "$expand" in parse_qs(request.url.query.decode()):
+                return _response(request, {"error": {"message": "list expand unsupported"}}, status=400)
+            return _response(
+                request,
+                {"value": [{"id": ref, "type": "singleInstance", "subject": ref} for ref in events]},
+            )
+        if path in ("/v1.0/me/events/old", "/v1.0/me/events/new"):
+            return _response(request, events[path.rsplit("/", 1)[-1]])
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    destination = _calendar_destination(handler).connect()
+    try:
+        visible = destination.items(destination.collections[0])
+        assert [item.ref for item in visible] == ["old"]
+        assert destination._pending == {"source-uid": ["new"]}
+        details = [request for request in requests if request.url.path in ("/v1.0/me/events/old", "/v1.0/me/events/new")]
+        assert len(details) == 2
+        assert all("$expand" in parse_qs(request.url.query.decode()) for request in details)
+    finally:
+        destination.close()
+
+
 def test_graph_calendar_fallback_fails_safely_when_pending_marker_cannot_be_read():
     def handler(request):
         if request.url.path == "/v1.0/me/calendars":
@@ -1068,7 +1206,7 @@ def test_graph_calendar_fallback_fails_safely_when_pending_marker_cannot_be_read
 
     destination = _calendar_destination(handler).connect()
     try:
-        with pytest.raises(PermanentError, match="safely resume a calendar series"):
+        with pytest.raises(PermanentError, match="safely resume a calendar event"):
             destination.items(destination.collections[0])
     finally:
         destination.close()
@@ -1465,6 +1603,8 @@ def test_graph_calendar_recurring_update_replaces_then_deletes_old_event(old_del
             )
         if path.endswith("/calendar-1/events") and request.method == "POST":
             return _response(request, {"id": "new-event"}, status=201)
+        if request.method == "PATCH":
+            return _response(request, {}, status=204)
         if request.method == "DELETE":
             body = {} if old_delete_status == 204 else {"error": {"message": "old event missing"}}
             return _response(request, body, status=old_delete_status)
@@ -1494,7 +1634,7 @@ def test_graph_calendar_recurring_update_replaces_then_deletes_old_event(old_del
         destination.close()
 
 
-def test_graph_calendar_recurring_update_rolls_back_new_event_if_old_delete_fails():
+def test_graph_calendar_replace_update_keeps_new_event_if_old_delete_fails():
     requests = []
 
     def handler(request):
@@ -1509,10 +1649,10 @@ def test_graph_calendar_recurring_update_rolls_back_new_event_if_old_delete_fail
             )
         if path.endswith("/calendar-1/events") and request.method == "POST":
             return _response(request, {"id": "new-event"}, status=201)
+        if request.method == "PATCH":
+            return _response(request, {}, status=204)
         if request.method == "DELETE" and path.endswith("/old-series"):
             return _response(request, {"error": {"message": "old delete failed"}}, status=500)
-        if request.method == "DELETE" and path.endswith("/new-event"):
-            return _response(request, {}, status=204)
         raise AssertionError(f"Unexpected request: {request.method} {request.url}")
 
     destination = _calendar_destination(handler).connect()
@@ -1529,9 +1669,127 @@ def test_graph_calendar_recurring_update_rolls_back_new_event_if_old_delete_fail
         )
         with pytest.raises(TransientError, match="HTTP 500"):
             destination.update(collection, old_item.ref, old_item.etag, data)
-        assert any(
-            request.method == "DELETE" and request.url.path.endswith("/new-event") for request in requests
+        assert not any(request.method == "DELETE" and request.url.path.endswith("/new-event") for request in requests)
+    finally:
+        destination.close()
+
+
+def test_graph_calendar_replace_recovers_after_crash_before_old_delete():
+    server = MemoryCalendarServer()
+    destination = server.destination()
+    try:
+        collection = destination.collections[0]
+        old_item = destination.items(collection)[0]
+        client_delete = destination.client.delete
+
+        def crash_before_delete(path):
+            if path.endswith("/old"):
+                raise RuntimeError("simulated crash")
+            return client_delete(path)
+
+        destination.client.delete = crash_before_delete
+        with pytest.raises(RuntimeError, match="simulated crash"):
+            destination.update(collection, old_item.ref, old_item.etag, _replacement_ics())
+        pending_ref = next(ref for ref in server.events if ref != "old")
+        assert server.events[pending_ref]["singleValueExtendedProperties"][-1]["value"] == "2"
+    finally:
+        destination.close()
+
+    destination = server.destination()
+    try:
+        collection = destination.collections[0]
+        visible = destination.items(collection)
+        assert [item.ref for item in visible] == ["old"]
+        assert destination._pending == {"source-uid": [pending_ref]}
+
+        destination.update(collection, visible[0].ref, visible[0].etag, _replacement_ics("Retried"))
+        visible = destination.items(collection)
+        assert len(visible) == 1
+        assert visible[0].ref != "old"
+        assert list(server.events) == [visible[0].ref]
+        assert server.events[visible[0].ref]["singleValueExtendedProperties"][-1]["value"] == "0"
+    finally:
+        destination.close()
+
+
+def test_graph_calendar_replace_promotes_pending_copy_after_crash_before_promotion():
+    server = MemoryCalendarServer()
+    server.fail_promotion = True
+    destination = server.destination()
+    try:
+        collection = destination.collections[0]
+        old_item = destination.items(collection)[0]
+        with pytest.raises(TransientError, match="HTTP 500"):
+            destination.update(collection, old_item.ref, old_item.etag, _replacement_ics())
+        assert "old" not in server.events
+        pending_ref = next(iter(server.events))
+        assert server.events[pending_ref]["singleValueExtendedProperties"][-1]["value"] == "2"
+    finally:
+        destination.close()
+
+    destination = server.destination()
+    try:
+        collection = destination.collections[0]
+        request_count = len(server.requests)
+        visible = destination.items(collection)
+        assert [item.ref for item in visible] == [pending_ref]
+        assert server.events[pending_ref]["singleValueExtendedProperties"][-1]["value"] == "2"
+        assert not any(
+            request.method in ("POST", "PATCH", "DELETE") for request in server.requests[request_count:]
         )
+    finally:
+        destination.close()
+
+
+def test_graph_calendar_replace_promotes_pending_copy_when_delete_timed_out_after_success():
+    server = MemoryCalendarServer()
+    server.delete_mode = "delete_then_fail"
+    destination = server.destination()
+    try:
+        collection = destination.collections[0]
+        old_item = destination.items(collection)[0]
+        with pytest.raises(TransientError, match="HTTP 500"):
+            destination.update(collection, old_item.ref, old_item.etag, _replacement_ics())
+        assert "old" not in server.events
+        pending_ref = next(iter(server.events))
+    finally:
+        destination.close()
+
+    destination = server.destination()
+    try:
+        visible = destination.items(destination.collections[0])
+        assert [item.ref for item in visible] == [pending_ref]
+        assert len(server.events) == 1
+    finally:
+        destination.close()
+
+
+def test_graph_calendar_replace_recreates_when_delete_timed_out_and_old_remains():
+    server = MemoryCalendarServer()
+    server.delete_mode = "fail_keep"
+    destination = server.destination()
+    try:
+        collection = destination.collections[0]
+        old_item = destination.items(collection)[0]
+        with pytest.raises(TransientError, match="HTTP 500"):
+            destination.update(collection, old_item.ref, old_item.etag, _replacement_ics())
+        pending_ref = next(ref for ref in server.events if ref != "old")
+    finally:
+        destination.close()
+
+    destination = server.destination()
+    try:
+        collection = destination.collections[0]
+        visible = destination.items(collection)
+        assert [item.ref for item in visible] == ["old"]
+        assert destination._pending == {"source-uid": [pending_ref]}
+
+        server.delete_mode = "success"
+        destination.update(collection, visible[0].ref, visible[0].etag, _replacement_ics("Retried"))
+        visible = destination.items(collection)
+        assert len(visible) == 1
+        assert visible[0].ref != "old"
+        assert list(server.events) == [visible[0].ref]
     finally:
         destination.close()
 
