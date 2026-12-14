@@ -960,16 +960,28 @@ def _until_value(value):
         return None
 
 
-def _local_until_date(value, timezone):
+def _local_until_date(value, timezone, start_value=None):
     value = _until_value(value)
     if value is None:
         return None
     if isinstance(value, dt.datetime):
         if value.tzinfo is None:
-            value = value.replace(tzinfo=timezone)
+            until_local = value.replace(tzinfo=timezone)
         else:
-            value = value.astimezone(timezone)
-        return value.date()
+            until_local = value.astimezone(timezone)
+        end_date = until_local.date()
+        if isinstance(start_value, dt.datetime):
+            if start_value.tzinfo is None:
+                local_start = start_value.replace(tzinfo=timezone)
+            else:
+                local_start = start_value.astimezone(timezone)
+            occurrence_start = dt.datetime.combine(
+                end_date,
+                local_start.timetz().replace(tzinfo=None),
+            ).replace(tzinfo=timezone)
+            if occurrence_start.astimezone(dt.UTC) > until_local.astimezone(dt.UTC):
+                end_date -= dt.timedelta(days=1)
+        return end_date
     return value
 
 
@@ -1126,7 +1138,7 @@ def _graph_recurrence(event, start_date, timezone_name, timezone):
             _unsupported_rrule(rule_text)
         date_range.update(type="numbered", numberOfOccurrences=count)
     elif until is not None:
-        end_date = _local_until_date(until, timezone)
+        end_date = _local_until_date(until, timezone, event.decoded("dtstart"))
         if end_date is None:
             _unsupported_rrule(rule_text)
         date_range.update(type="endDate", endDate=end_date.isoformat())

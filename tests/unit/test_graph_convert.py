@@ -844,6 +844,21 @@ def test_ics_to_graph_event_maps_supported_recurrences(start, rrule, expected_pa
     assert body["recurrence"] == {"pattern": expected_pattern, "range": expected_range}
 
 
+@pytest.mark.parametrize(
+    ("until", "expected_end"),
+    (("20270105T140000Z", "2027-01-04"), ("20270105T160000Z", "2027-01-05")),
+)
+def test_ics_to_graph_event_adjusts_timed_until_to_occurrence_start(until, expected_end):
+    body, _, _ = ics_to_graph_event(
+        _ics_event(
+            "DTSTART;TZID=America/New_York:20270104T100000",
+            f"RRULE:FREQ=DAILY;UNTIL={until}",
+        )
+    )
+
+    assert body["recurrence"]["range"]["endDate"] == expected_end
+
+
 @pytest.mark.parametrize("rrule", ("FREQ=YEARLY;BYDAY=MO;BYSETPOS=-1", "FREQ=YEARLY;BYMONTHDAY=15"))
 def test_ics_to_graph_event_rejects_yearly_constraints_without_by_month(rrule):
     with pytest.raises(PermanentError, match="Outlook can't represent this repeat rule"):
