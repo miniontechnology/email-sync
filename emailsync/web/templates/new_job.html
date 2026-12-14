@@ -97,7 +97,7 @@
         {% endif %}
         {% if kind == "calendars" and side == "source" %}
         <input type="hidden" name="graph_event_attachments_present" value="1">
-        <label class="check-field" data-graph-event-attachments {% if selected_type != "graph" %}hidden{% endif %}><input type="checkbox" name="graph_event_attachments" {% if values.get('graph_event_attachments', True) %}checked{% endif %}><span>Copy event attachments (downloads each attachment on every run)</span></label>
+        <label class="check-field" data-graph-event-attachments {% if selected_type != "graph" %}hidden{% endif %}><input type="checkbox" name="graph_event_attachments" {% if values.get('graph_event_attachments', True) %}checked{% endif %}><span>Copy event attachments (downloads on event writes)</span></label>
         {% endif %}
         <div class="test-result" aria-live="polite"></div>
       </fieldset>

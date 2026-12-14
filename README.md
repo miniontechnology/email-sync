@@ -161,14 +161,16 @@ contacts source's **Copy contact photos (one extra request per contact)** option
 and can be disabled per job.
 
 Binary file attachments are copied with Graph calendar events in both directions. Graph sources
-skip inline and non-file attachments and files larger than 25 MiB. Graph destinations use a
-single-request upload below 3 MiB and upload sessions for files from 3 MiB through 150 MiB; larger
-files are skipped. URI attachments are not uploaded as files; their URLs are kept in the event
-description. The Graph calendar source's **Copy event attachments (downloads each attachment on
-every run)** option is on by default and can be disabled per job. When enabled, photos and
-attachments are read from Microsoft on every run, which can slow large mailboxes. After upgrading,
-existing Microsoft-source jobs that now include photos or attachments rewrite affected contacts or
-events once to include the newly copied data; subsequent runs are stable.
+skip inline and non-file attachments and files larger than 25 MiB. Attachments on a standalone event
+or recurring series master are copied; files attached only to a changed occurrence are not. Graph
+destinations use a single-request upload below 3 MiB and upload sessions for files from 3 MiB through 150 MiB;
+larger files are skipped. URI attachments are not uploaded as files; their URLs are kept in the
+event description. The Graph calendar source's **Copy event attachments** option is on by default
+and can be disabled per job. Photo bytes and attachment metadata are read from Microsoft on every
+source scan when enabled, which can slow large mailboxes. Attachment contents are downloaded only
+when an event is written, not when it is listed. After upgrading, existing Microsoft-source jobs
+that now include photos or attachments rewrite affected contacts or events once to include the newly
+copied data; subsequent runs are stable.
 
 For calendar destinations, attendees and the organizer are written into the event description
 because sending a Graph event with attendees sends invitations; Email Sync never sends the Graph

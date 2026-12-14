@@ -705,6 +705,7 @@ def test_web_dashboard_detail_validation_and_secret_redaction(tmp_path):
         assert 'name="graph_contact_photos" checked' in form.text
         assert "data-graph-event-attachments hidden" in form.text
         assert 'name="graph_event_attachments" checked' in form.text
+        assert "downloads on event writes" in form.text
         assert "CardDAV/CalDAV" in form.text
         contacts_dest = form.text.split('name="contacts_dest_type"', 1)[1].split("</select>", 1)[0]
         assert '<option value="graph"' in contacts_dest
