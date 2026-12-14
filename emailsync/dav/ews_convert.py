@@ -276,7 +276,11 @@ def _zone_info(item, field, value=None):
     if zone is not None and hasattr(zone, "utcoffset"):
         return zone
     value_zone = getattr(value, "tzinfo", None)
-    return value_zone or dt.UTC
+    if value_zone is not None:
+        return value_zone
+    if isinstance(value, dt.date) and not isinstance(value, dt.datetime):
+        return None
+    return dt.UTC
 
 
 def _timezone_id(item, field, value=None):
@@ -345,9 +349,11 @@ def _event_times(item):
     if all_day:
         raw_start = getattr(item, "ews_appointment_start_whole", None)
         raw_end = getattr(item, "ews_appointment_end_whole", None)
-        start_date = _local_date(raw_start if raw_start is not None else start, start_zone)
-        end_date = _local_date(raw_end if raw_end is not None else end, end_zone)
-        if raw_end is None:
+        use_raw_start = raw_start is not None and start_zone is not None
+        use_raw_end = raw_end is not None and end_zone is not None
+        start_date = _local_date(raw_start if use_raw_start else start, start_zone)
+        end_date = _local_date(raw_end if use_raw_end else end, end_zone)
+        if not use_raw_end:
             end_date += dt.timedelta(days=1)
         return (
             {

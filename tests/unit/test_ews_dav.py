@@ -401,6 +401,24 @@ def test_ews_all_day_dates_fall_back_when_raw_appointment_whole_values_are_missi
     assert mapped["end"]["dateTime"] == "2026-03-08T00:00:00.0000000"
 
 
+def test_ews_all_day_dates_use_decoded_dates_when_raw_boundaries_have_no_timezone():
+    utc = EWSTimeZone.from_ms_id("UTC")
+    item = _event(
+        start=dt.date(2026, 3, 29),
+        end=dt.date(2026, 3, 29),
+        is_all_day=True,
+        _start_timezone=None,
+        _end_timezone=None,
+        ews_appointment_start_whole=EWSDateTime(2026, 3, 28, 23, tzinfo=utc),
+        ews_appointment_end_whole=EWSDateTime(2026, 3, 29, 22, tzinfo=utc),
+    )
+
+    mapped = ews_event_to_graph(item, exceptions=(), cancelled_dates=())
+
+    assert mapped["start"]["dateTime"] == "2026-03-29T00:00:00.0000000"
+    assert mapped["end"]["dateTime"] == "2026-03-30T00:00:00.0000000"
+
+
 def test_ews_midnight_utc_appointment_is_not_inferred_all_day():
     midnight = _event(
         start=dt.datetime(2024, 5, 1, tzinfo=dt.UTC),
