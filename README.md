@@ -173,8 +173,14 @@ Microsoft 365 app-only access uses client credentials and requires a specific te
    secret. Select it for IMAP or a Microsoft Graph contacts/calendar source, then enter each target
    user's address in **Act as mailbox**. For multiple users, use **Bulk create**.
 
-Graph application permissions can access every mailbox unless restricted with Exchange RBAC for
-Applications, which replaces Application Access Policies. Contacts and calendars remain one-way
+Microsoft Graph application permissions granted in Entra reach every mailbox in the tenant. To
+limit access to selected mailboxes, do not grant `Contacts.Read` or `Calendars.Read` in Entra.
+Instead, assign the equivalent **Application Contacts.Read** and **Application Calendars.Read**
+roles through Exchange RBAC for Applications with a management scope. Entra grants are unscoped
+and override any RBAC scope.
+
+For Graph contacts and calendars, **Act as mailbox** must be the user's sign-in name (UPN) or
+object ID; either can differ from their email address. Contacts and calendars remain one-way
 migrations. Client secrets expire; replace the secret on the account page when rotated. Email Sync
 stores it encrypted and never renders it back.
 

@@ -81,7 +81,7 @@
     <pre><code>Connect-ExchangeOnline -Organization {{ config.get('tenant','') }}
 New-ServicePrincipal -AppId {{ config.get('app_client_id','') }} -ObjectId &lt;Enterprise application object ID&gt;
 Add-MailboxPermission -Identity &lt;mailbox&gt; -User &lt;service principal ID&gt; -AccessRights FullAccess</code></pre>
-    <p>Graph application permissions can reach every mailbox unless access is restricted with Exchange RBAC for Applications. Client secrets expire; replace the secret on this page when rotated.</p>
+    <p>Microsoft Graph application permissions granted in Entra reach every mailbox in the tenant. To limit access to selected mailboxes, do not grant <code>Contacts.Read</code> or <code>Calendars.Read</code> in Entra. Instead, assign the equivalent <strong>Application Contacts.Read</strong> and <strong>Application Calendars.Read</strong> roles through Exchange RBAC for Applications with a management scope. Entra grants are unscoped and override any RBAC scope. Client secrets expire; replace the secret on this page when rotated.</p>
   </section>
   {% endif %}
 {% endif %}
