@@ -172,6 +172,7 @@ def test_fall_back_end_preserves_instant_and_occurs_after_start():
     recurring_second_occurrence = _event(
         **{
             **second_occurrence,
+            "end": {"dateTime": "2024-11-03T10:00:00Z", "timeZone": "UTC"},
             "recurrence": {
                 "pattern": {"type": "daily", "interval": 1},
                 "range": {"type": "noEnd"},
@@ -179,6 +180,39 @@ def test_fall_back_end_preserves_instant_and_occurs_after_start():
         }
     )
     assert "DTSTART;TZID=America/Los_Angeles:20241103T013000" in _ics_text(recurring_second_occurrence)
+    assert "DTEND;TZID=America/Los_Angeles:20241103T020000" in _ics_text(recurring_second_occurrence)
+
+
+def test_fall_back_exception_recurrence_id_and_exdate_stay_local():
+    master = _event(
+        start={"dateTime": "2024-11-03T09:30:00Z", "timeZone": "UTC"},
+        end={"dateTime": "2024-11-03T10:00:00Z", "timeZone": "UTC"},
+        originalStartTimeZone="Pacific Standard Time",
+        originalEndTimeZone="Pacific Standard Time",
+        recurrence={
+            "pattern": {"type": "daily", "interval": 1},
+            "range": {"type": "noEnd", "recurrenceTimeZone": "Pacific Standard Time"},
+        },
+    )
+    exception = _event(
+        id="exception-1",
+        subject="Moved",
+        start={"dateTime": "2024-11-03T09:30:00Z", "timeZone": "UTC"},
+        end={"dateTime": "2024-11-03T10:30:00Z", "timeZone": "UTC"},
+        originalStart="2024-11-03T09:30:00Z",
+        originalStartTimeZone="UTC",
+    )
+
+    data = event_to_ics(
+        master,
+        exceptions=[exception],
+        cancelled=["OID.series-1.2024-11-03"],
+    ).decode()
+    assert "DTSTART;TZID=America/Los_Angeles:20241103T013000" in data
+    assert "DTEND;TZID=America/Los_Angeles:20241103T020000" in data
+    assert "RECURRENCE-ID;TZID=America/Los_Angeles:20241103T013000" in data
+    assert "EXDATE;TZID=America/Los_Angeles:20241103T013000" in data
+    assert "DTSTART:20241103T093000Z" in data
 
 
 def test_all_day_events_keep_graph_dates_and_exclusive_end():

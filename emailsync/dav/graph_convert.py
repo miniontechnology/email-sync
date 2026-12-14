@@ -279,11 +279,9 @@ def _build_event(source, uid=None, recurrence_id=None, recurring=False):
         event.add("dtend", dt.date.fromisoformat(_text((source.get("end") or {}).get("dateTime"))[:10]))
     else:
         event.add("dtstart", start if recurring else _fold_safe_datetime(start))
-        event.add("dtend", _fold_safe_datetime(end))
+        event.add("dtend", end if recurring else _fold_safe_datetime(end))
 
     if recurrence_id is not None:
-        if isinstance(recurrence_id, dt.datetime):
-            recurrence_id = _fold_safe_datetime(recurrence_id)
         event.add("recurrence-id", recurrence_id)
 
     if source.get("isReminderOn"):
@@ -381,10 +379,8 @@ def _cancelled_dates(master, cancelled, start, start_zone):
             values.add(occurrence_date)
         else:
             values.add(
-                _fold_safe_datetime(
-                    dt.datetime.combine(occurrence_date, local_start.time(), tzinfo=rec_zone).astimezone(
-                        start_zone
-                    )
+                dt.datetime.combine(occurrence_date, local_start.time(), tzinfo=rec_zone).astimezone(
+                    start_zone
                 )
             )
     return values
@@ -408,7 +404,7 @@ def _exception_recurrence_id(exception, all_day, master, master_start_zone):
             "timeZone": exception.get("originalStartTimeZone") or "UTC",
         }
     ).astimezone(master_start_zone)
-    return _fold_safe_datetime(original)
+    return original
 
 
 def event_to_ics(master: dict, exceptions=(), cancelled=()) -> bytes:
