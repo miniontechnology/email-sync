@@ -434,7 +434,10 @@ class DavMigration:
                     baseline_fingerprint = _read_baseline(settled_row.get("info"))["fp"]
                     matching_uids = indexed["fingerprint_uids"].get(baseline_fingerprint, set())
                     if len(matching_uids) == 1:
-                        ref, etag = indexed["refs"].get(next(iter(matching_uids)), ("", None))
+                        matched_uid = next(iter(matching_uids))
+                        matched_ref, matched_etag = indexed["refs"].get(matched_uid, ("", None))
+                        if matched_uid == matched_ref:
+                            ref, etag = matched_ref, matched_etag
                     if not ref:
                         self._not_found += 1
                         return

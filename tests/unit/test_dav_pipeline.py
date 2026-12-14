@@ -308,6 +308,33 @@ def test_changed_contact_uses_baseline_fingerprint_when_destination_uid_is_missi
     assert state.destination["default"][0].data == changed.data
 
 
+def test_changed_contact_does_not_update_carddav_item_by_fingerprint_alone(tmp_path):
+    store = db.Store(tmp_path / "contacts.db")
+    job_id = store.create_job("contacts", {}, None)
+    original = _contact("person-1", "One")
+    changed = _contact("person-1", "One Changed", phone=False, note="Updated")
+    destination_item = DavItem(
+        "carddav-uid",
+        original.data,
+        original.fingerprint,
+        ref="contact.vcf",
+        etag='"etag-1"',
+    )
+    state = State({"Default": [original]}, {"default": [destination_item]})
+
+    assert migrate(store, job_id, "contacts", state).status == "completed"
+    state.items_by_scope["Default"] = [changed]
+
+    result = migrate(store, job_id, "contacts", state)
+
+    assert result.status == "completed"
+    task = store.get_tasks(job_id)[0]
+    assert task["updated"] == 0
+    assert task["not_found"] == 1
+    assert state.update_calls == []
+    assert state.destination["default"][0].data == original.data
+
+
 def test_updated_contact_releases_old_fingerprint_for_later_source_item(tmp_path):
     store = db.Store(tmp_path / "contacts.db")
     job_id = store.create_job("contacts", {}, None)
