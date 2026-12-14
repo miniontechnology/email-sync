@@ -2,7 +2,7 @@
 
 from urllib.parse import quote
 
-from emailsync.connectors.graph import GraphClient
+from emailsync.connectors.graph import GraphClient, GraphNotFoundError
 from emailsync.dav.graph_convert import contact_to_vcard, event_to_ics
 from emailsync.dav.source import DavScope, _decode_objects
 from emailsync.errors import PermanentError
@@ -49,6 +49,15 @@ class GraphSource:
                 else f"{self.user_path}/calendars"
             )
             client.get(path, params={"$top": 1, "$select": "id"})
+        except GraphNotFoundError as exc:
+            client.close()
+            if self.endpoint.act_as:
+                raise PermanentError(
+                    f"Microsoft Graph found no user '{self.endpoint.act_as}'. For contacts and "
+                    "calendars, Act as mailbox must be the user's sign-in name (UPN) or object "
+                    "ID, which can differ from their email address."
+                ) from exc
+            raise
         except BaseException:
             client.close()
             raise

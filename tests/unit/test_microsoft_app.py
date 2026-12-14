@@ -345,6 +345,36 @@ def test_graph_source_uses_act_as_for_contact_probe_scopes_and_items():
         source.close()
 
 
+@pytest.mark.parametrize(
+    ("act_as", "message"),
+    [
+        (
+            "alice@example.com",
+            "Microsoft Graph found no user 'alice@example.com'. For contacts and calendars, Act as "
+            "mailbox must be the user's sign-in name (UPN) or object ID, which can differ from "
+            "their email address.",
+        ),
+        ("", "Microsoft Graph returned HTTP 404: Resource not found"),
+    ],
+)
+def test_graph_source_404_message_depends_on_act_as(act_as, message):
+    def handler(request):
+        return httpx.Response(
+            404,
+            json={"error": {"message": "Resource not found"}},
+            request=request,
+        )
+
+    endpoint = Endpoint("graph", act_as=act_as)
+    endpoint.token_provider = TokenProvider()
+    source = GraphSource(endpoint, "contacts", transport=httpx.MockTransport(handler))
+
+    with pytest.raises(PermanentError) as error:
+        source.connect()
+
+    assert str(error.value) == message
+
+
 def test_graph_source_uses_act_as_for_calendar_and_series_master_detail():
     requests = []
     master = {

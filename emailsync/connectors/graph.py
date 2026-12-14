@@ -13,6 +13,10 @@ GRAPH_BASE = "https://graph.microsoft.com/v1.0"
 THROTTLED_STATUSES = (429, 503, 504)
 
 
+class GraphNotFoundError(PermanentError):
+    status_code = 404
+
+
 def _response_message(response):
     try:
         payload = response.json()
@@ -74,7 +78,7 @@ class GraphClient:
         if status == 403:
             raise PermanentError(f"Microsoft Graph refused access (HTTP 403): {message}")
         if status == 404:
-            raise PermanentError(f"Microsoft Graph returned HTTP 404: {message}")
+            raise GraphNotFoundError(f"Microsoft Graph returned HTTP 404: {message}")
         if status in THROTTLED_STATUSES:
             raise ThrottledError(
                 f"Microsoft Graph returned HTTP {status}: {message}",
