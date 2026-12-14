@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from emailsync import db
 from emailsync.config import Settings
 from emailsync.crypto import SecretBox
+from emailsync.dav.source import DavScope
 from emailsync.db import Store
 from emailsync.jobs.control import TaskResult
 from emailsync.jobs.manager import JobManager, ResetConfirmationRequired, merge_saved_settings
@@ -676,6 +677,8 @@ def test_web_dashboard_detail_validation_and_secret_redaction(tmp_path):
         assert 'name="remove_stale_labels" checked' not in form.text
         assert 'name="two_way" checked' not in form.text
         assert "CardDAV/CalDAV" in form.text
+        contacts_dest = form.text.split('name="contacts_dest_type"', 1)[1].split("</select>", 1)[0]
+        assert '<option value="graph"' in contacts_dest
 
         invalid = client.post("/jobs", data={"name": ""})
         assert invalid.status_code == 422
@@ -830,8 +833,6 @@ def test_api_test_lists_jmap_dav_destination_collections(tmp_path, monkeypatch):
 
 
 def test_graph_endpoint_apis_list_source_collections(tmp_path, monkeypatch):
-    from emailsync.dav.source import DavScope
-
     closed = []
 
     class FakeGraphSource:
@@ -875,6 +876,75 @@ def test_graph_endpoint_apis_list_source_collections(tmp_path, monkeypatch):
     assert collections.json()["ok"] is True
     assert {row["name"] for row in collections.json()["rows"]} == {"Contacts", "Work"}
     assert closed == ["contacts", "contacts"]
+
+
+def test_graph_contacts_destination_apis_test_and_load_collections(tmp_path, monkeypatch):
+    closed = []
+
+    class FakeGraphSource:
+        def __init__(self, endpoint, kind):
+            self.endpoint = endpoint
+            self.kind = kind
+
+        def connect(self):
+            return self
+
+        def scopes(self):
+            return [DavScope("Takeout", {"href": "/file/contacts"})]
+
+        def close(self):
+            closed.append("source")
+
+    class FakeGraphDestination:
+        def __init__(self, endpoint, kind):
+            self.endpoint = endpoint
+            self.kind = kind
+            self.collections = [
+                {"href": "/me/contacts", "id": None, "displayname": "Contacts"},
+                {
+                    "href": "/me/contactFolders/work/contacts",
+                    "id": "work",
+                    "displayname": "Work",
+                },
+            ]
+
+        def connect(self):
+            return self
+
+        def close(self):
+            closed.append("destination")
+
+    monkeypatch.setattr("emailsync.web.app.GraphSource", FakeGraphSource)
+    monkeypatch.setattr("emailsync.web.app.GraphContactsDestination", FakeGraphDestination)
+    settings, store, manager = make_manager(tmp_path)
+    manager._scheduler_loop = lambda: None
+    with TestClient(create_app(settings, store, manager)) as client:
+        tested = client.post(
+            "/api/test",
+            json={
+                "kind": "contacts",
+                "side": "dest",
+                "endpoint": {"type": "graph"},
+            },
+        )
+        collections = client.post(
+            "/api/collections",
+            json={
+                "kind": "contacts",
+                "source": {"type": "graph"},
+                "dest": {"type": "graph"},
+            },
+        )
+
+    assert tested.status_code == 200
+    assert tested.json()["folders"] == [
+        {"source": "Contacts", "target": "/me/contacts"},
+        {"source": "Work", "target": "/me/contactFolders/work/contacts"},
+    ]
+    assert collections.json()["ok"] is True
+    assert collections.json()["rows"][0]["name"] == "Takeout"
+    assert collections.json()["dest_collections"] == ["Contacts", "Work"]
+    assert closed == ["destination", "source", "destination"]
 
 
 @pytest.mark.parametrize("path", ("/api/test", "/api/collections"))

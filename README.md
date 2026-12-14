@@ -140,17 +140,22 @@ Set `EMAIL_SYNC_MICROSOFT_CLIENT_ID` in `.env` to supply a default client ID. Wo
 require an administrator to approve the app. IMAP must be enabled for the mailbox in Exchange admin center →
 mailbox → **Email apps**. Repeat syncs read all flags if the server lacks CONDSTORE.
 
-Microsoft 365 / Outlook can also be used as a contacts or calendar source. Choose it as the source
-and select the same saved account. These are one-way migrations. To migrate shared mailbox data,
-sign in as a user with Full Access to the mailbox, then enter its address in **Shared mailbox
-(optional)** on the IMAP or contacts/calendar endpoint. Bulk create supports shared mailboxes too.
-For IMAP, use the mailbox's email address; for Graph contacts and calendars, use the mailbox's
-sign-in name (UPN) or object ID, which can differ from its email address. Existing accounts must
-sign in again once to grant the shared contacts and calendar scopes.
+Microsoft 365 / Outlook can also be used as a contacts or calendar source, or as a contacts
+destination. Choose it for the endpoint and select the saved account. These are one-way
+migrations. Existing accounts must sign in again once to grant contacts write consent before
+using it as a destination. Accounts signed in before shared-mailbox support must sign in again
+once to grant shared contacts/calendar access. To migrate shared mailbox data, sign in as a user
+with Full Access to the mailbox, then enter its address in **Shared mailbox (optional)** on the
+IMAP or contacts/calendar endpoint. Bulk create supports shared mailboxes too. For IMAP, use the
+mailbox's email address; for Graph contacts and calendars, use the mailbox's sign-in name (UPN) or
+object ID, which can differ from its email address.
 
 Nested contact folders are migrated as address books named with their ancestor path, such as
-`Work › Clients`. Contact photos and event attachments are not copied. Teams meeting settings are
-not copied; the meeting join link is added to the event description.
+`Work › Clients`. Graph contact creation stores the source vCard UID for safe repeat imports.
+Only three email addresses are written to Microsoft contacts; overflow email addresses, extra URLs
+and IM addresses, and yearless birthdays are preserved in personal notes. Contact photos are not
+copied. Event attachments are not copied, and Teams meeting settings are not copied; the meeting
+join link is added to the event description.
 
 ## Microsoft 365 app-only access
 
@@ -160,7 +165,8 @@ Microsoft 365 app-only access uses client credentials and requires a specific te
 1. Register a single-tenant app in Microsoft Entra and copy its application (client) ID and tenant
    ID or verified domain. Create a client secret and keep it private.
 2. Add the **IMAP.AccessAsApp** application permission under **Office 365 Exchange Online**, and
-   **Contacts.Read** and **Calendars.Read** application permissions under **Microsoft Graph**.
+   **Contacts.Read** and **Calendars.Read** application permissions under **Microsoft Graph** for
+   sources. For a contacts destination, also add the **Contacts.ReadWrite** application permission.
    Grant admin consent.
 3. For IMAP, connect to Exchange Online PowerShell and register the service principal and mailbox
    access:
@@ -172,14 +178,15 @@ Microsoft 365 app-only access uses client credentials and requires a specific te
    ```
 
 4. In Email Sync, add **Microsoft 365 (app-only)** with the tenant, app client ID, and client
-   secret. Select it for IMAP or a Microsoft Graph contacts/calendar source, then enter each target
-   user's address in **Act as mailbox**. For multiple users, use **Bulk create**.
+   secret. Select it for IMAP or a Microsoft Graph contacts/calendar source or contacts destination,
+   then enter each target user's address in **Act as mailbox**. For multiple users, use **Bulk
+   create**.
 
 Microsoft Graph application permissions granted in Entra reach every mailbox in the tenant. To
-limit access to selected mailboxes, do not grant `Contacts.Read` or `Calendars.Read` in Entra.
-Instead, assign the equivalent **Application Contacts.Read** and **Application Calendars.Read**
-roles through Exchange RBAC for Applications with a management scope. Entra grants are unscoped
-and override any RBAC scope.
+limit access to selected mailboxes, do not grant `Contacts.Read`, `Calendars.Read`, or
+`Contacts.ReadWrite` in Entra. Instead, assign the equivalent **Application Contacts.Read**,
+**Application Calendars.Read**, or **Application Contacts.ReadWrite** roles through Exchange RBAC
+for Applications with a management scope. Entra grants are unscoped and override any RBAC scope.
 
 For Graph contacts and calendars, **Act as mailbox** must be the user's sign-in name (UPN) or
 object ID; either can differ from their email address. Contacts and calendars remain one-way

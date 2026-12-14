@@ -118,7 +118,9 @@ def check_account_compat(endpoint: Endpoint, account) -> str | None:
     return None
 
 
-def resolve_endpoint(endpoint: Endpoint | None, accounts, token_manager=None) -> Endpoint | None:
+def resolve_endpoint(
+    endpoint: Endpoint | None, accounts, token_manager=None, *, write=False
+) -> Endpoint | None:
     if endpoint is None:
         return None
     if endpoint.account_id is None:
@@ -197,8 +199,11 @@ def resolve_endpoint(endpoint: Endpoint | None, accounts, token_manager=None) ->
             raise AuthError(f"OAuth sign-in for account '{account['name']}' is unavailable.")
         token_scopes = preset.get("token_scopes", {}) if preset else {}
         resource = endpoint.type if endpoint.type in token_scopes else None
-        if config.get("type") == "microsoft" and endpoint.type == "graph" and endpoint.act_as:
-            resource = "graph_shared"
+        if config.get("type") == "microsoft" and endpoint.type == "graph":
+            if write:
+                resource = "graph_shared_write" if endpoint.act_as else "graph_write"
+            elif endpoint.act_as:
+                resource = "graph_shared"
         if resource is not None:
             endpoint.token_provider = token_manager.provider(int(endpoint.account_id), resource=resource)
         else:
