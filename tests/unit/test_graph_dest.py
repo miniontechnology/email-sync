@@ -202,7 +202,7 @@ def test_graph_contact_vcard_round_trip_preserves_mapped_fields():
         "generation": "III",
         "nickName": "Janie",
         "emailAddresses": [
-            {"address": "jane@example.test", "name": "Jane's personal"},
+            {"address": "jane@example.test", "name": "Smith: Sales"},
             {"address": "jane.work@example.test", "name": "Jane's work"},
             {"address": "jane.other@example.test", "name": ""},
         ],
