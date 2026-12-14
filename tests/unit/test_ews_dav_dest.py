@@ -67,6 +67,14 @@ class FakeRoot:
     def walk(self):
         return list(self.folders)
 
+    @property
+    def children(self):
+        return [
+            folder
+            for folder in self.folders
+            if getattr(getattr(folder, "parent_folder_id", None), "id", None) == self.id
+        ]
+
 
 class FakeFolder:
     def __init__(
@@ -93,6 +101,14 @@ class FakeFolder:
     def all(self):
         self.query = FakeQuery(self.items)
         return self.query
+
+    @property
+    def children(self):
+        return [
+            folder
+            for folder in self.account.msg_folder_root.folders
+            if getattr(getattr(folder, "parent_folder_id", None), "id", None) == self.id
+        ]
 
     def save(self):
         self.save_calls.append(True)
@@ -612,6 +628,30 @@ def test_destination_collections_match_source_and_create_nested_folders(monkeypa
             "folder_id"
         ]
         == contacts_work["folder_id"]
+    )
+
+
+def test_calendar_collection_creation_descends_through_existing_mail_folder(monkeypatch):
+    account = FakeAccount()
+    inbox = FakeFolder(
+        "mail-inbox",
+        "Inbox",
+        account=account,
+        parent=account.msg_folder_root,
+        folder_class="IPF.Note",
+    )
+    account.msg_folder_root.folders.append(inbox)
+    destination = _destination(EwsCalendarsDestination, account, monkeypatch)
+
+    collection = destination.create_collection("Inbox › Team Calendar")
+
+    assert collection["displayname"] == "Inbox › Team Calendar"
+    assert collection["folder"].parent is inbox
+    assert not any(
+        folder.name.casefold() == "inbox"
+        and folder.folder_class.casefold().startswith("ipf.appointment")
+        and folder.parent is account.msg_folder_root
+        for folder in account.msg_folder_root.folders
     )
 
 

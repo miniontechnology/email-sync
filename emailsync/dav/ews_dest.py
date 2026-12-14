@@ -220,6 +220,14 @@ class EwsDavDestinationBase:
             if existing_folder is not None:
                 parent = existing_folder
                 continue
+            children = call_ews(lambda: list(parent.children))
+            existing_folder = next(
+                (child for child in children if str(getattr(child, "name", "")).casefold() == part.casefold()),
+                None,
+            )
+            if existing_folder is not None:
+                parent = existing_folder
+                continue
             folder = self._folder_class()(parent=parent, name=part)
             call_ews(folder.save)
             parent = folder
