@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from emailsync import db
 from emailsync.connectors.dav import DavClient
 from emailsync.dav.collections import collection_target
-from emailsync.dav.graph_dest import GraphContactsDestination
+from emailsync.dav.graph_dest import GraphCalendarsDestination, GraphContactsDestination
 from emailsync.dav.graph_source import GraphSource
 from emailsync.dav.jmap_dest import JmapDavDestination
 from emailsync.dav.source import DavSource, hash_for_uid
@@ -48,6 +48,8 @@ def _make_source(endpoint, kind):
 def _make_dest(endpoint, kind):
     if endpoint.type == "graph" and kind == "contacts":
         return GraphContactsDestination(endpoint, kind)
+    if endpoint.type == "graph" and kind == "calendars":
+        return GraphCalendarsDestination(endpoint, kind)
     if endpoint.type == "jmap":
         return JmapDavDestination(endpoint, kind)
     return DavDestination(endpoint, kind)

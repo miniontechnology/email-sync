@@ -9,12 +9,22 @@ from emailsync.connectors.graph import (
     GraphClient,
     GraphPreconditionFailedError,
 )
-from emailsync.dav.graph_convert import UID_PROPERTY_ID, contact_to_vcard, vcard_to_graph_contact
-from emailsync.dav.graph_dest import GraphContactsDestination
+from emailsync.dav.graph_convert import (
+    UID_PROPERTY_ID,
+    contact_to_vcard,
+    vcard_to_graph_contact,
+)
+from emailsync.dav.graph_dest import (
+    PENDING_PROPERTY_ID,
+    GraphCalendarsDestination,
+    GraphContactsDestination,
+)
+from emailsync.dav.graph_source import EVENT_FIELDS
 from emailsync.dav.pipeline import DavMigration
+from emailsync.dav.source import _decode_objects
 from emailsync.dav.vobjects import vcard_info
 from emailsync.db import Store
-from emailsync.errors import PermanentError
+from emailsync.errors import PermanentError, TransientError
 from emailsync.jobs.control import RunControl
 from emailsync.jobs.retry import retry_call
 from emailsync.options import Endpoint, JobConfig, Options
@@ -70,6 +80,51 @@ def _destination(handler, act_as=""):
         _endpoint(act_as),
         transport=httpx.MockTransport(handler),
     )
+
+
+def _calendar_destination(handler, act_as=""):
+    return GraphCalendarsDestination(
+        _endpoint(act_as),
+        transport=httpx.MockTransport(handler),
+    )
+
+
+def _event_block(uid, *lines):
+    return "\r\n".join(("BEGIN:VEVENT", f"UID:{uid}", *lines, "END:VEVENT"))
+
+
+def _calendar_ics(*events):
+    return "\r\n".join(("BEGIN:VCALENDAR", "VERSION:2.0", *events, "END:VCALENDAR", "")).encode()
+
+
+def _graph_event(
+    ref="event-1",
+    uid="source-uid",
+    pending="0",
+    event_type="singleInstance",
+    etag='W/"event"',
+):
+    return {
+        "id": ref,
+        "iCalUId": uid,
+        "@odata.etag": etag,
+        "subject": "Meeting",
+        "body": {"contentType": "text", "content": "Agenda"},
+        "start": {"dateTime": "2024-07-01T16:00:00", "timeZone": "UTC"},
+        "end": {"dateTime": "2024-07-01T17:00:00", "timeZone": "UTC"},
+        "isAllDay": False,
+        "location": {"displayName": ""},
+        "type": event_type,
+        "showAs": "busy",
+        "sensitivity": "normal",
+        "categories": [],
+        "isReminderOn": False,
+        "reminderMinutesBeforeStart": 0,
+        "singleValueExtendedProperties": [
+            {"id": UID_PROPERTY_ID, "value": uid},
+            {"id": PENDING_PROPERTY_ID, "value": pending},
+        ],
+    }
 
 
 def test_vcard_3_maps_contact_fields_and_escaped_values():
@@ -809,7 +864,737 @@ def test_graph_destination_get_returns_etag_and_vcard_bytes():
         destination.close()
 
 
-def test_graph_contacts_destination_options_and_calendar_rejection():
+def test_graph_calendar_destination_discovers_and_creates_flat_collections():
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        if request.url.path == "/v1.0/me/calendars" and request.method == "GET":
+            return _response(
+                request,
+                {
+                    "value": [
+                        {"id": "calendar-2", "name": "Work"},
+                        {"id": "calendar-1", "name": "Personal"},
+                        {"id": "calendar-4", "name": "Personal"},
+                    ]
+                },
+            )
+        if request.url.path == "/v1.0/me/calendars" and request.method == "POST":
+            assert json.loads(request.content) == {"name": "Imported"}
+            return _response(request, {"id": "calendar-3", "name": "Imported"}, status=201)
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    destination = _calendar_destination(handler).connect()
+    try:
+        assert destination.direct is False
+        collections = {item["displayname"]: item for item in destination.collections}
+        assert collections["Personal"]["href"] == "/me/calendars/calendar-1/events"
+        assert collections["Personal (2)"]["href"] == "/me/calendars/calendar-4/events"
+        assert collections["Work"]["id"] == "calendar-2"
+        assert destination.create_collection("Work") is collections["Work"]
+        assert destination.create_collection("Personal (2)") is collections["Personal (2)"]
+        created = destination.create_collection("Imported")
+        assert created == {
+            "href": "/me/calendars/calendar-3/events",
+            "id": "calendar-3",
+            "name": "Imported",
+            "displayname": "Imported",
+        }
+        assert [request.method for request in requests].count("POST") == 1
+    finally:
+        destination.close()
+
+
+def test_graph_calendar_destination_uses_act_as_user_path():
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        if request.url.path == "/v1.0/users/shared@example.test/calendars":
+            return _response(request, {"value": [{"id": "calendar-1", "name": "Shared"}]})
+        if request.url.path == "/v1.0/users/shared@example.test/calendars/calendar-1/events":
+            return _response(request, {"value": []})
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    destination = _calendar_destination(handler, act_as="shared@example.test").connect()
+    try:
+        collection = destination.collections[0]
+        assert collection["href"] == "/users/shared@example.test/calendars/calendar-1/events"
+        destination.items(collection)
+        assert all("/v1.0/me/" not in request.url.path for request in requests)
+    finally:
+        destination.close()
+
+
+def test_graph_calendar_destination_lists_events_and_hides_pending_series():
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        if request.url.path == "/v1.0/me/calendars":
+            return _response(request, {"value": [{"id": "calendar-1", "name": "Personal"}]})
+        if request.url.path == "/v1.0/me/calendars/calendar-1/events":
+            return _response(
+                request,
+                {
+                    "value": [
+                        _graph_event(ref="single", uid="source-uid", etag='W/"single"'),
+                        _graph_event(
+                            ref="pending-series",
+                            uid="pending-uid",
+                            pending="1",
+                            event_type="seriesMaster",
+                        ),
+                    ]
+                },
+            )
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    destination = _calendar_destination(handler).connect()
+    try:
+        collection = destination.collections[0]
+        items = destination.items(collection)
+        assert len(items) == 1
+        assert items[0].uid == "source-uid"
+        assert items[0].ref == "single"
+        assert items[0].etag == 'W/"single"'
+        assert b"UID:source-uid" in items[0].data
+        assert destination._event_types["single"] == "singleInstance"
+        assert destination._pending == {"pending-uid": ["pending-series"]}
+        assert not any(
+            request.method == "GET" and request.url.path == "/v1.0/me/events/single" for request in requests
+        )
+
+        request = next(item for item in requests if item.url.path.endswith("/events"))
+        query = parse_qs(request.url.query.decode())
+        assert query["$top"] == ["100"]
+        assert query["$select"] == [EVENT_FIELDS]
+        assert UID_PROPERTY_ID in query["$expand"][0]
+        assert PENDING_PROPERTY_ID in query["$expand"][0]
+        assert request.headers["Prefer"] == 'outlook.body-content-type="text", outlook.timezone="UTC"'
+    finally:
+        destination.close()
+
+
+def test_graph_calendar_destination_falls_back_without_expansion_once(caplog):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        if request.url.path == "/v1.0/me/calendars":
+            return _response(request, {"value": [{"id": "calendar-1", "name": "Personal"}]})
+        if request.url.path == "/v1.0/me/events/graph-id":
+            return _response(
+                request,
+                _graph_event(ref="graph-id", uid="stored-source-uid"),
+            )
+        if request.url.path.endswith("/events"):
+            if "$expand" in parse_qs(request.url.query.decode()):
+                return _response(request, {"error": {"message": "expand unsupported"}}, status=400)
+            return _response(request, {"value": [_graph_event(ref="graph-id", uid="ignored")]})
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    destination = _calendar_destination(handler).connect()
+    try:
+        with caplog.at_level("WARNING"):
+            first = destination.items(destination.collections[0])
+            second = destination.items(destination.collections[0])
+        assert [item.uid for item in first] == [item.uid for item in second] == ["graph-id"]
+        assert (
+            sum("calendar event UID and pending marker expansion" in r.message for r in caplog.records) == 1
+        )
+        event_requests = [request for request in requests if request.url.path.endswith("/events")]
+        assert sum("$expand" in parse_qs(request.url.query.decode()) for request in event_requests) == 1
+        assert sum("$expand" not in parse_qs(request.url.query.decode()) for request in event_requests) == 2
+        _etag, data = destination.get("graph-id")
+        assert list(_decode_objects(data, "calendars"))[0].uid == "stored-source-uid"
+    finally:
+        destination.close()
+
+
+def test_graph_calendar_fallback_checks_pending_marker_for_series_master():
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        if request.url.path == "/v1.0/me/calendars":
+            return _response(request, {"value": [{"id": "calendar-1", "name": "Personal"}]})
+        if request.url.path.endswith("/calendar-1/events"):
+            if "$expand" in parse_qs(request.url.query.decode()):
+                return _response(request, {"error": {"message": "list expand unsupported"}}, status=400)
+            return _response(
+                request,
+                {"value": [_graph_event(ref="pending-series", event_type="seriesMaster")]},
+            )
+        if request.url.path.endswith("/events/pending-series"):
+            return _response(
+                request,
+                {
+                    "singleValueExtendedProperties": [
+                        {"id": UID_PROPERTY_ID, "value": "pending-uid"},
+                        {"id": PENDING_PROPERTY_ID, "value": "1"},
+                    ]
+                },
+            )
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    destination = _calendar_destination(handler).connect()
+    try:
+        assert destination.items(destination.collections[0]) == []
+        assert destination._pending == {"pending-uid": ["pending-series"]}
+        details_request = next(
+            request for request in requests if request.url.path.endswith("/events/pending-series")
+        )
+        assert "$expand" in parse_qs(details_request.url.query.decode())
+    finally:
+        destination.close()
+
+
+def test_graph_calendar_fallback_fails_safely_when_pending_marker_cannot_be_read():
+    def handler(request):
+        if request.url.path == "/v1.0/me/calendars":
+            return _response(request, {"value": [{"id": "calendar-1", "name": "Personal"}]})
+        if request.url.path.endswith("/calendar-1/events"):
+            if "$expand" in parse_qs(request.url.query.decode()):
+                return _response(request, {"error": {"message": "list expand unsupported"}}, status=400)
+            return _response(
+                request,
+                {"value": [_graph_event(ref="series", event_type="seriesMaster")]},
+            )
+        if request.url.path.endswith("/events/series"):
+            return _response(request, {"error": {"message": "detail expand unsupported"}}, status=400)
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    destination = _calendar_destination(handler).connect()
+    try:
+        with pytest.raises(PermanentError, match="safely resume a calendar series"):
+            destination.items(destination.collections[0])
+    finally:
+        destination.close()
+
+
+def test_graph_calendar_destination_puts_single_event_without_attendees():
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        if request.url.path == "/v1.0/me/calendars" and request.method == "GET":
+            return _response(request, {"value": [{"id": "calendar-1", "name": "Personal"}]})
+        if request.url.path == "/v1.0/me/calendars/calendar-1/events" and request.method == "POST":
+            return _response(request, {"id": "created-event"}, status=201)
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    destination = _calendar_destination(handler).connect()
+    try:
+        data = _calendar_ics(
+            _event_block(
+                "source-uid",
+                "DTSTART:20240701T160000Z",
+                "DTEND:20240701T170000Z",
+                "SUMMARY:Planning",
+            )
+        )
+        ref = destination.put(destination.collections[0], "source-uid.ics", data)
+
+        assert ref == "created-event"
+        post = next(request for request in requests if request.method == "POST")
+        body = json.loads(post.content)
+        assert body["subject"] == "Planning"
+        assert body["singleValueExtendedProperties"] == [{"id": UID_PROPERTY_ID, "value": "source-uid"}]
+        assert "attendees" not in body
+        assert body["isReminderOn"] is False
+    finally:
+        destination.close()
+
+
+def test_graph_calendar_destination_creates_pending_series_and_applies_instances():
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        path = request.url.path
+        if path == "/v1.0/me/calendars":
+            return _response(request, {"value": [{"id": "calendar-1", "name": "Personal"}]})
+        if path == "/v1.0/me/calendars/calendar-1/events" and request.method == "POST":
+            return _response(request, {"id": "series-1"}, status=201)
+        if path == "/v1.0/me/events/series-1/instances":
+            return _response(
+                request,
+                {
+                    "value": [
+                        {"id": "instance-2", "originalStart": "2024-07-02T13:00:00Z"},
+                        {"id": "instance-3", "originalStart": "2024-07-03T13:00:00Z"},
+                    ]
+                },
+            )
+        if request.method in ("DELETE", "PATCH"):
+            return _response(request, {}, status=204)
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    destination = _calendar_destination(handler).connect()
+    try:
+        data = _calendar_ics(
+            _event_block(
+                "series-uid",
+                "DTSTART;TZID=America/New_York:20240701T090000",
+                "DTEND;TZID=America/New_York:20240701T100000",
+                "RRULE:FREQ=DAILY;COUNT=3",
+                "EXDATE;TZID=America/New_York:20240703T090000",
+                "SUMMARY:Series",
+            ),
+            _event_block(
+                "series-uid",
+                "RECURRENCE-ID;TZID=America/New_York:20240702T090000",
+                "DTSTART;TZID=America/New_York:20240702T110000",
+                "DTEND;TZID=America/New_York:20240702T120000",
+                "SUMMARY:Changed occurrence",
+                "DESCRIPTION:New time",
+            ),
+        )
+
+        assert destination.put(destination.collections[0], "series-uid.ics", data) == "series-1"
+        post = next(request for request in requests if request.method == "POST")
+        post_body = json.loads(post.content)
+        assert post_body["singleValueExtendedProperties"] == [
+            {"id": UID_PROPERTY_ID, "value": "series-uid"},
+            {"id": PENDING_PROPERTY_ID, "value": "1"},
+        ]
+        assert "attendees" not in post_body
+
+        instance_queries = [
+            request for request in requests if request.url.path.endswith("/series-1/instances")
+        ]
+        assert len(instance_queries) == 2
+        for request in instance_queries:
+            query = parse_qs(request.url.query.decode())
+            assert query["$select"] == ["id,originalStart,start"]
+            assert request.headers["Prefer"] == 'outlook.timezone="UTC"'
+        assert (
+            sum(
+                request.method == "DELETE" and request.url.path.endswith("/instance-3")
+                for request in requests
+            )
+            == 1
+        )
+        override_patch = next(
+            request
+            for request in requests
+            if request.method == "PATCH" and request.url.path.endswith("/instance-2")
+        )
+        patch = json.loads(override_patch.content)
+        assert patch["subject"] == "Changed occurrence"
+        assert patch["start"] == {
+            "dateTime": "2024-07-02T11:00:00",
+            "timeZone": "Eastern Standard Time",
+        }
+        assert "attendees" not in patch
+        assert "recurrence" not in patch
+
+        final_patch = next(
+            request
+            for request in requests
+            if request.method == "PATCH" and request.url.path.endswith("/series-1")
+        )
+        assert json.loads(final_patch.content) == {
+            "singleValueExtendedProperties": [{"id": PENDING_PROPERTY_ID, "value": "0"}]
+        }
+    finally:
+        destination.close()
+
+
+def test_graph_calendar_destination_cleans_up_series_when_exception_patch_fails():
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        path = request.url.path
+        if path == "/v1.0/me/calendars":
+            return _response(request, {"value": [{"id": "calendar-1", "name": "Personal"}]})
+        if path == "/v1.0/me/calendars/calendar-1/events" and request.method == "POST":
+            return _response(request, {"id": "series-1"}, status=201)
+        if path.endswith("/series-1/instances"):
+            return _response(
+                request,
+                {"value": [{"id": "instance-2", "originalStart": "2024-07-02T13:00:00Z"}]},
+            )
+        if request.method == "PATCH":
+            return _response(request, {"error": {"message": "patch failed"}}, status=400)
+        if request.method == "DELETE":
+            return _response(request, {}, status=204)
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    destination = _calendar_destination(handler).connect()
+    try:
+        data = _calendar_ics(
+            _event_block(
+                "series-uid",
+                "DTSTART;TZID=America/New_York:20240701T090000",
+                "DTEND;TZID=America/New_York:20240701T100000",
+                "RRULE:FREQ=DAILY;COUNT=3",
+                "SUMMARY:Series",
+            ),
+            _event_block(
+                "series-uid",
+                "RECURRENCE-ID;TZID=America/New_York:20240702T090000",
+                "DTSTART;TZID=America/New_York:20240702T110000",
+                "DTEND;TZID=America/New_York:20240702T120000",
+                "SUMMARY:Changed occurrence",
+            ),
+        )
+
+        with pytest.raises(GraphBadRequestError, match="patch failed"):
+            destination.put(destination.collections[0], "series-uid.ics", data)
+
+        assert any(
+            request.method == "DELETE" and request.url.path.endswith("/series-1") for request in requests
+        )
+    finally:
+        destination.close()
+
+
+def test_graph_calendar_destination_matches_all_day_exdates_by_date():
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        path = request.url.path
+        if path == "/v1.0/me/calendars":
+            return _response(request, {"value": [{"id": "calendar-1", "name": "Personal"}]})
+        if path == "/v1.0/me/calendars/calendar-1/events" and request.method == "POST":
+            return _response(request, {"id": "series-1"}, status=201)
+        if path.endswith("/series-1/instances"):
+            return _response(
+                request,
+                {"value": [{"id": "instance-2", "originalStart": "2024-07-02T00:00:00Z"}]},
+            )
+        if request.method in ("DELETE", "PATCH"):
+            return _response(request, {}, status=204)
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    destination = _calendar_destination(handler).connect()
+    try:
+        data = _calendar_ics(
+            _event_block(
+                "all-day-uid",
+                "DTSTART;VALUE=DATE:20240701",
+                "DTEND;VALUE=DATE:20240702",
+                "RRULE:FREQ=DAILY;COUNT=2",
+                "EXDATE;VALUE=DATE:20240702",
+                "SUMMARY:All day",
+            )
+        )
+        destination.put(destination.collections[0], "all-day-uid.ics", data)
+
+        query_request = next(request for request in requests if request.url.path.endswith("/instances"))
+        query = parse_qs(query_request.url.query.decode())
+        assert query["startDateTime"] == ["2024-07-01T00:00:00Z"]
+        assert query["endDateTime"] == ["2024-07-03T00:00:00Z"]
+        assert any(
+            request.method == "DELETE" and request.url.path.endswith("/instance-2") for request in requests
+        )
+    finally:
+        destination.close()
+
+
+@pytest.mark.parametrize("pending_delete_status", (204, 404))
+def test_graph_calendar_destination_hides_and_cleans_pending_events_on_next_put(
+    pending_delete_status,
+):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        path = request.url.path
+        if path == "/v1.0/me/calendars":
+            return _response(request, {"value": [{"id": "calendar-1", "name": "Personal"}]})
+        if path == "/v1.0/me/calendars/calendar-1/events" and request.method == "GET":
+            return _response(
+                request,
+                {
+                    "value": [
+                        _graph_event(
+                            ref="pending-series",
+                            uid="retry-uid",
+                            pending="1",
+                            event_type="seriesMaster",
+                        )
+                    ]
+                },
+            )
+        if path == "/v1.0/me/events/pending-series" and request.method == "DELETE":
+            body = {} if pending_delete_status == 204 else {"error": {"message": "already removed"}}
+            return _response(request, body, status=pending_delete_status)
+        if path == "/v1.0/me/calendars/calendar-1/events" and request.method == "POST":
+            return _response(request, {"id": "new-event"}, status=201)
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    destination = _calendar_destination(handler).connect()
+    try:
+        collection = destination.collections[0]
+        assert destination.items(collection) == []
+        assert destination._pending == {"retry-uid": ["pending-series"]}
+        data = _calendar_ics(
+            _event_block(
+                "retry-uid",
+                "DTSTART:20240701T160000Z",
+                "DTEND:20240701T170000Z",
+                "SUMMARY:Retry",
+            )
+        )
+        assert destination.put(collection, "retry-uid.ics", data) == "new-event"
+        assert destination._pending == {}
+        relevant = [
+            (request.method, request.url.path) for request in requests if request.method in ("DELETE", "POST")
+        ]
+        assert relevant == [
+            ("DELETE", "/v1.0/me/events/pending-series"),
+            ("POST", "/v1.0/me/calendars/calendar-1/events"),
+        ]
+    finally:
+        destination.close()
+
+
+def test_graph_calendar_single_updates_use_if_match_only_when_etag_exists():
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        path = request.url.path
+        if path == "/v1.0/me/calendars":
+            return _response(request, {"value": [{"id": "calendar-1", "name": "Personal"}]})
+        if path.endswith("/calendar-1/events"):
+            return _response(
+                request,
+                {
+                    "value": [
+                        _graph_event(ref="with-etag", uid="uid-1", etag='W/"abc"'),
+                        _graph_event(ref="without-etag", uid="uid-2", etag=None),
+                    ]
+                },
+            )
+        if request.method == "PATCH":
+            return _response(request, {}, status=204)
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    destination = _calendar_destination(handler).connect()
+    try:
+        collection = destination.collections[0]
+        items = destination.items(collection)
+        data = _calendar_ics(
+            _event_block(
+                "uid-1",
+                "DTSTART:20240701T160000Z",
+                "DTEND:20240701T170000Z",
+                "SUMMARY:Updated",
+            )
+        )
+        assert destination.update(collection, items[0].ref, items[0].etag, data) is True
+        assert destination.update(collection, items[1].ref, items[1].etag, data) is True
+        patches = [request for request in requests if request.method == "PATCH"]
+        assert patches[0].headers["If-Match"] == 'W/"abc"'
+        assert "If-Match" not in patches[1].headers
+        assert patches[0].url.path == "/v1.0/me/events/with-etag"
+        patch_body = json.loads(patches[0].content)
+        assert patch_body["body"] == {"contentType": "text", "content": ""}
+        assert patch_body["categories"] == []
+        assert patch_body["location"] == {"displayName": ""}
+        assert patch_body["isAllDay"] is False
+        assert patch_body["isReminderOn"] is False
+        assert "singleValueExtendedProperties" not in patch_body
+    finally:
+        destination.close()
+
+
+@pytest.mark.parametrize("status", (404, 412))
+def test_graph_calendar_single_update_returns_false_for_missing_or_changed_event(status):
+    def handler(request):
+        if request.url.path == "/v1.0/me/calendars":
+            return _response(request, {"value": [{"id": "calendar-1", "name": "Personal"}]})
+        if request.url.path.endswith("/calendar-1/events"):
+            return _response(request, {"value": [_graph_event(ref="event-1")]})
+        if request.method == "PATCH":
+            return _response(request, {"error": {"message": "conflict"}}, status=status)
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    destination = _calendar_destination(handler).connect()
+    try:
+        collection = destination.collections[0]
+        item = destination.items(collection)[0]
+        data = _calendar_ics(
+            _event_block(
+                "source-uid",
+                "DTSTART:20240701T160000Z",
+                "DTEND:20240701T170000Z",
+                "SUMMARY:Updated",
+            )
+        )
+        assert destination.update(collection, item.ref, item.etag, data) is False
+    finally:
+        destination.close()
+
+
+def test_graph_calendar_destination_delete_returns_false_on_404():
+    def handler(request):
+        if request.url.path == "/v1.0/me/calendars":
+            return _response(request, {"value": [{"id": "calendar-1", "name": "Personal"}]})
+        if request.method == "DELETE":
+            return _response(request, {"error": {"message": "missing"}}, status=404)
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    destination = _calendar_destination(handler).connect()
+    try:
+        assert destination.delete("missing-event", None) is False
+    finally:
+        destination.close()
+
+
+@pytest.mark.parametrize("old_delete_status", (204, 404))
+def test_graph_calendar_recurring_update_replaces_then_deletes_old_event(old_delete_status):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        path = request.url.path
+        if path == "/v1.0/me/calendars":
+            return _response(request, {"value": [{"id": "calendar-1", "name": "Personal"}]})
+        if path.endswith("/calendar-1/events") and request.method == "GET":
+            return _response(
+                request,
+                {"value": [_graph_event(ref="old-series", event_type="seriesMaster")]},
+            )
+        if path.endswith("/calendar-1/events") and request.method == "POST":
+            return _response(request, {"id": "new-event"}, status=201)
+        if request.method == "DELETE":
+            body = {} if old_delete_status == 204 else {"error": {"message": "old event missing"}}
+            return _response(request, body, status=old_delete_status)
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    destination = _calendar_destination(handler).connect()
+    try:
+        collection = destination.collections[0]
+        old_item = destination.items(collection)[0]
+        data = _calendar_ics(
+            _event_block(
+                "source-uid",
+                "DTSTART:20240701T160000Z",
+                "DTEND:20240701T170000Z",
+                "SUMMARY:Recreated",
+            )
+        )
+        assert destination.update(collection, old_item.ref, old_item.etag, data) is True
+        operations = [
+            (request.method, request.url.path) for request in requests if request.method in ("POST", "DELETE")
+        ]
+        assert operations == [
+            ("POST", "/v1.0/me/calendars/calendar-1/events"),
+            ("DELETE", "/v1.0/me/events/old-series"),
+        ]
+    finally:
+        destination.close()
+
+
+def test_graph_calendar_recurring_update_rolls_back_new_event_if_old_delete_fails():
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        path = request.url.path
+        if path == "/v1.0/me/calendars":
+            return _response(request, {"value": [{"id": "calendar-1", "name": "Personal"}]})
+        if path.endswith("/calendar-1/events") and request.method == "GET":
+            return _response(
+                request,
+                {"value": [_graph_event(ref="old-series", event_type="seriesMaster")]},
+            )
+        if path.endswith("/calendar-1/events") and request.method == "POST":
+            return _response(request, {"id": "new-event"}, status=201)
+        if request.method == "DELETE" and path.endswith("/old-series"):
+            return _response(request, {"error": {"message": "old delete failed"}}, status=500)
+        if request.method == "DELETE" and path.endswith("/new-event"):
+            return _response(request, {}, status=204)
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    destination = _calendar_destination(handler).connect()
+    try:
+        collection = destination.collections[0]
+        old_item = destination.items(collection)[0]
+        data = _calendar_ics(
+            _event_block(
+                "source-uid",
+                "DTSTART:20240701T160000Z",
+                "DTEND:20240701T170000Z",
+                "SUMMARY:Recreated",
+            )
+        )
+        with pytest.raises(TransientError, match="HTTP 500"):
+            destination.update(collection, old_item.ref, old_item.etag, data)
+        assert any(
+            request.method == "DELETE" and request.url.path.endswith("/new-event") for request in requests
+        )
+    finally:
+        destination.close()
+
+
+def test_graph_calendar_destination_get_preserves_extended_uid_and_etag():
+    def handler(request):
+        if request.url.path == "/v1.0/me/calendars":
+            return _response(request, {"value": [{"id": "calendar-1", "name": "Personal"}]})
+        if request.url.path == "/v1.0/me/events/event-1":
+            return _response(
+                request,
+                {
+                    **_graph_event(ref="event-1", uid="graph-ical-uid", etag='W/"etag"'),
+                    "singleValueExtendedProperties": [{"id": UID_PROPERTY_ID, "value": "exact-source-uid"}],
+                },
+            )
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    destination = _calendar_destination(handler).connect()
+    try:
+        etag, data = destination.get("event-1")
+        decoded = list(_decode_objects(data, "calendars"))
+        assert etag == 'W/"etag"'
+        assert len(decoded) == 1
+        assert decoded[0].uid == "exact-source-uid"
+    finally:
+        destination.close()
+
+
+def test_graph_calendar_destination_logs_and_continues_for_unmatched_occurrence(caplog):
+    def handler(request):
+        if request.url.path == "/v1.0/me/calendars":
+            return _response(request, {"value": [{"id": "calendar-1", "name": "Personal"}]})
+        if request.url.path == "/v1.0/me/calendars/calendar-1/events" and request.method == "POST":
+            return _response(request, {"id": "series-1"}, status=201)
+        if request.url.path.endswith("/instances"):
+            return _response(request, {"value": []})
+        if request.method == "PATCH":
+            return _response(request, {}, status=204)
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    destination = _calendar_destination(handler).connect()
+    try:
+        data = _calendar_ics(
+            _event_block(
+                "series-uid",
+                "DTSTART:20240701T160000Z",
+                "DTEND:20240701T170000Z",
+                "RRULE:FREQ=DAILY;COUNT=2",
+                "EXDATE:20240702T160000Z",
+                "SUMMARY:Series",
+            )
+        )
+        with caplog.at_level("WARNING"):
+            assert destination.put(destination.collections[0], "series.ics", data) == "series-1"
+        assert any(
+            "series-uid" in record.message and "2024-07-02" in record.message for record in caplog.records
+        )
+    finally:
+        destination.close()
+
+
+def test_graph_contacts_and_calendar_destination_options():
     config = JobConfig(
         "contacts",
         {
@@ -851,9 +1636,25 @@ def test_graph_contacts_destination_options_and_calendar_rejection():
         },
         Options(),
     )
-    assert "Microsoft 365 / Outlook as a calendar destination isn't supported yet." in (
-        graph_calendar.validate()
+    assert graph_calendar.validate() == []
+    assert graph_calendar.two_way_kinds() == []
+    graph_calendar.options.two_way = True
+    assert graph_calendar.two_way_kinds() == []
+    assert any("Two-way sync needs mail" in error for error in graph_calendar.validate())
+
+    no_account_calendar = JobConfig(
+        "calendar",
+        {
+            "mail": {"source": None, "dest": None},
+            "contacts": {"source": None, "dest": None},
+            "calendars": {
+                "source": Endpoint("file", files=["calendar.ics"]),
+                "dest": Endpoint("graph"),
+            },
+        },
+        Options(),
     )
+    assert any("saved Microsoft 365 / Outlook account" in error for error in no_account_calendar.validate())
 
 
 def test_file_source_graph_destination_creates_resumes_and_patches(tmp_path, monkeypatch):
@@ -929,3 +1730,103 @@ def test_file_source_graph_destination_creates_resumes_and_patches(tmp_path, mon
     assert state["created"] == 1
     assert len(state["patches"]) == 1
     assert state["contacts"]["graph-1"]["displayName"] == "After"
+
+
+def test_file_source_graph_calendar_destination_creates_resumes_and_patches(tmp_path, monkeypatch):
+    state = {"calendars": {}, "events": {}, "calendars_created": 0, "created": 0, "patches": []}
+
+    class InMemoryGraph:
+        def __init__(self, _endpoint, transport=None):
+            pass
+
+        def iter_values(self, path, _params=None, headers=None):
+            if path == "/me/calendars":
+                yield from (dict(calendar) for calendar in state["calendars"].values())
+            elif path.endswith("/calendar-1/events"):
+                yield from (dict(event) for event in state["events"].values())
+
+        def post(self, path, body):
+            if path == "/me/calendars":
+                state["calendars_created"] += 1
+                calendar = {"id": "calendar-1", "name": body["name"]}
+                state["calendars"][calendar["id"]] = calendar
+                return calendar
+            assert path == "/me/calendars/calendar-1/events"
+            state["created"] += 1
+            ref = f"graph-event-{state['created']}"
+            state["events"][ref] = {
+                **body,
+                "id": ref,
+                "iCalUId": body["singleValueExtendedProperties"][0]["value"],
+                "@odata.etag": f'W/"event-{state["created"]}"',
+                "type": "singleInstance",
+            }
+            return {"id": ref}
+
+        def patch(self, path, body, headers=None):
+            ref = path.rsplit("/", 1)[-1]
+            state["events"][ref].update(body)
+            state["events"][ref]["@odata.etag"] = f'W/"patch-{len(state["patches"]) + 1}"'
+            state["patches"].append((ref, body, headers))
+            return {}
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr("emailsync.dav.graph_dest.GraphClient", InMemoryGraph)
+    source_file = tmp_path / "Calendar.ics"
+    source_file.write_text(
+        "BEGIN:VCALENDAR\n"
+        "VERSION:2.0\n"
+        "BEGIN:VEVENT\n"
+        "UID:calendar-event-1\n"
+        "DTSTART:20240701T160000Z\n"
+        "DTEND:20240701T170000Z\n"
+        "SUMMARY:Before\n"
+        "END:VEVENT\n"
+        "END:VCALENDAR\n"
+    )
+    config = JobConfig(
+        "File to Graph calendar",
+        {
+            "mail": {"source": None, "dest": None},
+            "contacts": {"source": None, "dest": None},
+            "calendars": {
+                "source": Endpoint("file", files=[str(source_file)]),
+                "dest": Endpoint("graph"),
+            },
+        },
+        Options(verify=False),
+    )
+    store = Store(tmp_path / "graph-calendar-pipeline.db")
+    job_id = store.create_job("File to Graph calendar", {}, None)
+
+    def run():
+        return DavMigration(store, job_id, "calendars", config, RunControl()).run()
+
+    assert run().status == "completed"
+    assert state["calendars_created"] == 1
+    assert state["created"] == 1
+    assert state["patches"] == []
+
+    assert run().status == "completed"
+    assert state["calendars_created"] == 1
+    assert state["created"] == 1
+    assert state["patches"] == []
+
+    source_file.write_text(
+        "BEGIN:VCALENDAR\n"
+        "VERSION:2.0\n"
+        "BEGIN:VEVENT\n"
+        "UID:calendar-event-1\n"
+        "DTSTART:20240701T160000Z\n"
+        "DTEND:20240701T170000Z\n"
+        "SUMMARY:After\n"
+        "END:VEVENT\n"
+        "END:VCALENDAR\n"
+    )
+    assert run().status == "completed"
+    assert state["calendars_created"] == 1
+    assert state["created"] == 1
+    assert len(state["patches"]) == 1
+    assert state["events"]["graph-event-1"]["subject"] == "After"

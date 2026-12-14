@@ -1,6 +1,8 @@
-"""Microsoft Graph contacts destination."""
+"""Microsoft Graph contacts and calendar destinations."""
 
+import datetime as dt
 import logging
+import re
 from urllib.parse import quote
 
 from emailsync.connectors.graph import (
@@ -12,36 +14,123 @@ from emailsync.connectors.graph import (
 from emailsync.dav.graph_convert import (
     UID_PROPERTY_ID,
     _fold_line,
+    _parse_datetime,
     contact_to_vcard,
+    event_to_ics,
+    ics_to_graph_event,
     vcard_to_graph_contact,
 )
 from emailsync.dav.graph_folders import contact_folder_entries
-from emailsync.dav.graph_source import _unique_scopes
+from emailsync.dav.graph_source import EVENT_FIELDS, EVENT_HEADERS, _unique_scopes
 from emailsync.dav.source import _decode_objects
 from emailsync.dav.vobjects import ensure_vcard_uid
 from emailsync.errors import PermanentError
 
 UID_EXPAND = f"singleValueExtendedProperties($filter=id eq '{UID_PROPERTY_ID}')"
+PENDING_PROPERTY_ID = "String {6f0f4b7e-2f6b-4a8e-9d3c-5b1e7c2a9f41} Name EmailSyncPending"
+EVENT_EXPAND = (
+    f"singleValueExtendedProperties($filter=id eq '{UID_PROPERTY_ID}' or id eq '{PENDING_PROPERTY_ID}')"
+)
 logger = logging.getLogger(__name__)
 
 
-class GraphContactsDestination:
+class GraphDestinationBase:
+    expand = ""
+    expand_label = "destination property"
+
     def __init__(self, endpoint, kind="contacts", transport=None):
-        if kind != "contacts":
-            raise ValueError("Graph destination currently supports contacts only")
         self.endpoint = endpoint
         self.kind = kind
         self.transport = transport
         self.client = None
         self.user_path = f"/users/{quote(endpoint.act_as, safe='@')}" if endpoint.act_as else "/me"
-        self.home = f"{self.user_path}/contacts"
+        self.home = None
         self.collections = []
         self.direct = False
         self._expand_warning_logged = False
         self._uid_expand_supported = True
+        self._pending = {}
+        self._event_types = {}
+
+    def reconnect(self):
+        self.close()
+        return self.connect()
+
+    def close(self):
+        if self.client:
+            self.client.close()
+            self.client = None
+
+    def _new_client(self):
+        return GraphClient(self.endpoint, transport=self.transport)
+
+    def _warn_expand_fallback(self):
+        if self._expand_warning_logged:
+            return
+        self._expand_warning_logged = True
+        logger.warning(
+            "Microsoft Graph rejected the %s expansion; using Graph IDs and "
+            "fingerprint matching for destination deduplication.",
+            self.expand_label,
+        )
+
+    def _disable_uid_expansion(self):
+        self._uid_expand_supported = False
+        self._warn_expand_fallback()
+
+    def _iter_expanded_values(self, path, params=None, headers=None):
+        params = dict(params or {})
+        request_headers = {"headers": headers} if headers is not None else {}
+        if not self._uid_expand_supported:
+            return list(self.client.iter_values(path, params, **request_headers))
+        try:
+            return list(
+                self.client.iter_values(
+                    path,
+                    {**params, "$expand": self.expand},
+                    **request_headers,
+                )
+            )
+        except GraphBadRequestError:
+            self._disable_uid_expansion()
+            return list(self.client.iter_values(path, params, **request_headers))
+
+    def _get_expanded(self, path, params=None, headers=None):
+        params = dict(params or {})
+        request_headers = {"headers": headers} if headers is not None else {}
+        if not self._uid_expand_supported:
+            return self.client.get(path, params=params, **request_headers)
+        try:
+            return self.client.get(
+                path,
+                params={**params, "$expand": self.expand},
+                **request_headers,
+            )
+        except GraphBadRequestError:
+            self._disable_uid_expansion()
+            return self.client.get(path, params=params, **request_headers)
+
+    def _extended_property(self, item, property_id):
+        if not self._uid_expand_supported:
+            return None
+        for prop in item.get("singleValueExtendedProperties") or []:
+            if str(prop.get("id") or "").casefold() == property_id.casefold():
+                return prop.get("value")
+        return None
+
+
+class GraphContactsDestination(GraphDestinationBase):
+    expand = UID_EXPAND
+    expand_label = "contact UID"
+
+    def __init__(self, endpoint, kind="contacts", transport=None):
+        if kind != "contacts":
+            raise ValueError("Graph contacts destination only supports contacts")
+        super().__init__(endpoint, kind, transport)
+        self.home = f"{self.user_path}/contacts"
 
     def connect(self):
-        client = GraphClient(self.endpoint, transport=self.transport)
+        client = self._new_client()
         try:
             client.get(f"{self.user_path}/contactFolders", params={"$top": 1, "$select": "id"})
             entries = [
@@ -66,59 +155,17 @@ class GraphContactsDestination:
         self.collections = [scope.collection for scope in _unique_scopes(entries)]
         return self
 
-    def reconnect(self):
-        self.close()
-        return self.connect()
-
-    def close(self):
-        if self.client:
-            self.client.close()
-            self.client = None
-
-    def _warn_expand_fallback(self):
-        if self._expand_warning_logged:
-            return
-        self._expand_warning_logged = True
-        logger.warning(
-            "Microsoft Graph rejected the contact UID expansion; using Graph IDs and "
-            "fingerprint matching for destination deduplication."
-        )
-
-    def _disable_uid_expansion(self):
-        self._uid_expand_supported = False
-        self._warn_expand_fallback()
-
     def _list_contacts(self, collection):
-        if not self._uid_expand_supported:
-            return list(self.client.iter_values(collection["href"], {"$top": 100}))
-        try:
-            return list(
-                self.client.iter_values(
-                    collection["href"],
-                    {"$top": 100, "$expand": UID_EXPAND},
-                )
-            )
-        except GraphBadRequestError:
-            self._disable_uid_expansion()
-            return list(self.client.iter_values(collection["href"], {"$top": 100}))
+        return self._iter_expanded_values(collection["href"], {"$top": 100})
 
     def _get_contact(self, ref):
         path = f"{self.user_path}/contacts/{quote(str(ref), safe='')}"
-        if not self._uid_expand_supported:
-            return self.client.get(path)
-        try:
-            return self.client.get(path, params={"$expand": UID_EXPAND})
-        except GraphBadRequestError:
-            self._disable_uid_expansion()
-            return self.client.get(path)
+        return self._get_expanded(path)
 
     def _uid(self, contact):
-        if self._uid_expand_supported:
-            for prop in contact.get("singleValueExtendedProperties") or []:
-                if str(prop.get("id") or "").casefold() == UID_PROPERTY_ID.casefold():
-                    value = str(prop.get("value") or "").strip()
-                    if value:
-                        return value
+        value = self._extended_property(contact, UID_PROPERTY_ID)
+        if value is not None and str(value).strip():
+            return str(value).strip()
         return str(contact.get("id") or "")
 
     def _contact_vcard(self, contact, uid):
@@ -230,3 +277,327 @@ class GraphContactsDestination:
         uid = self._uid(contact)
         vcard = self._contact_vcard(contact, uid)
         return contact.get("@odata.etag"), vcard.encode("utf-8")
+
+
+class GraphCalendarsDestination(GraphDestinationBase):
+    expand = EVENT_EXPAND
+    expand_label = "calendar event UID and pending marker"
+    event_headers = {"Prefer": f'{EVENT_HEADERS.get("Prefer", "")}, outlook.timezone="UTC"'.lstrip(", ")}
+    instance_headers = {"Prefer": 'outlook.timezone="UTC"'}
+    patch_fields = (
+        "start",
+        "end",
+        "isAllDay",
+        "subject",
+        "body",
+        "location",
+        "showAs",
+        "sensitivity",
+        "isReminderOn",
+        "reminderMinutesBeforeStart",
+        "categories",
+    )
+
+    def __init__(self, endpoint, kind="calendars", transport=None):
+        if kind != "calendars":
+            raise ValueError("Graph calendar destination only supports calendars")
+        super().__init__(endpoint, kind, transport)
+        self.home = f"{self.user_path}/calendars"
+
+    def connect(self):
+        client = self._new_client()
+        try:
+            entries = []
+            for calendar in client.iter_values(self.home, {"$top": 100}):
+                calendar_id = str(calendar.get("id") or "")
+                if not calendar_id:
+                    continue
+                name = str(calendar.get("name") or calendar_id)
+                entries.append(
+                    (
+                        name,
+                        {
+                            "href": (f"{self.home}/{quote(calendar_id, safe='')}/events"),
+                            "id": calendar_id,
+                            "name": name,
+                            "displayname": name,
+                        },
+                    )
+                )
+        except BaseException:
+            client.close()
+            raise
+        self.client = client
+        self.collections = [scope.collection for scope in _unique_scopes(entries)]
+        return self
+
+    def create_collection(self, name):
+        if self.client is None:
+            raise RuntimeError("Microsoft Graph destination is not connected")
+        name = str(name or "").strip()
+        if not name:
+            raise PermanentError("A Microsoft Graph calendar name cannot be empty.")
+        existing = next(
+            (
+                collection
+                for collection in self.collections
+                if str(collection.get("displayname") or collection.get("name") or "").casefold()
+                == name.casefold()
+            ),
+            None,
+        )
+        if existing:
+            return existing
+        response = self.client.post(self.home, {"name": name})
+        calendar_id = str(response.get("id") or "")
+        if not calendar_id:
+            raise PermanentError("Microsoft Graph did not return an ID for the new calendar.")
+        created = {
+            "href": f"{self.home}/{quote(calendar_id, safe='')}/events",
+            "id": calendar_id,
+            "name": str(response.get("name") or name),
+            "displayname": str(response.get("name") or name),
+        }
+        self.collections.append(created)
+        return created
+
+    def _event_uid(self, event):
+        value = self._extended_property(event, UID_PROPERTY_ID)
+        return str(value) if value is not None else str(event.get("id") or "")
+
+    @staticmethod
+    def _raw_extended_property(event, property_id):
+        for prop in event.get("singleValueExtendedProperties") or []:
+            if str(prop.get("id") or "").casefold() == property_id.casefold():
+                return prop.get("value")
+        return None
+
+    def _pending_value(self, event):
+        value = self._extended_property(event, PENDING_PROPERTY_ID)
+        return str(value) if value is not None else None
+
+    def _pending_series_details(self, ref):
+        try:
+            return self.client.get(
+                self._event_path(ref),
+                params={"$select": "id,type", "$expand": EVENT_EXPAND},
+                headers=self.event_headers,
+            )
+        except GraphNotFoundError:
+            return None
+        except GraphBadRequestError as exc:
+            raise PermanentError(
+                "Microsoft Graph rejected the pending-marker lookup needed to safely resume "
+                "a calendar series."
+            ) from exc
+
+    def _event_items(self, collection):
+        return self._iter_expanded_values(
+            collection["href"],
+            {"$top": 100, "$select": EVENT_FIELDS},
+            self.event_headers,
+        )
+
+    def items(self, collection, strict=False):
+        if self.client is None:
+            raise RuntimeError("Microsoft Graph destination is not connected")
+        items = []
+        for event in self._event_items(collection):
+            ref = str(event.get("id") or "")
+            uid = self._event_uid(event)
+            if not ref or not uid:
+                continue
+            pending_event = event
+            if not self._uid_expand_supported and event.get("type") == "seriesMaster":
+                pending_event = self._pending_series_details(ref)
+                if pending_event is None:
+                    continue
+            pending_value = (
+                str(self._raw_extended_property(pending_event, PENDING_PROPERTY_ID))
+                if not self._uid_expand_supported
+                else self._pending_value(pending_event)
+            )
+            if pending_value == "1":
+                pending_uid = self._raw_extended_property(pending_event, UID_PROPERTY_ID)
+                if pending_uid is None or not str(pending_uid):
+                    raise PermanentError(
+                        "Microsoft Graph marked a calendar series as pending without its sync UID."
+                    )
+                self._pending.setdefault(str(pending_uid), []).append(ref)
+                continue
+            self._event_types[ref] = str(event.get("type") or "")
+            ics = event_to_ics({**event, "iCalUId": uid})
+            for item in _decode_objects(ics, "calendars"):
+                item.uid = uid
+                item.ref = ref
+                item.etag = event.get("@odata.etag")
+                items.append(item)
+        return items
+
+    def _event_path(self, ref):
+        return f"{self.user_path}/events/{quote(str(ref), safe='')}"
+
+    def _graph_datetime(self, value):
+        if isinstance(value, dict):
+            return _parse_datetime(value)
+        text = str(value or "").strip()
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+            return dt.date.fromisoformat(text)
+        return _parse_datetime({"dateTime": text, "timeZone": "UTC"})
+
+    def _instance_matches(self, original_start, recurrence_id, all_day):
+        try:
+            graph_start = self._graph_datetime(original_start)
+        except (TypeError, ValueError):
+            return False
+        if all_day:
+            if isinstance(graph_start, dt.datetime):
+                graph_start = graph_start.date()
+            return graph_start == recurrence_id
+        if not isinstance(graph_start, dt.datetime):
+            return False
+        graph_start = graph_start.astimezone(dt.UTC).replace(second=0, microsecond=0)
+        recurrence_id = recurrence_id.astimezone(dt.UTC).replace(second=0, microsecond=0)
+        return graph_start == recurrence_id
+
+    def _find_instance(self, series_id, recurrence_id, all_day):
+        if isinstance(recurrence_id, dt.date) and not isinstance(recurrence_id, dt.datetime):
+            window_start = dt.datetime.combine(recurrence_id - dt.timedelta(days=1), dt.time.min, dt.UTC)
+            window_end = dt.datetime.combine(recurrence_id + dt.timedelta(days=1), dt.time.min, dt.UTC)
+        else:
+            window_start = recurrence_id.astimezone(dt.UTC) - dt.timedelta(days=1)
+            window_end = recurrence_id.astimezone(dt.UTC) + dt.timedelta(days=1)
+        path = f"{self._event_path(series_id)}/instances"
+        params = {
+            "$select": "id,originalStart,start",
+            "startDateTime": window_start.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "endDateTime": window_end.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+        for instance in self.client.iter_values(path, params, headers=self.instance_headers):
+            if self._instance_matches(instance.get("originalStart"), recurrence_id, all_day):
+                return instance
+        return None
+
+    def _put_uid(self, data):
+        items = list(_decode_objects(data, "calendars"))
+        if not items:
+            raise PermanentError("Microsoft Graph calendar items need a UID.")
+        return items[0].uid
+
+    def _clear_pending_for_uid(self, uid):
+        pending = list(self._pending.get(uid, []))
+        for ref in pending:
+            try:
+                self.client.delete(self._event_path(ref))
+            except GraphNotFoundError:
+                pass
+        self._pending.pop(uid, None)
+
+    def _apply_series_exceptions(self, series_id, uid, body, overrides, exdates):
+        all_day = bool(body.get("isAllDay"))
+        for recurrence_id in exdates:
+            instance = self._find_instance(series_id, recurrence_id, all_day)
+            if instance is None:
+                logger.warning(
+                    "Microsoft Graph did not find an occurrence to delete for UID %s on %s.",
+                    uid,
+                    recurrence_id,
+                )
+                continue
+            self.client.delete(self._event_path(instance["id"]))
+        for recurrence_id, override in overrides:
+            instance = self._find_instance(series_id, recurrence_id, all_day)
+            if instance is None:
+                logger.warning(
+                    "Microsoft Graph did not find an occurrence to override for UID %s on %s.",
+                    uid,
+                    recurrence_id,
+                )
+                continue
+            patch = {key: override[key] for key in self.patch_fields}
+            self.client.patch(self._event_path(instance["id"]), patch)
+
+    def put(self, collection, filename, data):
+        body, overrides, exdates = ics_to_graph_event(data)
+        uid = self._put_uid(data)
+        self._clear_pending_for_uid(uid)
+        if "recurrence" not in body:
+            body["singleValueExtendedProperties"] = [{"id": UID_PROPERTY_ID, "value": uid}]
+            response = self.client.post(collection["href"], body)
+            ref = str(response.get("id") or "")
+            if not ref:
+                raise PermanentError("Microsoft Graph did not return an ID for the created event.")
+            self._event_types[ref] = "singleInstance"
+            return ref
+
+        body["singleValueExtendedProperties"] = [
+            {"id": UID_PROPERTY_ID, "value": uid},
+            {"id": PENDING_PROPERTY_ID, "value": "1"},
+        ]
+        response = self.client.post(collection["href"], body)
+        series_id = str(response.get("id") or "")
+        if not series_id:
+            raise PermanentError("Microsoft Graph did not return an ID for the created series.")
+        try:
+            self._apply_series_exceptions(series_id, uid, body, overrides, exdates)
+            self.client.patch(
+                self._event_path(series_id),
+                {"singleValueExtendedProperties": [{"id": PENDING_PROPERTY_ID, "value": "0"}]},
+            )
+        except BaseException:
+            try:
+                self.client.delete(self._event_path(series_id))
+            except BaseException:
+                pass
+            raise
+        self._event_types[series_id] = "seriesMaster"
+        return series_id
+
+    def update(self, collection, ref, etag, data):
+        body, overrides, exdates = ics_to_graph_event(data)
+        if "recurrence" not in body and not overrides and not exdates:
+            if self._event_types.get(str(ref)) == "singleInstance":
+                headers = {"If-Match": str(etag)} if etag else None
+                try:
+                    self.client.patch(self._event_path(ref), body, headers=headers)
+                except (GraphNotFoundError, GraphPreconditionFailedError):
+                    return False
+                return True
+
+        new_ref = self.put(collection, "", data)
+        try:
+            self.client.delete(self._event_path(ref))
+        except GraphNotFoundError:
+            return True
+        except BaseException:
+            try:
+                self.client.delete(self._event_path(new_ref))
+            except BaseException:
+                pass
+            raise
+        return True
+
+    def delete(self, ref, etag):
+        try:
+            self.client.delete(self._event_path(ref))
+        except GraphNotFoundError:
+            return False
+        return True
+
+    def get(self, ref):
+        params = {"$select": EVENT_FIELDS}
+        try:
+            event = self.client.get(
+                self._event_path(ref),
+                params={**params, "$expand": self.expand},
+                headers=self.event_headers,
+            )
+        except GraphBadRequestError as exc:
+            raise PermanentError(
+                "Microsoft Graph rejected the UID lookup needed to read back a calendar event."
+            ) from exc
+        uid = self._raw_extended_property(event, UID_PROPERTY_ID)
+        if uid is None or not str(uid):
+            raise PermanentError("Microsoft Graph did not return the stored UID for the calendar event.")
+        event = {**event, "iCalUId": uid}
+        return event.get("@odata.etag"), event_to_ics(event)
