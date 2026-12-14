@@ -262,6 +262,76 @@ def test_ews_failed_account_creation_does_not_increment_protocol_users(monkeypat
     source.close()
 
 
+def test_blocked_account_creation_does_not_block_other_protocol_release(monkeypatch):
+    _mock_ews_account_components(monkeypatch)
+    existing_endpoint = Endpoint(
+        "ews",
+        url="https://existing.example.test/EWS/Exchange.asmx",
+        username="existing@example.test",
+        password="password",
+        ews_auth="basic",
+    )
+    existing_account = ews.make_ews_account(existing_endpoint)
+    blocked_endpoint = Endpoint(
+        "ews",
+        url="https://blocked.example.test/EWS/Exchange.asmx",
+        username="blocked@example.test",
+        password="password",
+        ews_auth="basic",
+    )
+    real_account = ews.Account
+    constructor_started = threading.Event()
+    unblock_constructor = threading.Event()
+    release_completed = threading.Event()
+    created_accounts = []
+    thread_errors = []
+
+    def blocked_account(config, **kwargs):
+        if config.service_endpoint == blocked_endpoint.url:
+            constructor_started.set()
+            if not unblock_constructor.wait(timeout=5):
+                raise TimeoutError("account constructor remained blocked")
+        return real_account(config, **kwargs)
+
+    monkeypatch.setattr(ews, "Account", blocked_account)
+
+    def create_account():
+        try:
+            created_accounts.append(ews.make_ews_account(blocked_endpoint))
+        except Exception as error:
+            thread_errors.append(error)
+
+    def release_existing_account():
+        try:
+            ews.release_ews_account(existing_account)
+        except Exception as error:
+            thread_errors.append(error)
+        finally:
+            release_completed.set()
+
+    creation_thread = threading.Thread(target=create_account, daemon=True)
+    release_thread = None
+    creation_thread.start()
+    try:
+        assert constructor_started.wait(timeout=2)
+        release_thread = threading.Thread(target=release_existing_account, daemon=True)
+        release_thread.start()
+        assert release_completed.wait(timeout=2)
+    finally:
+        unblock_constructor.set()
+        creation_thread.join(timeout=5)
+        if release_thread is not None:
+            release_thread.join(timeout=5)
+        ews.release_ews_account(existing_account)
+        for account in created_accounts:
+            ews.release_ews_account(account)
+
+    assert not creation_thread.is_alive()
+    assert release_thread is not None and not release_thread.is_alive()
+    assert not thread_errors
+    assert len(created_accounts) == 1
+
+
 def test_ews_scope_metadata_flags_key_and_stable_ids():
     received = dt.datetime(2024, 1, 2, 13, tzinfo=dt.UTC)
     item = _message(

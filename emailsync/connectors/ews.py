@@ -145,13 +145,22 @@ def make_ews_account(endpoint):
                         del Protocol[config]
                     except KeyError:
                         pass
+        _ews_protocol_refcounts[cache_key] = _ews_protocol_refcounts.get(cache_key, 0) + 1
+    try:
         account = Account(
             primary_smtp_address=mailbox,
             config=config,
             autodiscover=False,
             access_type=access_type,
         )
-        _ews_protocol_refcounts[cache_key] = _ews_protocol_refcounts.get(cache_key, 0) + 1
+    except Exception:
+        with _ews_protocol_refcounts_lock:
+            users = _ews_protocol_refcounts.get(cache_key, 0) - 1
+            if users > 0:
+                _ews_protocol_refcounts[cache_key] = users
+            else:
+                _ews_protocol_refcounts.pop(cache_key, None)
+        raise
     return account
 
 
