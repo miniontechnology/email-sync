@@ -1,9 +1,11 @@
 import base64
 import json
+from io import BytesIO
 from urllib.parse import parse_qs
 
 import httpx
 import pytest
+from PIL import Image
 
 from emailsync.connectors.graph import (
     GraphBadRequestError,
@@ -37,6 +39,12 @@ from emailsync.options import Endpoint, JobConfig, Options
 class TokenStub:
     def token(self):
         return "graph-token"
+
+
+def _image_bytes(format, mode, color):
+    output = BytesIO()
+    Image.new(mode, (2, 2), color).save(output, format=format)
+    return output.getvalue()
 
 
 class NoWaitControl:
@@ -541,18 +549,31 @@ def test_graph_contact_photo_uploads_vcard3_and_vcard4_after_create_and_update()
 
     destination = _destination(handler).connect()
     try:
+        jpeg = _image_bytes("JPEG", "RGB", (24, 48, 72))
+        transparent_png = _image_bytes("PNG", "RGBA", (200, 0, 0, 0))
         v3 = (
             b"BEGIN:VCARD\r\nVERSION:3.0\r\nUID:one\r\nFN:One\r\n"
-            b"PHOTO;ENCODING=b;TYPE=JPEG:anBlZw==\r\nEND:VCARD\r\n"
+            + b"PHOTO;ENCODING=b;TYPE=JPEG:"
+            + base64.b64encode(jpeg)
+            + b"\r\nEND:VCARD\r\n"
         )
-        v4 = b"BEGIN:VCARD\nVERSION:4.0\nUID:two\nFN:Two\nPHOTO:data:image/png;base64,cG5n\nEND:VCARD\n"
+        v4 = (
+            b"BEGIN:VCARD\nVERSION:4.0\nUID:two\nFN:Two\nPHOTO:data:image/png;base64,"
+            + base64.b64encode(transparent_png)
+            + b"\nEND:VCARD\n"
+        )
 
         assert destination.put(destination.collections[0], "one.vcf", v3) == "created"
         assert destination.update(destination.collections[0], "updated", None, v4) is True
-        assert uploads == [
-            ("/v1.0/me/contacts/created/photo/$value", b"jpeg", "image/jpeg"),
-            ("/v1.0/me/contacts/updated/photo/$value", b"png", "image/png"),
+        assert [upload[0] for upload in uploads] == [
+            "/v1.0/me/contacts/created/photo/$value",
+            "/v1.0/me/contacts/updated/photo/$value",
         ]
+        assert uploads[0][1:] == (jpeg, "image/jpeg")
+        assert uploads[1][2] == "image/jpeg"
+        with Image.open(BytesIO(uploads[1][1])) as image:
+            assert image.format == "JPEG"
+            assert image.convert("RGB").getpixel((0, 0)) == (255, 255, 255)
     finally:
         destination.close()
 
@@ -593,10 +614,25 @@ def test_graph_contact_photo_failures_and_oversize_are_nonfatal(monkeypatch, cap
 
     destination = _destination(handler).connect()
     try:
-        photo = b"BEGIN:VCARD\nVERSION:3.0\nUID:one\nFN:One\nPHOTO;ENCODING=BASE64;TYPE=PNG:cG5n\nEND:VCARD\n"
+        valid_png = _image_bytes("PNG", "RGBA", (0, 0, 0, 128))
+        photo = (
+            b"BEGIN:VCARD\nVERSION:3.0\nUID:one\nFN:One\nPHOTO;ENCODING=BASE64;TYPE=PNG:"
+            + base64.b64encode(valid_png)
+            + b"\nEND:VCARD\n"
+        )
         with caplog.at_level("WARNING"):
             assert destination.put(destination.collections[0], "one.vcf", photo) == "created"
         assert "photo upload failed" in caplog.text
+        assert photo_puts == 1
+
+        invalid_photo = (
+            b"BEGIN:VCARD\nVERSION:3.0\nUID:invalid\nFN:Invalid\nPHOTO;ENCODING=BASE64;TYPE=PNG:"
+            + base64.b64encode(b"not an image")
+            + b"\nEND:VCARD\n"
+        )
+        with caplog.at_level("WARNING"):
+            assert destination.put(destination.collections[0], "invalid.vcf", invalid_photo) == "created"
+        assert "could not be converted to JPEG" in caplog.text
         assert photo_puts == 1
 
         monkeypatch.setattr(

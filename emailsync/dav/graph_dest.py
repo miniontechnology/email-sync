@@ -4,7 +4,10 @@ import base64
 import datetime as dt
 import logging
 import re
+from io import BytesIO
 from urllib.parse import quote
+
+from PIL import Image
 
 from emailsync.connectors.graph import (
     GraphBadRequestError,
@@ -266,14 +269,31 @@ class GraphContactsDestination(GraphDestinationBase):
         if photo is None:
             return
         photo_bytes, content_type = photo
+        if str(content_type or "").casefold() != "image/jpeg":
+            try:
+                with Image.open(BytesIO(photo_bytes)) as image:
+                    if image.mode in ("RGBA", "LA") or "transparency" in image.info:
+                        rgba = image.convert("RGBA")
+                        rgb = Image.new("RGB", rgba.size, (255, 255, 255))
+                        rgb.paste(rgba, mask=rgba.getchannel("A"))
+                    else:
+                        rgb = image.convert("RGB")
+                    output = BytesIO()
+                    rgb.save(output, format="JPEG", quality=90)
+                    photo_bytes = output.getvalue()
+            except Exception as exc:
+                logger.warning(
+                    "Graph contact photo could not be converted to JPEG for contact %s: %s",
+                    ref,
+                    exc,
+                )
+                return
         if len(photo_bytes) > MAX_CONTACT_PHOTO_BYTES:
             logger.warning("Skipping Graph contact photo over 4 MB for contact %s.", ref)
             return
-        if content_type not in ("image/jpeg", "image/png", "image/gif"):
-            content_type = "image/jpeg"
         path = f"{self.user_path}/contacts/{quote(str(ref), safe='')}/photo/$value"
         try:
-            self.client.put_bytes(path, photo_bytes, content_type)
+            self.client.put_bytes(path, photo_bytes, "image/jpeg")
         except Exception as exc:
             logger.warning("Graph contact photo upload failed for contact %s: %s", ref, exc)
 
