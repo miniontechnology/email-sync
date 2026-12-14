@@ -7,6 +7,7 @@ import pytest
 from exchangelib.attachments import FileAttachment
 from exchangelib.errors import ErrorItemNotFound, ErrorServerBusy
 from exchangelib.ewsdatetime import EWSDateTime, EWSTimeZone
+from exchangelib.items import Contact, DistributionList
 from exchangelib.recurrence import (
     AbsoluteMonthlyPattern,
     AbsoluteYearlyPattern,
@@ -570,6 +571,35 @@ def test_ews_source_lists_single_and_master_items_with_attachment_placeholders()
     assert GRAPH_ATTACHMENT_PREFIX.encode() not in materialized
     assert base64.b64encode(b"payload") in materialized
     assert ("event/1", "attachment/1") not in source._attachments
+
+
+def test_ews_source_skips_distribution_lists_and_non_contact_items(caplog):
+    account = SimpleNamespace(version=SimpleNamespace(build=EXCHANGE_2013))
+    folder = _folder("contacts-id", "Contacts", "IPF.Contact", account=account)
+    contact = Contact(id="contact-1", changekey="change-1", display_name="Person")
+    distribution_list = DistributionList(id="group-1", display_name="Group")
+    unknown = SimpleNamespace(id="unknown-1")
+
+    class Query:
+        def only(self, *_fields):
+            return self
+
+        def __iter__(self):
+            return iter([contact, distribution_list, unknown])
+
+    folder.all = Query
+    account.msg_folder_root = SimpleNamespace(id="root", walk=lambda: iter([folder]))
+    source = EwsDavSource(Endpoint("ews"), "contacts")
+    source.account = account
+
+    items = source.items(source.scopes()[0])
+
+    assert len(items) == 1
+    assert items[0].ref == "contact-1"
+    warnings = [record for record in caplog.records if "non-contact item(s)" in record.getMessage()]
+    assert len(warnings) == 1
+    assert "2 non-contact item(s)" in warnings[0].getMessage()
+    assert "Contacts" in warnings[0].getMessage()
 
 
 @pytest.mark.parametrize("kind", ["contacts", "calendars"])

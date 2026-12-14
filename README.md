@@ -250,6 +250,7 @@ EWS is also a one-way source for contacts and calendars; it cannot be an EWS des
 enumerates all mail folders, contact folders and calendar folders on each run. Contact photos and
 event file attachments can be disabled in the job options; inline attachments and event attachments
 over 25 MiB are skipped.
+EWS distribution lists are skipped and are not copied as contacts.
 Contact fields and phone labels not represented by vCard are preserved in the contact's notes.
 EWS-specific properties that have no Graph/vCard/iCalendar equivalent are not copied. EWS mail
 categories and answered state are not copied. The HTTP adapter is shared process-wide, but insecure

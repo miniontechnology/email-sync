@@ -7,7 +7,7 @@ from exchangelib import ExtendedProperty
 from exchangelib.attachments import FileAttachment
 from exchangelib.errors import ErrorItemNotFound
 from exchangelib.fields import InvalidField
-from exchangelib.items import CalendarItem
+from exchangelib.items import CalendarItem, Contact, DistributionList
 from exchangelib.version import EXCHANGE_2013
 
 from emailsync.connectors.ews import call_ews, make_ews_account, release_ews_account
@@ -433,7 +433,20 @@ class EwsDavSource:
         folder = self._folder(scope)
         listed = self._listing(folder, scope)
         if self.kind == "contacts":
-            return [item for contact in listed for item in self._contact_item(contact)]
+            items = []
+            skipped = 0
+            for contact in listed:
+                if isinstance(contact, DistributionList) or not isinstance(contact, Contact):
+                    skipped += 1
+                    continue
+                items.extend(self._contact_item(contact))
+            if skipped:
+                logger.warning(
+                    "Skipping %s non-contact item(s) from EWS collection %s.",
+                    skipped,
+                    scope.name,
+                )
+            return items
         items = []
         for event in listed:
             if str(getattr(event, "type", "")) not in ("Single", "RecurringMaster"):
