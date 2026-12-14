@@ -387,8 +387,7 @@ class GraphCalendarsDestination(GraphDestinationBase):
             return None
         except GraphBadRequestError as exc:
             raise PermanentError(
-                "Microsoft Graph rejected the pending-marker lookup needed to safely resume "
-                "a calendar event."
+                "Microsoft Graph rejected the pending-marker lookup needed to safely resume a calendar event."
             ) from exc
 
     def _event_items(self, collection):
@@ -418,7 +417,11 @@ class GraphCalendarsDestination(GraphDestinationBase):
                 stored_uid = self._raw_extended_property(event, UID_PROPERTY_ID)
             else:
                 stored_uid = self._raw_extended_property(pending_event, UID_PROPERTY_ID)
-                uid = str(stored_uid) if stored_uid is not None and str(stored_uid) else str(event.get("id") or "")
+                uid = (
+                    str(stored_uid)
+                    if stored_uid is not None and str(stored_uid)
+                    else str(event.get("id") or "")
+                )
                 pending_value = self._raw_extended_property(pending_event, PENDING_PROPERTY_ID)
                 pending_value = str(pending_value) if pending_value is not None else None
             if pending_value in ("1", "2") and (stored_uid is None or not str(stored_uid)):
@@ -570,11 +573,7 @@ class GraphCalendarsDestination(GraphDestinationBase):
                 self._apply_series_exceptions(created_ref, uid, body, overrides, exdates)
             self.client.patch(
                 self._event_path(created_ref),
-                {
-                    "singleValueExtendedProperties": [
-                        {"id": PENDING_PROPERTY_ID, "value": final_pending}
-                    ]
-                },
+                {"singleValueExtendedProperties": [{"id": PENDING_PROPERTY_ID, "value": final_pending}]},
             )
         except BaseException:
             try:

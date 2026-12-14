@@ -162,7 +162,9 @@ class MemoryCalendarServer:
             body = json.loads(request.content)
             self.next_ref += 1
             ref = f"new-{self.next_ref}"
-            properties = {prop["id"]: prop.get("value") for prop in body.get("singleValueExtendedProperties", [])}
+            properties = {
+                prop["id"]: prop.get("value") for prop in body.get("singleValueExtendedProperties", [])
+            }
             event = _graph_event(
                 ref=ref,
                 uid=properties.get(UID_PROPERTY_ID, ""),
@@ -183,9 +185,13 @@ class MemoryCalendarServer:
                     return _response(request, {"error": {"message": "missing"}}, status=404)
                 body = json.loads(request.content)
                 properties = body.get("singleValueExtendedProperties") or []
-                if any(
-                    prop.get("id") == PENDING_PROPERTY_ID and prop.get("value") == "0" for prop in properties
-                ) and self.fail_promotion:
+                if (
+                    any(
+                        prop.get("id") == PENDING_PROPERTY_ID and prop.get("value") == "0"
+                        for prop in properties
+                    )
+                    and self.fail_promotion
+                ):
                     self.fail_promotion = False
                     return _response(request, {"error": {"message": "promotion timed out"}}, status=500)
                 for prop in properties:
@@ -1145,6 +1151,8 @@ def test_graph_calendar_fallback_resolves_pending_replacements_for_single_events
             "id": "old",
             "type": "singleInstance",
             "subject": "Old",
+            "start": {"dateTime": "2024-01-01T09:00:00", "timeZone": "UTC"},
+            "end": {"dateTime": "2024-01-01T10:00:00", "timeZone": "UTC"},
             "singleValueExtendedProperties": [
                 {"id": UID_PROPERTY_ID, "value": "source-uid"},
                 {"id": PENDING_PROPERTY_ID, "value": "0"},
@@ -1154,6 +1162,8 @@ def test_graph_calendar_fallback_resolves_pending_replacements_for_single_events
             "id": "new",
             "type": "singleInstance",
             "subject": "New",
+            "start": {"dateTime": "2024-01-01T09:00:00", "timeZone": "UTC"},
+            "end": {"dateTime": "2024-01-01T10:00:00", "timeZone": "UTC"},
             "singleValueExtendedProperties": [
                 {"id": UID_PROPERTY_ID, "value": "source-uid"},
                 {"id": PENDING_PROPERTY_ID, "value": "2"},
@@ -1182,7 +1192,11 @@ def test_graph_calendar_fallback_resolves_pending_replacements_for_single_events
         visible = destination.items(destination.collections[0])
         assert [item.ref for item in visible] == ["old"]
         assert destination._pending == {"source-uid": ["new"]}
-        details = [request for request in requests if request.url.path in ("/v1.0/me/events/old", "/v1.0/me/events/new")]
+        details = [
+            request
+            for request in requests
+            if request.url.path in ("/v1.0/me/events/old", "/v1.0/me/events/new")
+        ]
         assert len(details) == 2
         assert all("$expand" in parse_qs(request.url.query.decode()) for request in details)
     finally:
@@ -1669,7 +1683,9 @@ def test_graph_calendar_replace_update_keeps_new_event_if_old_delete_fails():
         )
         with pytest.raises(TransientError, match="HTTP 500"):
             destination.update(collection, old_item.ref, old_item.etag, data)
-        assert not any(request.method == "DELETE" and request.url.path.endswith("/new-event") for request in requests)
+        assert not any(
+            request.method == "DELETE" and request.url.path.endswith("/new-event") for request in requests
+        )
     finally:
         destination.close()
 
