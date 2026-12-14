@@ -529,6 +529,7 @@ def test_ews_source_lists_single_and_master_items_with_attachment_placeholders()
     materialized = source.materialize(items[0].data)
     assert GRAPH_ATTACHMENT_PREFIX.encode() not in materialized
     assert base64.b64encode(b"payload") in materialized
+    assert ("event/1", "attachment/1") not in source._attachments
 
 
 @pytest.mark.parametrize("kind", ["contacts", "calendars"])
@@ -600,7 +601,7 @@ def test_ews_materialize_fetches_attachment_when_cache_misses():
     materialized = source.materialize(_attachment_placeholder_data())
 
     assert calls == [{"ids": ["event/1"], "only_fields": ["attachments"]}]
-    assert source._attachments[("event/1", "attachment/1")] is attachment
+    assert ("event/1", "attachment/1") not in source._attachments
     assert parent.account is account
     assert GRAPH_ATTACHMENT_PREFIX.encode() not in materialized
     assert base64.b64encode(b"payload") in materialized
@@ -671,6 +672,27 @@ def test_ews_materialize_propagates_transient_cached_content_errors():
 
     with pytest.raises(TransientError, match="Temporary EWS connection error"):
         source.materialize(_attachment_placeholder_data())
+    assert ("event/1", "attachment/1") not in source._attachments
+
+
+def test_ews_materialize_releases_attachment_cache_when_content_is_skipped(monkeypatch):
+    monkeypatch.setattr(ews_source, "MAX_ATTACHMENT_BYTES", 4)
+    attachment = FileAttachment(
+        name="agenda.txt",
+        content_type="text/plain",
+        size=7,
+        attachment_id=SimpleNamespace(id="attachment/1"),
+        content=b"large",
+    )
+    attachment.parent_item = SimpleNamespace(account=None)
+    source = EwsDavSource(Endpoint("ews"), "calendars")
+    source.account = SimpleNamespace()
+    source._attachments[("event/1", "attachment/1")] = attachment
+
+    materialized = source.materialize(_attachment_placeholder_data())
+
+    assert GRAPH_ATTACHMENT_PREFIX.encode() not in materialized
+    assert ("event/1", "attachment/1") not in source._attachments
 
 
 def test_ews_event_attachments_skip_inline_and_oversized_files(caplog):

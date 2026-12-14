@@ -427,7 +427,6 @@ class EwsDavSource:
                 parent = getattr(attachment, "parent_item", None) or item
                 parent.account = self.account
                 attachment.parent_item = parent
-                self._attachments[(event_id, attachment_id)] = attachment
                 return attachment
         logger.warning(
             "EWS event %s or attachment %s disappeared before it could be downloaded.",
@@ -469,6 +468,8 @@ class EwsDavSource:
                 logger.warning("EWS attachment %s for event %s disappeared before download.", name, event_id)
                 replacements[uri] = None
                 continue
+            finally:
+                self._attachments.pop((event_id, attachment_id), None)
             if content is None:
                 raise PermanentError(f"EWS attachment {name} for event {event_id} returned no content.")
             if len(content) > MAX_ATTACHMENT_BYTES:
