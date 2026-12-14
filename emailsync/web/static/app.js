@@ -304,6 +304,7 @@ document.addEventListener("DOMContentLoaded", () => {
       username: value(`${prefix}_username`), password: value(`${prefix}_password`),
       act_as: actAs,
       token: value(`${prefix}_token`), url: value(`${prefix}_url`),
+      ews_auth: value(`${prefix}_ews_auth`),
       insecure_tls: Boolean(form.querySelector(`[name="${prefix}_insecure_tls"]`)?.checked),
       files: [...form.querySelectorAll(`[name="${prefix}_import_files"]:checked`)].map(input => input.value)};
   };

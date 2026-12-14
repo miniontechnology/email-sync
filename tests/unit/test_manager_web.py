@@ -1312,7 +1312,7 @@ def test_api_folders_uses_saved_password_for_job_endpoint(tmp_path, monkeypatch)
     assert response.json()["gmail"] is True
 
 
-def test_ews_test_connection_and_folder_picker_use_ews_source(tmp_path, monkeypatch):
+def test_ews_test_connection_and_folder_picker_preserve_manual_basic_auth(tmp_path, monkeypatch):
     tested = []
 
     class FakeSource:
@@ -1354,6 +1354,7 @@ def test_ews_test_connection_and_folder_picker_use_ews_source(tmp_path, monkeypa
     assert folders.json()["ok"] is True
     assert folders.json()["rows"][0]["name"] == "INBOX"
     assert len(tested) == 2
+    assert [endpoint.ews_auth for endpoint in tested] == ["basic", "basic"]
 
 
 def test_api_folders_source_failure_returns_no_rows(tmp_path, monkeypatch):
