@@ -332,10 +332,6 @@ def _local_date(value, zone):
     raise PermanentError("EWS event is missing a valid date or time.")
 
 
-def _is_midnight(value):
-    return isinstance(value, dt.datetime) and value.timetz().replace(tzinfo=None) == dt.time.min
-
-
 def _event_times(item):
     start = getattr(item, "start", None)
     end = getattr(item, "end", None)
@@ -346,8 +342,6 @@ def _event_times(item):
     start_is_date = isinstance(start, dt.date) and not isinstance(start, dt.datetime)
     end_is_date = isinstance(end, dt.date) and not isinstance(end, dt.datetime)
     all_day = bool(getattr(item, "is_all_day", False)) or start_is_date or end_is_date
-    if not all_day and _is_midnight(start) and _is_midnight(end):
-        all_day = True
     if all_day:
         start_date = _local_date(start, start_zone)
         end_date = _local_date(end, end_zone)

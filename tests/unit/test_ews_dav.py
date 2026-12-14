@@ -350,7 +350,7 @@ def test_ews_exception_and_cancelled_occurrence_timezone_mapping():
     assert "EXDATE;TZID=America/Los_Angeles:20240108T090000" in ics
 
 
-def test_ews_all_day_dates_and_midnight_values():
+def test_ews_all_day_dates():
     ews_date = _event(
         start=dt.date(2024, 5, 1),
         end=dt.date(2024, 5, 1),
@@ -363,14 +363,18 @@ def test_ews_all_day_dates_and_midnight_values():
     assert "DTSTART;VALUE=DATE:20240501" in event_to_ics(mapped_date).decode()
     assert "DTEND;VALUE=DATE:20240502" in event_to_ics(mapped_date).decode()
 
+
+def test_ews_midnight_utc_appointment_is_not_inferred_all_day():
     midnight = _event(
         start=dt.datetime(2024, 5, 1, tzinfo=dt.UTC),
         end=dt.datetime(2024, 5, 2, tzinfo=dt.UTC),
         _start_timezone=dt.UTC,
         _end_timezone=dt.UTC,
+        is_all_day=False,
     )
     mapped_midnight = ews_event_to_graph(midnight, exceptions=(), cancelled_dates=())
-    assert mapped_midnight["isAllDay"] is True
+    assert mapped_midnight["isAllDay"] is False
+    assert mapped_midnight["start"]["dateTime"] == "2024-05-01T00:00:00.0000000"
     assert mapped_midnight["end"]["dateTime"] == "2024-05-02T00:00:00.0000000"
 
 
