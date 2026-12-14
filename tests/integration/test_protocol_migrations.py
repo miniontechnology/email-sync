@@ -1261,7 +1261,8 @@ def test_radicale_contacts_to_stalwart_ews_destination_nested_and_fingerprint_de
     contact = (
         "BEGIN:VCARD\r\nVERSION:3.0\r\n"
         f"UID:{uid}\r\nFN:Jane Example\r\nN:Example;Jane;Anne;;\r\n"
-        "EMAIL;TYPE=WORK:jane@example.test\r\nTEL;TYPE=WORK,VOICE:+1-555-0101\r\n"
+        "EMAIL;TYPE=WORK:jane@example.test\r\nEMAIL;TYPE=HOME:jane.home@example.test\r\n"
+        "TEL;TYPE=WORK,VOICE:+1-555-0101\r\nTEL;TYPE=HOME,VOICE:+1-555-0102\r\n"
         "ADR;TYPE=WORK:;;1 Main St;Berlin;BE;10115;Germany\r\nEND:VCARD\r\n"
     ).encode()
     _seed_radicale("contacts", source_collection, f"{uid}.vcf", contact)
@@ -1289,6 +1290,8 @@ def test_radicale_contacts_to_stalwart_ews_destination_nested_and_fingerprint_de
         item = destination_client._fetch(copied.ref, destination_client._contact_fields())
         assert item.ews_emailsync_uid is None
         assert b"+1-555-0101" in copied.data
+        assert b"+1-555-0102" in copied.data
+        assert b"jane.home@example.test" in copied.data
         assert b"1 Main St" in copied.data
     finally:
         destination_client.close()
@@ -1302,6 +1305,41 @@ def test_radicale_contacts_to_stalwart_ews_destination_nested_and_fingerprint_de
     other_result = DavMigration(other_store, other_job_id, "contacts", config, RunControl()).run()
     assert other_result.status == "completed", other_result.error
     assert other_store.get_tasks(other_job_id)[0]["copied"] == 0
+
+    changed_contact = (
+        "BEGIN:VCARD\r\nVERSION:3.0\r\n"
+        f"UID:{uid}\r\nFN:Jane Updated\r\nN:Example;Jane;Anne;;\r\n"
+        "EMAIL;TYPE=WORK:jane@example.test\r\n"
+        "TEL;TYPE=WORK,VOICE:+1-555-0101\r\n"
+        "ADR;TYPE=WORK:;;1 Main St;Berlin;BE;10115;Germany\r\nEND:VCARD\r\n"
+    ).encode()
+    response = httpx.put(
+        source.url + f"{uid}.vcf",
+        auth=(source.username, source.password),
+        content=changed_contact,
+    )
+    assert response.status_code in (200, 201, 204)
+    source_readback = httpx.get(source.url + f"{uid}.vcf", auth=(source.username, source.password))
+    assert source_readback.status_code == 200
+    assert b"Jane Updated" in source_readback.content
+
+    update_result = DavMigration(store, job_id, "contacts", config, RunControl()).run()
+
+    assert update_result.status == "completed", update_result.error
+    assert store.get_tasks(job_id)[0]["updated"] == 1
+    destination_client = EwsContactsDestination(destination, "contacts").connect()
+    try:
+        collection = next(
+            item for item in destination_client.collections if item["displayname"] == destination_path
+        )
+        [updated_contact] = destination_client.items(collection)
+        assert b"Jane Updated" in updated_contact.data
+        assert b"jane@example.test" in updated_contact.data
+        assert b"jane.home@example.test" not in updated_contact.data
+        assert b"+1-555-0101" in updated_contact.data
+        assert b"+1-555-0102" not in updated_contact.data
+    finally:
+        destination_client.close()
 
 
 def _berlin_timed_event(uid, summary):

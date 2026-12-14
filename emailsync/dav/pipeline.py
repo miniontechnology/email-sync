@@ -431,8 +431,13 @@ class DavMigration:
                 self.progress.update(scope.name, "already")
                 ref, etag = indexed.get("refs", {}).get(item.uid, ("", None))
                 if not ref:
-                    self._not_found += 1
-                    return
+                    baseline_fingerprint = _read_baseline(settled_row.get("info"))["fp"]
+                    matching_uids = indexed["fingerprint_uids"].get(baseline_fingerprint, set())
+                    if len(matching_uids) == 1:
+                        ref, etag = indexed["refs"].get(next(iter(matching_uids)), ("", None))
+                    if not ref:
+                        self._not_found += 1
+                        return
                 if self.options.dry_run:
                     self.progress.update(scope.name, "updated")
                     return

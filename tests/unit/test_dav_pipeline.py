@@ -283,6 +283,31 @@ def test_changed_source_contact_is_updated_once_with_new_baseline(tmp_path):
     assert len(state.update_calls) == 1
 
 
+def test_changed_contact_uses_baseline_fingerprint_when_destination_uid_is_missing(tmp_path):
+    store = db.Store(tmp_path / "contacts.db")
+    job_id = store.create_job("contacts", {}, None)
+    original = _contact("person-1", "One")
+    changed = _contact("person-1", "One Changed", phone=False, note="Updated")
+    destination_item = DavItem(
+        "ews-item-id",
+        original.data,
+        original.fingerprint,
+        ref="ews-item-id",
+        etag='"etag-1"',
+    )
+    state = State({"Default": [original]}, {"default": [destination_item]})
+
+    assert migrate(store, job_id, "contacts", state).status == "completed"
+    state.items_by_scope["Default"] = [changed]
+
+    result = migrate(store, job_id, "contacts", state)
+
+    assert result.status == "completed"
+    assert store.get_tasks(job_id)[0]["updated"] == 1
+    assert state.update_calls[0][:2] == ("ews-item-id", '"etag-1"')
+    assert state.destination["default"][0].data == changed.data
+
+
 def test_updated_contact_releases_old_fingerprint_for_later_source_item(tmp_path):
     store = db.Store(tmp_path / "contacts.db")
     job_id = store.create_job("contacts", {}, None)
