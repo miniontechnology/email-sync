@@ -1768,6 +1768,41 @@ def test_graph_calendar_replace_promotes_pending_copy_after_crash_before_promoti
         destination.close()
 
 
+@pytest.mark.parametrize("failure", ("promotion", "delete"))
+def test_graph_calendar_replace_retry_cleans_new_pending_copy(failure):
+    server = MemoryCalendarServer()
+    if failure == "promotion":
+        server.fail_promotion = True
+    else:
+        server.delete_mode = "fail_keep"
+    destination = server.destination()
+    try:
+        collection = destination.collections[0]
+        old_item = destination.items(collection)[0]
+        with pytest.raises(TransientError):
+            destination.update(collection, old_item.ref, old_item.etag, _replacement_ics())
+
+        first_ref = next(ref for ref in server.events if ref != "old")
+        assert destination._pending == {"source-uid": [first_ref]}
+        assert server.events[first_ref]["singleValueExtendedProperties"][-1]["value"] == "2"
+
+        server.delete_mode = "success"
+        assert destination.update(
+            collection,
+            old_item.ref,
+            old_item.etag,
+            _replacement_ics("Retried"),
+        )
+
+        [remaining_ref] = server.events
+        assert remaining_ref != first_ref
+        assert remaining_ref != "old"
+        assert server.events[remaining_ref]["singleValueExtendedProperties"][-1]["value"] == "0"
+        assert destination._pending == {}
+    finally:
+        destination.close()
+
+
 def test_graph_calendar_replace_promotes_pending_copy_when_delete_timed_out_after_success():
     server = MemoryCalendarServer()
     server.delete_mode = "delete_then_fail"

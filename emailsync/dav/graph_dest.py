@@ -598,15 +598,20 @@ class GraphCalendarsDestination(GraphDestinationBase):
                     return False
                 return True
 
+        uid = self._put_uid(data)
         new_ref = self._create(collection, data, final_pending="2")
         try:
-            self.client.delete(self._event_path(ref))
-        except GraphNotFoundError:
-            pass
-        self.client.patch(
-            self._event_path(new_ref),
-            {"singleValueExtendedProperties": [{"id": PENDING_PROPERTY_ID, "value": "0"}]},
-        )
+            try:
+                self.client.delete(self._event_path(ref))
+            except GraphNotFoundError:
+                pass
+            self.client.patch(
+                self._event_path(new_ref),
+                {"singleValueExtendedProperties": [{"id": PENDING_PROPERTY_ID, "value": "0"}]},
+            )
+        except BaseException:
+            self._pending.setdefault(uid, []).append(new_ref)
+            raise
         return True
 
     def delete(self, ref, etag):
