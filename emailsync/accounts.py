@@ -34,7 +34,7 @@ ADMIN_ENDPOINT_TYPES = {
     "master": {"imap", "managesieve"},
     "authzid": {"imap", "managesieve"},
     "google": {"gmail", "imap", "gmail_api", "carddav", "caldav"},
-    "microsoft": {"imap", "graph"},
+    "microsoft": {"imap", "graph", "graph_settings"},
     "ews_impersonation": {"ews"},
     "ews_delegate": {"ews"},
 }
@@ -65,6 +65,17 @@ def check_account_compat(endpoint: Endpoint, account, *, kind=None) -> str | Non
     auth_method = config.get("auth_method", "password")
     preset = PROVIDER_PRESETS.get(config.get("type"))
     admin_mode = config.get("admin_mode", "")
+    if endpoint.type == "graph_settings":
+        if config.get("type") not in ("microsoft", "microsoft_app"):
+            return (
+                f"Account '{name}' is not compatible with Microsoft 365 settings; "
+                "use a Microsoft 365 OAuth or app-only account."
+            )
+        if config.get("type") == "microsoft" and endpoint.act_as:
+            return (
+                "Microsoft 365 shared-mailbox settings need an app-only account "
+                "(Graph has no delegated permission for another mailbox's settings)."
+            )
     if endpoint.type == "gmail_api" and config.get("type") not in ("google", "google_workspace"):
         return (
             f"Account '{name}' is not compatible with Gmail settings; use a Google OAuth "

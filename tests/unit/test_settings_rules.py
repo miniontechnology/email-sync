@@ -12,6 +12,7 @@ from emailsync.settings.rules import (
     Not,
     Rule,
     RuleTranslationError,
+    expand_stop,
     gmail_filters_to_rules,
     parse_gmail_query,
     rule_to_gmail_filter,
@@ -356,7 +357,7 @@ def test_rules_to_sieve_skips_archive_only_without_variables_and_uses_fallback_f
     assert 'fileinto :copy "Trash"; fileinto :copy "Junk";' in script
 
 
-def test_sieve_active_script_tests_and_actions_translate_and_stop_warns_once(caplog):
+def test_sieve_active_script_tests_and_actions_preserve_stop_for_expansion(caplog):
     script = SieveScript(
         "filters",
         'require ["fileinto", "copy", "imap4flags", "body"]; '
@@ -386,10 +387,25 @@ def test_sieve_active_script_tests_and_actions_translate_and_stop_warns_once(cap
             Leaf("size_over", 2048),
         )
     )
-    assert rules[0].actions == Actions(folders=("Projects/Team",), mark_read=True, star=True)
+    assert rules[0].actions == Actions(
+        folders=("Projects/Team",),
+        mark_read=True,
+        star=True,
+        stop=True,
+    )
     assert rules[1].actions.trash is True
+    assert rules[1].actions.stop is True
     assert rules[1].test == Any((Not(Leaf("subject", "spam")), Leaf("body", "later")))
-    assert caplog.text.count("Sieve stop is ignored") == 1
+    expanded, expansion_skipped = expand_stop(rules, skipped)
+    assert expansion_skipped == []
+    assert expanded[0].actions.stop is False
+    assert expanded[1].test == All(
+        (
+            Any((Not(Leaf("subject", "spam")), Leaf("body", "later"))),
+            Not(rules[0].test),
+        )
+    )
+    assert "Sieve stop is ignored" not in caplog.text
 
 
 def test_sieve_translation_reports_inactive_managed_and_unsupported_rules():
@@ -478,6 +494,15 @@ def test_sieve_else_chain_and_top_level_actions_are_reported_as_skipped():
         "filters #1",
         "elsif/else chains are not supported",
     )
+
+
+def test_rule_writers_reject_unexpanded_stop_actions():
+    rule = Rule("stop", "stop", Leaf("subject", "stop"), Actions(stop=True))
+
+    with pytest.raises(AssertionError, match="expand_stop"):
+        rules_to_sieve([rule], set(), Options(verify=False))
+    with pytest.raises(AssertionError, match="expand_stop"):
+        rule_to_gmail_filter(rule, [], Options(verify=False))
 
 
 @pytest.mark.parametrize(

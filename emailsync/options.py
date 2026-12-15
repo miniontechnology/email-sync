@@ -19,8 +19,8 @@ CONTACTS_TWO_WAY_SOURCE_TYPES = ("carddav",)
 CONTACTS_TWO_WAY_DEST_TYPES = ("carddav",)
 CALENDARS_TWO_WAY_SOURCE_TYPES = ("caldav",)
 CALENDARS_TWO_WAY_DEST_TYPES = ("caldav",)
-SETTINGS_SOURCE_TYPES = ("managesieve", "jmap", "gmail_api")
-SETTINGS_DEST_TYPES = ("managesieve", "jmap", "gmail_api")
+SETTINGS_SOURCE_TYPES = ("managesieve", "jmap", "gmail_api", "graph_settings")
+SETTINGS_DEST_TYPES = ("managesieve", "jmap", "gmail_api", "graph_settings")
 
 
 def act_as_error(act_as: str, admin_mode: str = "", master_separator: str = "*") -> str | None:
@@ -91,6 +91,8 @@ class Endpoint:
             return f"ManageSieve {username}@{self.host}:{self.effective_port()}"
         if self.type == "gmail_api":
             return f"Gmail settings {username}".strip()
+        if self.type == "graph_settings":
+            return f"Microsoft 365 settings {username}".strip()
         if self.type == "mbox":
             return f"{len(self.files)} Takeout file(s)"
         if self.type == "file":
@@ -289,6 +291,11 @@ class JobConfig:
                     errors.append(
                         f"{kind.capitalize()} {side}: Gmail settings require a saved Google OAuth "
                         "or Google Workspace service-account account."
+                    )
+                if kind == "settings" and ep.type == "graph_settings" and not ep.account_id:
+                    errors.append(
+                        f"{kind.capitalize()} {side}: Microsoft 365 settings require a saved "
+                        "Microsoft 365 OAuth or app-only account."
                     )
                 if ep.type == "graph" and side == "source" and not ep.account_id:
                     errors.append(

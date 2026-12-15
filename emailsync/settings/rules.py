@@ -4,7 +4,7 @@ import json
 import logging
 import re
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from typing import TypeAlias
 
 from sievelib.parser import Parser
@@ -68,6 +68,7 @@ class Actions:
     star: bool = False
     trash: bool = False
     important: bool = False
+    stop: bool = False
 
 
 @dataclass(frozen=True)
@@ -76,6 +77,7 @@ class Rule:
     name: str
     test: Test | None
     actions: Actions
+    order: int | None = field(default=None, compare=False, repr=False)
 
 
 class RuleTranslationError(ValueError):
@@ -105,8 +107,95 @@ def _emit(log, level, message):
         target(level, message)
 
 
-def _skip(skipped, key, name, reason):
-    skipped.append((str(key), str(name), str(reason)))
+class _SkippedRule(tuple):
+    def __new__(
+        cls,
+        key,
+        name,
+        reason,
+        *,
+        test=None,
+        test_known=False,
+        test_error=None,
+        stop=False,
+        order=None,
+        logged=False,
+    ):
+        item = super().__new__(cls, (str(key), str(name), str(reason)))
+        item.test = test
+        item.test_known = test_known
+        item.test_error = test_error
+        item.stop = stop
+        item.order = order
+        item.logged = logged
+        return item
+
+
+def _skip(skipped, key, name, reason, **metadata):
+    if metadata:
+        skipped.append(_SkippedRule(key, name, reason, **metadata))
+    else:
+        skipped.append((str(key), str(name), str(reason)))
+
+
+def expand_stop(rules, skipped_tests=None):
+    events = []
+    for index, rule in enumerate(rules or []):
+        order = rule.order if rule.order is not None else index
+        events.append((order, 0, index, rule))
+    for index, skipped in enumerate(skipped_tests or []):
+        if not getattr(skipped, "stop", False):
+            continue
+        order = getattr(skipped, "order", None)
+        if order is None:
+            order = len(events) + index
+        events.append((order, 1, index, skipped))
+    events.sort(key=lambda event: event[:3])
+
+    expanded = []
+    unreachable = []
+    stop_tests = []
+    blocked_by_unknown_stop = False
+    blocked_by_match_all_stop = False
+    for _order, is_skipped, _index, item in events:
+        if is_skipped:
+            if blocked_by_match_all_stop or blocked_by_unknown_stop:
+                continue
+            if not item.test_known:
+                blocked_by_unknown_stop = True
+            elif item.test is None:
+                blocked_by_match_all_stop = True
+            else:
+                stop_tests.append(item.test)
+            continue
+
+        if blocked_by_match_all_stop:
+            _skip(unreachable, item.key, item.name, "unreachable after a stop rule")
+            continue
+        if blocked_by_unknown_stop:
+            _skip(
+                unreachable,
+                item.key,
+                item.name,
+                "follows a stop rule that could not be translated",
+            )
+            continue
+
+        tests = [item.test] if item.test is not None else []
+        tests.extend(Not(test) for test in stop_tests)
+        expanded_test = _combine(All, tests)
+        expanded_rule = replace(
+            item,
+            test=expanded_test,
+            actions=replace(item.actions, stop=False),
+        )
+        expanded.append(expanded_rule)
+        if item.actions.stop:
+            if item.test is None:
+                blocked_by_match_all_stop = True
+            else:
+                stop_tests.append(item.test)
+    return expanded, unreachable
 
 
 def _query_tokens(query):
@@ -325,22 +414,22 @@ def _parse_gmail_criteria(criteria):
         if key not in supported and value not in (None, "", False):
             raise RuleTranslationError(f"unsupported Gmail filter criterion {key!r}")
     tests = []
-    for field in ("from", "to", "subject"):
-        value = criteria.get(field)
+    for criteria_field in ("from", "to", "subject"):
+        value = criteria.get(criteria_field)
         if value not in (None, ""):
             if not isinstance(value, str):
-                raise RuleTranslationError(f"{field} criterion must be text")
-            test = parse_gmail_query(value, field)
+                raise RuleTranslationError(f"{criteria_field} criterion must be text")
+            test = parse_gmail_query(value, criteria_field)
             if test is not None:
                 tests.append(test)
-    for field in ("query", "negatedQuery"):
-        value = criteria.get(field)
+    for criteria_field in ("query", "negatedQuery"):
+        value = criteria.get(criteria_field)
         if value not in (None, ""):
             if not isinstance(value, str):
-                raise RuleTranslationError(f"{field} criterion must be text")
+                raise RuleTranslationError(f"{criteria_field} criterion must be text")
             test = parse_gmail_query(value)
             if test is not None:
-                tests.append(Not(test) if field == "negatedQuery" else test)
+                tests.append(Not(test) if criteria_field == "negatedQuery" else test)
     if criteria.get("hasAttachment") is not None and not isinstance(criteria["hasAttachment"], bool):
         raise RuleTranslationError("hasAttachment criterion must be boolean")
     if criteria.get("hasAttachment") is True:
@@ -541,9 +630,10 @@ def _sieve_test(command):
     return _combine(Any, dict.fromkeys(leaves))
 
 
-def _sieve_actions(commands, log, warned_stop):
+def _sieve_actions(commands, log):
     folders = []
     archive = mark_read = star = trash = False
+    stop = False
     keep = False
     supported = {"fileinto", "keep", "addflag", "setflag", "discard", "stop"}
     for command in commands:
@@ -579,12 +669,11 @@ def _sieve_actions(commands, log, warned_stop):
                     raise RuleTranslationError(f"unsupported Sieve flag {flag!r}")
         elif name == "discard":
             trash = True
-        elif name == "stop" and not warned_stop[0]:
-            _emit(log, "warning", "Sieve stop is ignored; Gmail filters do not preserve stop ordering.")
-            warned_stop[0] = True
+        elif name == "stop":
+            stop = True
     if keep:
         archive = False
-    return Actions(tuple(folders), archive, mark_read, star, trash)
+    return Actions(tuple(folders), archive, mark_read, star, trash, stop=stop)
 
 
 _SPECIALUSE_FILEINTO_RE = re.compile(
@@ -622,6 +711,7 @@ def _rewrite_sieve_for_parser(content):
 def sieve_scripts_to_rules(scripts, *, skip_managed=False, log=None):
     rules = []
     skipped = []
+    source_order = 0
     for script in scripts or []:
         if isinstance(script, dict):
             name = str(script.get("name") or "")
@@ -656,50 +746,85 @@ def sieve_scripts_to_rules(scripts, *, skip_managed=False, log=None):
         rule_number = 0
         action_number = 0
         index = 0
-        warned_stop = [False]
         while index < len(parsed_commands):
             command = parsed_commands[index]
+            event_order = source_order
+            source_order += 1
             if command.name == "require":
                 index += 1
                 continue
             if command.name != "if":
                 action_number += 1
-                if command.name == "stop" and not warned_stop[0]:
-                    _emit(
-                        log,
-                        "warning",
-                        "Sieve stop is ignored; Gmail filters do not preserve stop ordering.",
+                key = f"sieve-script:{name}:action#{action_number}"
+                display_name = f"{name} action #{action_number}"
+                if command.name == "stop":
+                    _skip(
+                        skipped,
+                        key,
+                        display_name,
+                        "top-level actions outside if are not translated",
+                        test=None,
+                        test_known=True,
+                        stop=True,
+                        order=event_order,
                     )
-                    warned_stop[0] = True
-                _skip(
-                    skipped,
-                    f"sieve-script:{name}:action#{action_number}",
-                    f"{name} action #{action_number}",
-                    "top-level actions outside if are not translated",
-                )
+                else:
+                    _skip(
+                        skipped,
+                        key,
+                        display_name,
+                        "top-level actions outside if are not translated",
+                    )
                 index += 1
                 continue
             rule_number += 1
             key = f"sieve-rule:{name}#{rule_number}"
             display_name = f"{name} #{rule_number}"
             if index + 1 < len(parsed_commands) and parsed_commands[index + 1].name in ("elsif", "else"):
-                _skip(skipped, key, display_name, "elsif/else chains are not supported")
+                has_stop = any(child.name == "stop" for child in command.children)
+                if has_stop:
+                    _skip(
+                        skipped,
+                        key,
+                        display_name,
+                        "elsif/else chains are not supported",
+                        test_known=False,
+                        test_error="elsif/else chains are not supported",
+                        stop=True,
+                        order=event_order,
+                    )
+                else:
+                    _skip(skipped, key, display_name, "elsif/else chains are not supported")
                 index += 1
                 while index < len(parsed_commands) and parsed_commands[index].name in ("elsif", "else"):
                     index += 1
                 continue
             test_command = command.arguments.get("test")
-            if any(child.name == "stop" for child in command.children) and not warned_stop[0]:
-                _emit(log, "warning", "Sieve stop is ignored; Gmail filters do not preserve stop ordering.")
-                warned_stop[0] = True
+            has_stop = any(child.name == "stop" for child in command.children)
+            test = None
+            test_known = False
             try:
                 if any(child.name in ("if", "elsif", "else") for child in command.children):
                     raise RuleTranslationError("nested if statements are not supported")
                 test = _sieve_test(test_command)
-                actions = _sieve_actions(command.children, log, warned_stop)
-                rules.append(Rule(key, display_name, test, actions))
+                test_known = True
+                actions = _sieve_actions(command.children, log)
+                rules.append(Rule(key, display_name, test, actions, event_order))
             except (AttributeError, KeyError, TypeError, ValueError) as exc:
-                _skip(skipped, key, display_name, str(exc))
+                if has_stop:
+                    _skip(
+                        skipped,
+                        key,
+                        display_name,
+                        str(exc),
+                        test=test,
+                        test_known=test_known,
+                        test_error=None if test_known else str(exc),
+                        stop=True,
+                        order=event_order,
+                    )
+                else:
+                    _skip(skipped, key, display_name, str(exc))
             index += 1
     return rules, skipped
 
@@ -792,6 +917,8 @@ def rules_to_sieve(rules, capabilities, options):
     required = set()
     for rule in rules:
         key, name = rule.key, rule.name
+        if rule.actions.stop:
+            raise AssertionError("expand_stop must run before Sieve conversion")
         try:
             test, test_extensions = _render_sieve_test(rule.test)
             actions = rule.actions
@@ -951,6 +1078,8 @@ def _render_gmail_query(test, *, nested=False):
 
 
 def rule_to_gmail_filter(rule, labels, options, create_label=None):
+    if rule.actions.stop:
+        raise AssertionError("expand_stop must run before Gmail filter conversion")
     if rule.test is None:
         raise RuleTranslationError("rule has no search criteria")
     query = _render_gmail_query(rule.test)
