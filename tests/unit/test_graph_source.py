@@ -59,6 +59,8 @@ def test_graph_contact_scopes_sort_deduplicate_and_page_items():
                     ),
                 },
             )
+        if path.endswith("/childFolders"):
+            return _response(request, {"value": []})
         if path == "/v1.0/me/contacts":
             if query.get("$skiptoken") == ["contacts-page-2"]:
                 return _response(
@@ -132,6 +134,184 @@ def test_graph_contact_scopes_sort_deduplicate_and_page_items():
         )
         assert parse_qs(first_contacts_page.url.query.decode())["$top"] == ["100"]
         assert all(request.headers["Authorization"] == "Bearer graph-token" for request in requests)
+    finally:
+        source.close()
+
+
+def test_graph_contact_scopes_walk_nested_folders_depth_first_and_page_children():
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        path = request.url.path
+        query = parse_qs(request.url.query.decode())
+        if path == "/v1.0/me/contactFolders":
+            folders = [
+                {"id": "work", "displayName": "Work"},
+                {"id": "zeta", "displayName": "Zeta"},
+            ]
+            return _response(request, {"value": folders[:1] if query.get("$top") == ["1"] else folders[::-1]})
+        if path == "/v1.0/me/contactFolders/work/childFolders":
+            if query.get("$skiptoken") == ["children-page-2"]:
+                return _response(request, {"value": [{"id": "clients", "displayName": "Clients"}]})
+            return _response(
+                request,
+                {
+                    "value": [{"id": "projects", "displayName": "Projects"}],
+                    "@odata.nextLink": (
+                        "https://graph.microsoft.com/v1.0/me/contactFolders/work/childFolders"
+                        "?$skiptoken=children-page-2"
+                    ),
+                },
+            )
+        if path == "/v1.0/me/contactFolders/clients/childFolders":
+            return _response(request, {"value": [{"id": "acme", "displayName": "Acme"}]})
+        if path.endswith("/childFolders"):
+            return _response(request, {"value": []})
+        return _response(request, {"value": []})
+
+    source = GraphSource(_endpoint(), "contacts", transport=httpx.MockTransport(handler)).connect()
+    try:
+        scopes = source.scopes()
+        names = [
+            "Contacts",
+            "Work",
+            "Work › Clients",
+            "Work › Clients › Acme",
+            "Work › Projects",
+            "Zeta",
+        ]
+        assert [scope.name for scope in scopes] == names
+        assert [scope.collection.get("id") for scope in scopes] == [
+            None,
+            "work",
+            "clients",
+            "acme",
+            "projects",
+            "zeta",
+        ]
+        assert [scope.collection["href"] for scope in scopes] == [
+            "/me/contacts",
+            "/me/contactFolders/work/contacts",
+            "/me/contactFolders/clients/contacts",
+            "/me/contactFolders/acme/contacts",
+            "/me/contactFolders/projects/contacts",
+            "/me/contactFolders/zeta/contacts",
+        ]
+        child_pages = [
+            request for request in requests if request.url.path == "/v1.0/me/contactFolders/work/childFolders"
+        ]
+        assert len(child_pages) == 2
+        assert parse_qs(child_pages[0].url.query.decode())["$top"] == ["100"]
+        assert parse_qs(child_pages[1].url.query.decode()) == {"$skiptoken": ["children-page-2"]}
+    finally:
+        source.close()
+
+
+def test_graph_contact_scopes_skip_repeated_folder_ids():
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        if request.url.path == "/v1.0/me/contactFolders":
+            return _response(request, {"value": [{"id": "root", "displayName": "Root"}]})
+        if request.url.path == "/v1.0/me/contactFolders/root/childFolders":
+            return _response(request, {"value": [{"id": "root", "displayName": "Repeated"}]})
+        return _response(request, {"value": []})
+
+    source = GraphSource(_endpoint(), "contacts", transport=httpx.MockTransport(handler)).connect()
+    try:
+        scopes = source.scopes()
+        assert [scope.name for scope in scopes] == ["Contacts", "Root"]
+        assert (
+            sum(request.url.path == "/v1.0/me/contactFolders/root/childFolders" for request in requests) == 1
+        )
+    finally:
+        source.close()
+
+
+def test_graph_contact_scopes_stop_at_ten_nested_levels():
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        path = request.url.path
+        if path == "/v1.0/me/contactFolders":
+            return _response(request, {"value": [{"id": "folder-0", "displayName": "Level 0"}]})
+        if path.endswith("/childFolders"):
+            folder_id = path.rsplit("/", 2)[-2]
+            level = int(folder_id.removeprefix("folder-"))
+            if level < 11:
+                return _response(
+                    request,
+                    {"value": [{"id": f"folder-{level + 1}", "displayName": f"Level {level + 1}"}]},
+                )
+        return _response(request, {"value": []})
+
+    source = GraphSource(_endpoint(), "contacts", transport=httpx.MockTransport(handler)).connect()
+    try:
+        scopes = source.scopes()
+        expected_names = ["Contacts"] + [
+            " › ".join(f"Level {level}" for level in range(depth + 1)) for depth in range(11)
+        ]
+        assert [scope.name for scope in scopes] == expected_names
+        assert not any(
+            request.url.path == "/v1.0/me/contactFolders/folder-10/childFolders" for request in requests
+        )
+    finally:
+        source.close()
+
+
+def test_graph_contact_scopes_skip_only_folder_subtree_on_child_404():
+    def handler(request):
+        path = request.url.path
+        if path == "/v1.0/me/contactFolders":
+            return _response(
+                request,
+                {
+                    "value": [
+                        {"id": "folder-b", "displayName": "B"},
+                        {"id": "folder-a", "displayName": "A"},
+                    ]
+                },
+            )
+        if path == "/v1.0/me/contactFolders/folder-a/childFolders":
+            return _response(request, {"error": {"message": "Folder deleted"}}, status=404)
+        if path == "/v1.0/me/contactFolders/folder-b/childFolders":
+            return _response(request, {"value": [{"id": "folder-b-child", "displayName": "Child"}]})
+        return _response(request, {"value": []})
+
+    source = GraphSource(_endpoint(), "contacts", transport=httpx.MockTransport(handler)).connect()
+    try:
+        scopes = source.scopes()
+        assert [scope.name for scope in scopes] == ["Contacts", "A", "B", "B › Child"]
+    finally:
+        source.close()
+
+
+def test_graph_contact_child_folder_paths_use_act_as_user_path():
+    requests = []
+    endpoint = _endpoint()
+    endpoint.act_as = "shared@example.com"
+
+    def handler(request):
+        requests.append(request)
+        if request.url.path == "/v1.0/users/shared@example.com/contactFolders":
+            return _response(request, {"value": [{"id": "parent", "displayName": "Parent"}]})
+        if request.url.path == "/v1.0/users/shared@example.com/contactFolders/parent/childFolders":
+            return _response(request, {"value": [{"id": "child", "displayName": "Child"}]})
+        return _response(request, {"value": []})
+
+    source = GraphSource(endpoint, "contacts", transport=httpx.MockTransport(handler)).connect()
+    try:
+        scopes = source.scopes()
+        assert [scope.name for scope in scopes] == ["Contacts", "Parent", "Parent › Child"]
+        child_paths = [request.url.path for request in requests if request.url.path.endswith("/childFolders")]
+        assert child_paths == [
+            "/v1.0/users/shared@example.com/contactFolders/parent/childFolders",
+            "/v1.0/users/shared@example.com/contactFolders/child/childFolders",
+        ]
+        assert scopes[-1].collection["href"] == ("/users/shared@example.com/contactFolders/child/contacts")
     finally:
         source.close()
 
@@ -461,6 +641,8 @@ def test_graph_source_pipeline_copies_and_resumes_contacts_and_recurring_events(
     def handler(request):
         path = request.url.path
         if path == "/v1.0/me/contactFolders":
+            return _response(request, {"value": []})
+        if path.endswith("/childFolders"):
             return _response(request, {"value": []})
         if path == "/v1.0/me/contacts":
             return _response(request, {"value": [contact]})

@@ -14,7 +14,7 @@ Roughly in priority order; open an issue/PR to reprioritise.
   Microsoft Graph — done.
 - Microsoft Graph delta change tracking for faster repeat runs.
 - Write-back / two-way Microsoft Graph migrations.
-- Nested contact folders.
+- Nested contact folders — done.
 - Contact photos and event attachments.
 - Shared-mailbox contacts and calendars — done.
 - Server admin logins (Stalwart impersonation, Dovecot master user and SASL authorization identity)
