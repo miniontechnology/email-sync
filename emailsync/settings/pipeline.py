@@ -18,7 +18,8 @@ from emailsync.dav.graph_convert import tz_for
 from emailsync.errors import AuthError, FatalError, PermanentError, ReauthRequired, wrap
 from emailsync.jobs.control import TaskResult
 from emailsync.jobs.retry import retry_call
-from emailsync.options import JobConfig
+from emailsync.options import OUTLOOK_SETTINGS_TYPES, JobConfig
+from emailsync.settings.ews import EWS_ONLY_CONDITION_KEYS, EwsSettingsClient
 from emailsync.settings.gmail import GmailSettingsClient
 from emailsync.settings.managesieve import ManageSieveClient
 from emailsync.settings.model import SieveScript, Signature, Vacation
@@ -43,6 +44,10 @@ from emailsync.settings.rules import (
 _PROGRESS_SCOPE = "Account settings"
 _VACATION_SCRIPT = "email-sync vacation"
 _VACATION_KEY = "vacation:response"
+
+
+def _outlook_provider_label(endpoint_type):
+    return "Exchange" if endpoint_type == "ews_settings" else "Microsoft 365"
 
 
 @dataclass(frozen=True)
@@ -192,6 +197,8 @@ class SettingsMigration:
             return ManageSieveClient(endpoint)
         if endpoint.type == "graph_settings":
             return GraphSettingsClient(endpoint)
+        if endpoint.type == "ews_settings":
+            return EwsSettingsClient(endpoint)
         raise ValueError(f"Unsupported account-settings endpoint {endpoint.type!r}")
 
     def _build_client(self, endpoint, factory):
@@ -469,7 +476,7 @@ class SettingsMigration:
         return parsed.isoformat(timespec=timespec).replace("+00:00", "Z")
 
     @classmethod
-    def _graph_vacation_from_record(cls, record, log):
+    def _graph_vacation_from_record(cls, record, log, provider_label="Microsoft 365"):
         record = record or {}
         audience = record.get("externalAudience") or "all"
         internal = record.get("internalReplyMessage") or ""
@@ -477,7 +484,7 @@ class SettingsMigration:
         if audience != "none" and internal != external:
             log(
                 "warning",
-                "Microsoft 365 automatic replies use the external message for colleagues; "
+                f"{provider_label} automatic replies use the external message for colleagues; "
                 "the internal and external messages differ.",
             )
         scheduled = record.get("status") == "scheduled"
@@ -507,7 +514,7 @@ class SettingsMigration:
             "timeZone": "UTC",
         }
 
-    def _graph_vacation_payload(self, vacation):
+    def _graph_vacation_payload(self, vacation, provider_label="Microsoft 365"):
         if vacation.outlook is not None:
             internal = vacation.outlook.get("internalReplyMessage")
             external = vacation.outlook.get("externalReplyMessage")
@@ -519,7 +526,7 @@ class SettingsMigration:
             internal = external = body or ""
             audience = "none" if vacation.restrict_to_domain else "all"
         if vacation.subject:
-            self.log("info", "Microsoft 365 automatic replies do not support a subject; dropped.")
+            self.log("info", f"{provider_label} automatic replies do not support a subject; dropped.")
 
         if not vacation.enabled:
             status = "disabled"
@@ -544,7 +551,9 @@ class SettingsMigration:
                 end = end.replace(tzinfo=UTC)
             end = end.astimezone(UTC)
             if end <= now:
-                self.log("info", "Microsoft 365 automatic reply schedule has already ended; disabling it.")
+                self.log(
+                    "info", f"{provider_label} automatic reply schedule has already ended; disabling it."
+                )
                 status = "disabled"
             else:
                 status = "scheduled"
@@ -1139,7 +1148,7 @@ class SettingsMigration:
         except (TypeError, ValueError):
             return 0
 
-    def _direct_outlook_rules(self, source_rules, ids_to_paths):
+    def _direct_outlook_rules(self, source_rules, ids_to_paths, destination_type=None):
         rules = []
         skipped = []
         ordered = sorted(source_rules, key=self._outlook_sequence)
@@ -1152,7 +1161,10 @@ class SettingsMigration:
             if source_rule.get("isReadOnly"):
                 _skip(skipped, source_key, name, "rule is read-only", stop=stop, order=order)
                 continue
-            if any(actions.get(field) for field in ("forwardTo", "forwardAsAttachmentTo", "redirectTo")):
+            if any(
+                actions.get(field)
+                for field in ("forwardTo", "forwardAsAttachmentTo", "redirectTo", "sendSmsAlertTo")
+            ):
                 _skip(
                     skipped,
                     source_key,
@@ -1162,6 +1174,49 @@ class SettingsMigration:
                     order=order,
                 )
                 continue
+            if actions.get("serverReplyWithMessage"):
+                _skip(
+                    skipped,
+                    source_key,
+                    name,
+                    "server reply templates are not copied",
+                    stop=stop,
+                    order=order,
+                )
+                continue
+            conditions = _outlook_populated_properties(source_rule.get("conditions") or {})
+            exceptions = _outlook_populated_properties(source_rule.get("exceptions") or {})
+            if destination_type == "graph_settings" and any(
+                field in conditions or field in exceptions for field in EWS_ONLY_CONDITION_KEYS
+            ):
+                _skip(
+                    skipped,
+                    source_key,
+                    name,
+                    "uses Exchange-only conditions Microsoft 365 cannot store",
+                    stop=stop,
+                    order=order,
+                )
+                continue
+            size_range = conditions.get("withinSizeRange")
+            if destination_type == "graph_settings" and isinstance(size_range, dict):
+                values = [size_range.get("minimumSize"), size_range.get("maximumSize")]
+                try:
+                    unrepresentable = any(
+                        value is not None and float(value).is_integer() is False for value in values
+                    )
+                except (TypeError, ValueError):
+                    unrepresentable = True
+                if unrepresentable:
+                    _skip(
+                        skipped,
+                        source_key,
+                        name,
+                        "Exchange size bounds cannot be represented in Microsoft 365 kilobytes",
+                        stop=stop,
+                        order=order,
+                    )
+                    continue
             try:
                 canonical = outlook_rule_to_paths(source_rule, ids_to_paths)
             except RuleTranslationError as exc:
@@ -1266,6 +1321,7 @@ class SettingsMigration:
         direct=False,
         source_label="Sieve",
         folders_mapped=False,
+        destination_label="Microsoft 365",
     ):
         rules, skipped = self._prepare_outlook_rules(
             rules,
@@ -1341,7 +1397,7 @@ class SettingsMigration:
                 if owned and old is None:
                     self.log(
                         "warning",
-                        f"Destination Microsoft 365 rule {dest_ref!r} for {source_key} was deleted; "
+                        f"Destination {destination_label} rule {dest_ref!r} for {source_key} was deleted; "
                         "leaving it deleted.",
                     )
                     self._mark_skipped(source_key, "owned destination Outlook rule was deleted")
@@ -1372,7 +1428,7 @@ class SettingsMigration:
                     if owned and current_digest != stored_destination_digest:
                         self.log(
                             "warning",
-                            f"Destination Microsoft 365 rule {dest_ref!r} for {source_key} "
+                            f"Destination {destination_label} rule {dest_ref!r} for {source_key} "
                             "was edited; leaving the user's version unchanged.",
                         )
                         self._mark_skipped(source_key, "destination Outlook rule was edited")
@@ -1422,7 +1478,7 @@ class SettingsMigration:
                 write_body["sequence"] = sequence
                 action_name = "update" if updating else "create"
                 if self.options.dry_run:
-                    self.log("info", f"Would {action_name} Microsoft 365 rule {name!r}.")
+                    self.log("info", f"Would {action_name} {destination_label} rule {name!r}.")
                     self.progress.update("copied")
                     planned = {
                         "id": str(dest_ref) if updating else None,
@@ -1454,11 +1510,11 @@ class SettingsMigration:
                 if response is None and (self.control.stopped or self.control.aborted):
                     return
                 if not isinstance(response, dict):
-                    raise PermanentError("Microsoft 365 did not return the saved inbox rule")
+                    raise PermanentError(f"{destination_label} did not return the saved inbox rule")
                 saved = {**body, **response}
                 saved.setdefault("id", str(dest_ref) if updating else None)
                 if not saved.get("id"):
-                    raise PermanentError("Microsoft 365 did not return the saved inbox rule ID")
+                    raise PermanentError(f"{destination_label} did not return the saved inbox rule ID")
                 ids_to_paths, _paths_to_ids = destination_folder_maps
                 saved_canonical = self._canonical_outlook_rule(outlook_rule_to_paths(saved, ids_to_paths))
                 saved_digest = self._outlook_rule_digest(saved_canonical)
@@ -1534,7 +1590,7 @@ class SettingsMigration:
                 if changed:
                     self.log(
                         "info",
-                        f"Reordered {changed} Microsoft 365 rules to match the source order.",
+                        f"Reordered {changed} {destination_label} rules to match the source order.",
                     )
         if direct:
             current_keys.update(source_key for source_key, _rule, _desired, _order, _name in rules)
@@ -2024,7 +2080,7 @@ class SettingsMigration:
         if (
             vacation.enabled
             and (vacation.restrict_to_contacts or vacation.restrict_to_domain)
-            and dest_endpoint.type not in ("gmail_api", "graph_settings")
+            and dest_endpoint.type not in ("gmail_api", *OUTLOOK_SETTINGS_TYPES)
         ):
             self.log(
                 "warning",
@@ -2035,25 +2091,30 @@ class SettingsMigration:
             return
         if (
             vacation.enabled
-            and dest_endpoint.type == "graph_settings"
+            and dest_endpoint.type in OUTLOOK_SETTINGS_TYPES
             and vacation.restrict_to_contacts
             and not vacation.restrict_to_domain
             and vacation.outlook is None
         ):
+            provider_label = _outlook_provider_label(dest_endpoint.type)
             self.log(
                 "warning",
-                "Skipping vacation reply because Microsoft 365 contacts-only replies also reach colleagues.",
+                f"Skipping vacation reply because {provider_label} contacts-only replies also reach colleagues.",
             )
             self._mark_skipped(
                 _VACATION_KEY,
-                "Microsoft 365 contacts-only replies also reach colleagues",
+                f"{provider_label} contacts-only replies also reach colleagues",
             )
             return
         if dest_endpoint.type == "gmail_api":
             self._migrate_gmail_vacation(vacation, dest_client)
             return
-        if dest_endpoint.type == "graph_settings":
-            self._migrate_graph_vacation(vacation, dest_client)
+        if dest_endpoint.type in OUTLOOK_SETTINGS_TYPES:
+            self._migrate_graph_vacation(
+                vacation,
+                dest_client,
+                provider_label=_outlook_provider_label(dest_endpoint.type),
+            )
             return
         if dest_endpoint.type == "jmap":
             self._migrate_jmap_vacation(vacation, dest_client)
@@ -2267,8 +2328,8 @@ class SettingsMigration:
         )
         self.progress.update("copied")
 
-    def _migrate_graph_vacation(self, vacation, client):
-        source_values = self._graph_vacation_payload(vacation)
+    def _migrate_graph_vacation(self, vacation, client, provider_label="Microsoft 365"):
+        source_values = self._graph_vacation_payload(vacation, provider_label=provider_label)
         source_digest = self._graph_vacation_digest(source_values)
         row = self._ledger_rows.get(_VACATION_KEY, {})
         owned = bool(row.get("match_key") and row.get("dest_ref") == "singleton")
@@ -2304,12 +2365,12 @@ class SettingsMigration:
             if destination_digest != stored_destination_digest:
                 self.log(
                     "warning",
-                    "Destination Microsoft 365 automatic replies were edited after this job copied them; "
+                    f"Destination {provider_label} automatic replies were edited after this job copied them; "
                     "leaving the user's version unchanged.",
                 )
                 self._mark_skipped(
                     _VACATION_KEY,
-                    "destination Microsoft 365 automatic replies were edited",
+                    f"destination {provider_label} automatic replies were edited",
                 )
                 return
         if destination_digest == source_digest:
@@ -2321,7 +2382,7 @@ class SettingsMigration:
             )
             return
         if self.options.dry_run:
-            self.log("info", "Would update Microsoft 365 automatic replies.")
+            self.log("info", f"Would update {provider_label} automatic replies.")
             self.progress.update("copied")
             self._write_ledger_after_copy(
                 _VACATION_KEY,
@@ -2333,7 +2394,7 @@ class SettingsMigration:
         if saved is None and (self.control.stopped or self.control.aborted):
             return
         if not isinstance(saved, dict):
-            raise PermanentError("Microsoft 365 did not return the saved automatic-reply settings")
+            raise PermanentError(f"{provider_label} did not return the saved automatic-reply settings")
         saved_digest = self._graph_vacation_digest(saved)
         self._write_ledger_after_copy(
             _VACATION_KEY,
@@ -2655,15 +2716,15 @@ class SettingsMigration:
             source_gmail_labels_error = None
             source_rules = []
             source_rule_skipped = []
-            source_graph_rules = []
-            source_graph_rule_error = None
-            source_graph_folder_maps = ({}, {})
-            source_graph_folder_error = None
-            source_graph_direct_rules = []
-            source_graph_direct_skipped = []
+            source_outlook_rules = []
+            source_outlook_rule_error = None
+            source_outlook_folder_maps = ({}, {})
+            source_outlook_folder_error = None
+            source_outlook_direct_rules = []
+            source_outlook_direct_skipped = []
             managed_script_skipped = []
             source_scripts_for_gmail = source_scripts
-            source_rules_for_graph = source_scripts
+            source_rules_for_outlook = source_scripts
             if self.options.settings_filters:
                 if source_endpoint.type == "gmail_api":
                     source_gmail_filters, source_gmail_filter_error = self._capture_read(
@@ -2676,7 +2737,7 @@ class SettingsMigration:
                         )
                         source_gmail_labels = source_gmail_labels or []
                     if (
-                        dest_endpoint.type == "graph_settings"
+                        dest_endpoint.type in OUTLOOK_SETTINGS_TYPES
                         and source_gmail_filter_error is None
                         and source_gmail_labels_error is None
                     ):
@@ -2686,29 +2747,34 @@ class SettingsMigration:
                             self.options,
                             self.log,
                         )
-                elif source_endpoint.type == "graph_settings":
-                    source_graph_rules, source_graph_rule_error = self._capture_read(
+                elif source_endpoint.type in OUTLOOK_SETTINGS_TYPES:
+                    source_outlook_rules, source_outlook_rule_error = self._capture_read(
                         lambda: self._retry(source.rules, source) or []
                     )
-                    source_graph_rules = source_graph_rules or []
-                    if source_graph_rule_error is None:
-                        source_graph_folder_maps, source_graph_folder_error = self._capture_read(
+                    source_outlook_rules = source_outlook_rules or []
+                    if source_outlook_rule_error is None:
+                        source_outlook_folder_maps, source_outlook_folder_error = self._capture_read(
                             lambda: self._retry(source.folders, source)
                         )
-                        source_graph_folder_maps = source_graph_folder_maps or ({}, {})
+                        source_outlook_folder_maps = source_outlook_folder_maps or ({}, {})
                         ids_to_paths = (
-                            source_graph_folder_maps[0] if source_graph_folder_error is None else {}
+                            source_outlook_folder_maps[0] if source_outlook_folder_error is None else {}
                         )
-                        if dest_endpoint.type == "graph_settings":
+                        if dest_endpoint.type in OUTLOOK_SETTINGS_TYPES:
                             (
-                                source_graph_direct_rules,
-                                source_graph_direct_skipped,
-                            ) = self._direct_outlook_rules(source_graph_rules, ids_to_paths)
+                                source_outlook_direct_rules,
+                                source_outlook_direct_skipped,
+                            ) = self._direct_outlook_rules(
+                                source_outlook_rules,
+                                ids_to_paths,
+                                destination_type=dest_endpoint.type,
+                            )
                         else:
                             source_rules, source_rule_skipped = outlook_rules_to_rules(
-                                source_graph_rules,
+                                source_outlook_rules,
                                 self.log,
                                 ids_to_paths=ids_to_paths,
+                                provider_label=_outlook_provider_label(source_endpoint.type),
                             )
                             source_rules, stop_skipped = expand_stop(
                                 source_rules,
@@ -2720,7 +2786,10 @@ class SettingsMigration:
                         lambda: self._read_scripts(source, source_endpoint)
                     )
                     source_scripts = source_scripts or []
-                    if dest_endpoint.type in ("gmail_api", "graph_settings") and source_script_error is None:
+                    if (
+                        dest_endpoint.type in ("gmail_api", *OUTLOOK_SETTINGS_TYPES)
+                        and source_script_error is None
+                    ):
                         parser_scripts = []
                         source_scripts_for_gmail = []
                         for entry in source_scripts:
@@ -2745,21 +2814,21 @@ class SettingsMigration:
                                 source_rule_skipped,
                             )
                             source_rule_skipped.extend(stop_skipped)
-                        source_rules_for_graph = source_scripts_for_gmail
+                        source_rules_for_outlook = source_scripts_for_gmail
 
             source_vacation = None
             source_vacation_error = None
             has_vacation = self.options.settings_vacation and (
                 source_endpoint.type == "gmail_api"
                 or (source_endpoint.type == "jmap" and self._has_capability(source, VACATIONRESPONSE))
-                or source_endpoint.type == "graph_settings"
+                or source_endpoint.type in OUTLOOK_SETTINGS_TYPES
             )
             if has_vacation:
                 vacation_reader = (
                     source.vacation
                     if source_endpoint.type == "gmail_api"
                     else source.automatic_replies
-                    if source_endpoint.type == "graph_settings"
+                    if source_endpoint.type in OUTLOOK_SETTINGS_TYPES
                     else source.vacation_response
                 )
                 record, source_vacation_error = self._capture_read(
@@ -2768,8 +2837,12 @@ class SettingsMigration:
                 if source_vacation_error is None:
                     if source_endpoint.type == "gmail_api":
                         source_vacation = self._gmail_vacation_from_record(record)
-                    elif source_endpoint.type == "graph_settings":
-                        source_vacation = self._graph_vacation_from_record(record, self.log)
+                    elif source_endpoint.type in OUTLOOK_SETTINGS_TYPES:
+                        source_vacation = self._graph_vacation_from_record(
+                            record,
+                            self.log,
+                            provider_label=_outlook_provider_label(source_endpoint.type),
+                        )
                     else:
                         source_vacation = self._vacation_from_record(record)
 
@@ -2777,12 +2850,18 @@ class SettingsMigration:
             source_signatures = []
             source_signature_conflicts = []
             source_identity_error = None
-            skip_signatures = self.options.settings_signatures and "graph_settings" in (
-                source_endpoint.type,
-                dest_endpoint.type,
+            skip_signatures = self.options.settings_signatures and any(
+                endpoint_type in OUTLOOK_SETTINGS_TYPES
+                for endpoint_type in (source_endpoint.type, dest_endpoint.type)
             )
             if skip_signatures:
-                self.log("info", "Microsoft 365 has no API for signatures; skipped.")
+                if "ews_settings" in (source_endpoint.type, dest_endpoint.type):
+                    self.log(
+                        "info",
+                        "Exchange (EWS) signatures are not exposed by a supported API; skipped.",
+                    )
+                else:
+                    self.log("info", "Microsoft 365 has no API for signatures; skipped.")
             if (
                 self.options.settings_signatures
                 and not skip_signatures
@@ -2826,19 +2905,19 @@ class SettingsMigration:
                     lambda: self._retry(destination.labels, destination) or []
                 )
                 destination_gmail_labels = destination_gmail_labels or []
-            destination_graph_rules = []
-            destination_graph_rule_error = None
-            destination_graph_folder_maps = ({}, {})
-            destination_graph_folder_error = None
-            if self.options.settings_filters and dest_endpoint.type == "graph_settings":
-                destination_graph_rules, destination_graph_rule_error = self._capture_read(
+            destination_outlook_rules = []
+            destination_outlook_rule_error = None
+            destination_outlook_folder_maps = ({}, {})
+            destination_outlook_folder_error = None
+            if self.options.settings_filters and dest_endpoint.type in OUTLOOK_SETTINGS_TYPES:
+                destination_outlook_rules, destination_outlook_rule_error = self._capture_read(
                     lambda: self._retry(destination.rules, destination) or []
                 )
-                destination_graph_rules = destination_graph_rules or []
-                destination_graph_folder_maps, destination_graph_folder_error = self._capture_read(
+                destination_outlook_rules = destination_outlook_rules or []
+                destination_outlook_folder_maps, destination_outlook_folder_error = self._capture_read(
                     lambda: self._retry(destination.folders, destination)
                 )
-                destination_graph_folder_maps = destination_graph_folder_maps or ({}, {})
+                destination_outlook_folder_maps = destination_outlook_folder_maps or ({}, {})
             destination_identity_records = []
             destination_identity_error = None
             if source_signatures and dest_endpoint.type in ("jmap", "gmail_api"):
@@ -2853,8 +2932,8 @@ class SettingsMigration:
             self._all_scripts = destination_scripts
             if not self.options.settings_filters:
                 filter_total = 0
-            elif source_endpoint.type == "graph_settings":
-                filter_total = 1 if source_graph_rule_error is not None else len(source_graph_rules)
+            elif source_endpoint.type in OUTLOOK_SETTINGS_TYPES:
+                filter_total = 1 if source_outlook_rule_error is not None else len(source_outlook_rules)
             elif source_endpoint.type == "gmail_api":
                 filter_total = 1 if source_gmail_filter_error is not None else len(source_gmail_filters)
             elif dest_endpoint.type == "gmail_api":
@@ -2866,11 +2945,11 @@ class SettingsMigration:
                 )
                 if source_script_error is not None:
                     filter_total += 1
-            elif dest_endpoint.type == "graph_settings":
+            elif dest_endpoint.type in OUTLOOK_SETTINGS_TYPES:
                 filter_total = (
                     len(source_rules)
                     + len(source_rule_skipped)
-                    + sum(1 for entry in source_rules_for_graph if entry.get("error"))
+                    + sum(1 for entry in source_rules_for_outlook if entry.get("error"))
                     + len(managed_script_skipped)
                 )
                 if source_script_error is not None:
@@ -2895,10 +2974,10 @@ class SettingsMigration:
                     "sieve:source-list",
                     lambda: self._raise(source_script_error),
                 )
-            if source_graph_rule_error is not None:
+            if source_outlook_rule_error is not None:
                 self._handle_item(
                     "outlook:rule-list",
-                    lambda: self._raise(source_graph_rule_error),
+                    lambda: self._raise(source_outlook_rule_error),
                 )
 
             if self.options.settings_filters and not self.control.stopped and not self.control.aborted:
@@ -2916,7 +2995,7 @@ class SettingsMigration:
                                 destination_gmail_labels_error,
                                 label_maps,
                             )
-                        elif dest_endpoint.type == "graph_settings":
+                        elif dest_endpoint.type in OUTLOOK_SETTINGS_TYPES:
                             if source_gmail_labels_error is not None:
                                 for index, gmail_filter in enumerate(source_gmail_filters, 1):
                                     source_key = (
@@ -2932,12 +3011,13 @@ class SettingsMigration:
                                     source_rule_skipped,
                                     [],
                                     destination,
-                                    destination_graph_rules,
-                                    destination_graph_rule_error,
-                                    destination_graph_folder_error,
-                                    destination_graph_folder_maps,
+                                    destination_outlook_rules,
+                                    destination_outlook_rule_error,
+                                    destination_outlook_folder_error,
+                                    destination_outlook_folder_maps,
                                     source_label="Gmail",
                                     folders_mapped=True,
+                                    destination_label=_outlook_provider_label(dest_endpoint.type),
                                 )
                         else:
                             capabilities = (
@@ -2955,19 +3035,21 @@ class SettingsMigration:
                                 destination_script_error,
                                 capabilities,
                             )
-                elif source_endpoint.type == "graph_settings":
-                    if dest_endpoint.type == "graph_settings":
+                elif source_endpoint.type in OUTLOOK_SETTINGS_TYPES:
+                    provider_label = _outlook_provider_label(source_endpoint.type)
+                    if dest_endpoint.type in OUTLOOK_SETTINGS_TYPES:
                         self._copy_rules_to_outlook(
-                            source_graph_direct_rules,
-                            source_graph_direct_skipped,
+                            source_outlook_direct_rules,
+                            source_outlook_direct_skipped,
                             [],
                             destination,
-                            destination_graph_rules,
-                            destination_graph_rule_error,
-                            destination_graph_folder_error,
-                            destination_graph_folder_maps,
+                            destination_outlook_rules,
+                            destination_outlook_rule_error,
+                            destination_outlook_folder_error,
+                            destination_outlook_folder_maps,
                             direct=True,
-                            source_label="Microsoft 365",
+                            source_label=provider_label,
+                            destination_label=_outlook_provider_label(dest_endpoint.type),
                         )
                     elif dest_endpoint.type == "gmail_api":
                         self._copy_rules_to_gmail(
@@ -2979,7 +3061,7 @@ class SettingsMigration:
                             destination_gmail_filter_error,
                             destination_gmail_labels_error,
                             self._gmail_label_maps(destination_gmail_labels),
-                            source_label="Outlook",
+                            source_label=provider_label,
                         )
                     else:
                         capabilities = (
@@ -2990,7 +3072,7 @@ class SettingsMigration:
                         self._copy_rules_to_sieve(
                             source_rules,
                             source_rule_skipped,
-                            "Outlook",
+                            provider_label,
                             destination,
                             dest_endpoint,
                             destination_scripts,
@@ -3016,7 +3098,7 @@ class SettingsMigration:
                             destination_gmail_labels_error,
                             self._gmail_label_maps(destination_gmail_labels),
                         )
-                elif dest_endpoint.type == "graph_settings":
+                elif dest_endpoint.type in OUTLOOK_SETTINGS_TYPES:
                     if source_script_error is None:
                         for script_name in managed_script_skipped:
                             self.log(
@@ -3028,12 +3110,13 @@ class SettingsMigration:
                         self._copy_rules_to_outlook(
                             source_rules,
                             source_rule_skipped,
-                            source_rules_for_graph,
+                            source_rules_for_outlook,
                             destination,
-                            destination_graph_rules,
-                            destination_graph_rule_error,
-                            destination_graph_folder_error,
-                            destination_graph_folder_maps,
+                            destination_outlook_rules,
+                            destination_outlook_rule_error,
+                            destination_outlook_folder_error,
+                            destination_outlook_folder_maps,
+                            destination_label=_outlook_provider_label(dest_endpoint.type),
                         )
                 else:
                     for entry in sorted(
@@ -3105,7 +3188,7 @@ class SettingsMigration:
                     self._ledger_rows.get(_VACATION_KEY, {}).get("dest_ref")
                     or (
                         "singleton"
-                        if dest_endpoint.type in ("jmap", "gmail_api", "graph_settings")
+                        if dest_endpoint.type in ("jmap", "gmail_api", *OUTLOOK_SETTINGS_TYPES)
                         else _VACATION_SCRIPT
                     ),
                 )

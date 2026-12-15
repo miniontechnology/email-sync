@@ -101,6 +101,63 @@ def test_generic_saved_account_supports_settings_and_endpoint_connection_values_
 
 
 @pytest.mark.parametrize(
+    ("mode", "access_type"),
+    [
+        ("ews_impersonation", "impersonation"),
+        ("ews_delegate", "delegate"),
+    ],
+)
+def test_ews_settings_account_compatibility_and_resolution(mode, access_type):
+    account = {
+        "id": 1,
+        "name": "EWS admin",
+        "config": {
+            "type": "ews",
+            "auth_method": "password",
+            "admin_mode": mode,
+            "url": "https://exchange.example.test/EWS/Exchange.asmx",
+            "username": "admin@example.test",
+            "ews_auth": "basic",
+        },
+        "secrets": {"password": "admin-secret"},
+    }
+    endpoint = Endpoint("ews_settings", account_id=1, act_as="target@example.test")
+
+    resolved = resolve_endpoint(endpoint, {1: account}, kind="settings")
+
+    assert resolved.type == "ews_settings"
+    assert resolved.url == "https://exchange.example.test/EWS/Exchange.asmx"
+    assert resolved.ews_auth == "basic"
+    assert resolved.ews_access_type == access_type
+    assert resolved.act_as == "target@example.test"
+    assert resolved.login_username == "admin@example.test"
+    assert resolved.password == "admin-secret"
+    assert resolved.describe() == "Exchange settings target@example.test"
+
+
+def test_ews_settings_is_incompatible_with_non_ews_accounts_and_requires_saved_account():
+    account = {
+        "name": "Generic",
+        "config": {"type": "imap", "auth_method": "password"},
+    }
+    assert check_account_compat(Endpoint("ews_settings"), account) == (
+        "Account 'Generic' is not an EWS account."
+    )
+
+    config = JobConfig(
+        "EWS settings",
+        {
+            "settings": {
+                "source": Endpoint("ews_settings"),
+                "dest": Endpoint("managesieve", host="sieve.example.test"),
+            }
+        },
+        Options(),
+    )
+    assert any("Exchange settings require a saved EWS account" in error for error in config.validate())
+
+
+@pytest.mark.parametrize(
     "account_type",
     ["ews", "google_workspace", "microsoft_app", "microsoft"],
 )

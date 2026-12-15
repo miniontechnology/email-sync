@@ -30,13 +30,13 @@ ADMIN_MODES = {
     "ews_delegate",
 }
 ADMIN_ENDPOINT_TYPES = {
-    "stalwart": {"imap", "jmap", "carddav", "caldav", "ews", "managesieve"},
+    "stalwart": {"imap", "jmap", "carddav", "caldav", "ews", "ews_settings", "managesieve"},
     "master": {"imap", "managesieve"},
     "authzid": {"imap", "managesieve"},
     "google": {"gmail", "imap", "gmail_api", "carddav", "caldav"},
     "microsoft": {"imap", "graph", "graph_settings"},
-    "ews_impersonation": {"ews"},
-    "ews_delegate": {"ews"},
+    "ews_impersonation": {"ews", "ews_settings"},
+    "ews_delegate": {"ews", "ews_settings"},
 }
 
 
@@ -120,9 +120,9 @@ def check_account_compat(endpoint: Endpoint, account, *, kind=None) -> str | Non
             str(config.get("master_separator") or "*").strip() or "*",
         ):
             return error
-    if endpoint.type == "ews" and config.get("type") != "ews":
+    if endpoint.type in ("ews", "ews_settings") and config.get("type") != "ews":
         return f"Account '{name}' is not an EWS account."
-    if config.get("type") == "ews" and endpoint.type != "ews":
+    if config.get("type") == "ews" and endpoint.type not in ("ews", "ews_settings"):
         return f"Account '{name}' is an EWS account and can only be used for EWS."
     if admin_mode:
         if admin_mode in ("google", "microsoft"):
@@ -150,7 +150,11 @@ def check_account_compat(endpoint: Endpoint, account, *, kind=None) -> str | Non
             or any(not char.isprintable() or char.isspace() for char in separator)
         ):
             return f"Account '{name}' has an invalid master user separator."
-    elif endpoint.act_as and endpoint.type != "ews" and not supports_act_as(config, endpoint.type):
+    elif (
+        endpoint.act_as
+        and endpoint.type not in ("ews", "ews_settings")
+        and not supports_act_as(config, endpoint.type)
+    ):
         return "Act as mailbox needs a saved account with admin access."
     if preset:
         if endpoint.type not in preset["endpoints"]:
