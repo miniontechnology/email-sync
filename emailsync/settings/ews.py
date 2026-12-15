@@ -71,11 +71,6 @@ _CONDITION_FIELDS = {
 EWS_ONLY_CONDITION_KEYS = frozenset(
     {
         "fromConnectedAccounts",
-        "isApprovalRequest",
-        "isPermissionControlled",
-        "isReadReceipt",
-        "isSigned",
-        "isVoicemail",
         "itemClasses",
         "messageClassifications",
         "withinDateRange",

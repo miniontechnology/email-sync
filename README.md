@@ -449,7 +449,9 @@ Microsoft 365 and Exchange, preserving predicates and actions both services can 
 conditions (`fromConnectedAccounts`, `itemClasses`, `messageClassifications`, and `withinDateRange`)
 are retained when copying to Exchange but skipped when the destination is Microsoft 365. Rule writes
 preserve Outlook client-side send rules; if Exchange reports that such rules block a write, remove or
-convert them in Outlook before retrying.
+convert them in Outlook before retrying. Graph v1.0 also supports `isApprovalRequest`,
+`isPermissionControlled`, `isReadReceipt`, `isSigned`, and `isVoicemail`; these are not treated as
+Exchange-only conditions.
 EWS minimum and maximum size bounds use kilobytes, matching Graph's `sizeRange`, so direct Outlook
 copies preserve those values without unit conversion. EWS automatic
 replies map to the same Graph-shaped setting, including scheduled dates and the internal/external

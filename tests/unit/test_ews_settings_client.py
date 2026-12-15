@@ -252,11 +252,6 @@ def test_inbox_rule_write_payload_targets_mailbox_and_preserves_client_rules(ser
 
 def test_ews_only_conditions_round_trip_and_keep_camel_case_keys():
     condition = Conditions(
-        is_approval_request=True,
-        is_permission_controlled=True,
-        is_read_receipt=True,
-        is_signed=True,
-        is_voicemail=True,
         item_classes=["IPM.Note"],
         message_classifications=["class-1"],
         from_connected_accounts=["account-1"],

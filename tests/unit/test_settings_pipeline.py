@@ -2449,8 +2449,7 @@ def test_ews_only_direct_rules_are_retained_only_by_exchange_destinations(tmp_pa
                 "sequence": 1,
                 "displayName": "Exchange-only predicate",
                 "isEnabled": True,
-                "conditions": {"subjectContains": ["notice"]},
-                "exceptions": {"isSigned": True},
+                "conditions": {"fromConnectedAccounts": ["account-1"]},
                 "actions": {"markAsRead": True},
             }
         ]
@@ -2465,7 +2464,7 @@ def test_ews_only_direct_rules_are_retained_only_by_exchange_destinations(tmp_pa
         options=Options(verify=False, settings_vacation=False, settings_signatures=False),
     )
     assert exchange.run().status == "completed"
-    assert exchange_destination.outlook_rules[0]["exceptions"] == {"isSigned": True}
+    assert exchange_destination.outlook_rules[0]["conditions"] == {"fromConnectedAccounts": ["account-1"]}
 
     graph_dir = tmp_path / "graph-destination"
     graph_dir.mkdir()
@@ -2484,6 +2483,43 @@ def test_ews_only_direct_rules_are_retained_only_by_exchange_destinations(tmp_pa
         "uses Exchange-only conditions Microsoft 365 cannot store" in message
         for _level, message in graph.logs
     )
+
+
+@pytest.mark.parametrize(
+    ("predicate", "value"),
+    [
+        ("isApprovalRequest", True),
+        ("isPermissionControlled", True),
+        ("isReadReceipt", True),
+        ("isSigned", True),
+        ("isVoicemail", True),
+    ],
+)
+def test_graph_supported_predicates_are_preserved_for_graph_destinations(tmp_path, predicate, value):
+    source = State(
+        outlook_rules=[
+            {
+                "id": "graph-predicate",
+                "sequence": 1,
+                "displayName": "Graph predicate",
+                "isEnabled": True,
+                "conditions": {predicate: value},
+                "actions": {"markAsRead": True},
+            }
+        ]
+    )
+    destination = State()
+    h = Harness(
+        tmp_path,
+        source_type="ews_settings",
+        dest_type="graph_settings",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    assert destination.outlook_rules[0]["conditions"] == {predicate: value}
 
 
 def test_empty_enabled_ews_vacation_is_already_on_rerun(tmp_path):
