@@ -583,12 +583,7 @@ class SettingsMigration:
             )
             selected_id = str(selected.get("id") or "")
             selected_digest = self._gmail_filter_digest(selected, label_names_by_id)
-            selected_is_owned = any(
-                ledger.get("dest_ref") == selected_id
-                and ledger.get("match_key")
-                and self._split_gmail_match_key(ledger["match_key"])[1] == selected_digest
-                for ledger in self._ledger_rows.values()
-            )
+            is_owned = owned and selected_id == str(dest_ref)
             if owned and old and selected_id != str(dest_ref) and current_digest == stored_destination_digest:
                 if self.options.dry_run:
                     self.log(
@@ -602,13 +597,14 @@ class SettingsMigration:
                         destination_client,
                     )
                     destination_filters.remove(old)
+                self._mark_ledger(source_key, db.SKIPPED, error=None, clear_ownership=True)
+                self.progress.update("already")
+                return
             self._mark_already(
                 source_key,
-                owned=selected_is_owned,
-                match_key=(
-                    self._gmail_match_key(desired_digest, selected_digest) if selected_is_owned else None
-                ),
-                dest_ref=selected_id if selected_is_owned else None,
+                owned=is_owned,
+                match_key=self._gmail_match_key(desired_digest, selected_digest) if is_owned else None,
+                dest_ref=selected_id if is_owned else None,
             )
             return
 
@@ -966,7 +962,7 @@ class SettingsMigration:
                 error=None,
             )
         else:
-            self._mark_ledger(source_key, db.SKIPPED, error=None, clear_ownership=True)
+            self._mark_ledger(source_key, db.SKIPPED, error=None)
         self.progress.update("already", count)
 
     def _mark_failed(self, source_key, error, dest_ref=None, *, progress_count=1):

@@ -480,12 +480,20 @@ def test_equal_preexisting_script_is_already_without_claiming_ownership(tmp_path
         dest_state=destination,
         options=Options(verify=False, settings_vacation=False, settings_signatures=False),
     )
+    h.store.ledger_mark(
+        h.job_id,
+        "settings",
+        "sieve:rules",
+        db.SKIPPED,
+        dest_ref="existing-script-reference",
+    )
 
     assert h.run().status == "completed"
     row = h.store.ledger_items(h.job_id, "settings", limit=None)[0]
     assert h.task["already"] == 1
     assert row["status"] == db.SKIPPED
     assert row["match_key"] is None
+    assert row["dest_ref"] == "existing-script-reference"
     assert destination.operations.count("put:rules") == 0
 
 
@@ -1655,11 +1663,49 @@ def test_gmail_filter_deletes_unchanged_owned_copy_when_equal_filter_exists(tmp_
         if row["source_key"] == "gmail-filter:source-filter"
     )
     if selected_is_owned:
-        assert row["dest_ref"] == selected["id"]
-        assert row["match_key"] == f"{selected_digest}:{selected_digest}"
-    else:
-        assert row["dest_ref"] is None
-        assert row["match_key"] is None
+        selected_owner = next(
+            row
+            for row in h.store.ledger_items(h.job_id, "settings", limit=None)
+            if row["source_key"] == "gmail-filter:other"
+        )
+        assert selected_owner["dest_ref"] == selected["id"]
+        assert selected_owner["match_key"] == f"{selected_digest}:{selected_digest}"
+    assert row["dest_ref"] is None
+    assert row["match_key"] is None
+
+
+def test_identical_source_gmail_filters_do_not_share_destination_ownership(tmp_path):
+    source = State(
+        filters=[
+            {"id": "filter-a", "criteria": {"from": "same@example.org"}, "action": {}},
+            {"id": "filter-b", "criteria": {"from": "same@example.org"}, "action": {}},
+        ]
+    )
+    destination = State()
+    h = Harness(
+        tmp_path,
+        source_type="gmail_api",
+        dest_type="gmail_api",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    assert len(destination.filters) == 1
+    rows = {row["source_key"]: row for row in h.store.ledger_items(h.job_id, "settings", limit=None)}
+    assert rows["gmail-filter:filter-a"]["dest_ref"] == destination.filters[0]["id"]
+    assert rows["gmail-filter:filter-b"]["dest_ref"] is None
+
+    source.filters[0]["criteria"]["from"] = "changed@example.org"
+    assert h.run().status == "completed"
+
+    rows = {row["source_key"]: row for row in h.store.ledger_items(h.job_id, "settings", limit=None)}
+    assert len(destination.filters) == 2
+    assert rows["gmail-filter:filter-a"]["dest_ref"] != rows["gmail-filter:filter-b"]["dest_ref"]
+    assert {row["dest_ref"] for key, row in rows.items() if key.startswith("gmail-filter:")} == {
+        item["id"] for item in destination.filters
+    }
 
 
 def test_gmail_filter_dry_run_logs_deletion_when_equal_filter_exists(tmp_path):
