@@ -21,6 +21,9 @@ from exchangelib.properties import (
 from exchangelib.properties import (
     Rule as EwsRule,
 )
+from exchangelib.services import CreateInboxRule, DeleteInboxRule, SetInboxRule
+from exchangelib.util import MNS
+from exchangelib.version import Build, Version
 from exchangelib.settings import OofSettings
 
 from emailsync.errors import AuthError
@@ -28,6 +31,9 @@ from emailsync.options import Endpoint
 from emailsync.settings import ews
 from emailsync.settings.ews import (
     EWS_ONLY_CONDITION_KEYS,
+    EwsCreateInboxRule,
+    EwsDeleteInboxRule,
+    EwsSetInboxRule,
     EwsSettingsClient,
     _action_from_graph,
     _action_to_graph,
@@ -193,6 +199,37 @@ def test_size_range_maps_ews_maximum_integer_to_graph_unbounded_sentinel():
     assert canonical == {"withinSizeRange": {"minimumSize": 0, "maximumSize": 2_147_483_647}}
     restored = _condition_from_graph(canonical)
     assert restored.within_size_range.maximum_size == 2_147_483_647
+
+
+@pytest.mark.parametrize(
+    ("service_class", "parent_class"),
+    [
+        (EwsCreateInboxRule, CreateInboxRule),
+        (EwsSetInboxRule, SetInboxRule),
+        (EwsDeleteInboxRule, DeleteInboxRule),
+    ],
+)
+def test_inbox_rule_write_payload_targets_mailbox_and_preserves_client_rules(service_class, parent_class):
+    version = Version(build=Build(15, 0, 0, 0), api_version="Exchange2016")
+    account = SimpleNamespace(
+        primary_smtp_address="target@example.test",
+        version=version,
+        protocol=SimpleNamespace(version=version),
+    )
+    rule = _rule()
+    service = service_class(account=account)
+
+    payload = service.get_payload(rule=rule, remove_outlook_rule_blob=False)
+    children = list(payload)
+
+    assert isinstance(service, parent_class)
+    assert [child.tag for child in children] == [
+        f"{{{MNS}}}MailboxSmtpAddress",
+        f"{{{MNS}}}RemoveOutlookRuleBlob",
+        f"{{{MNS}}}Operations",
+    ]
+    assert children[0].text == "target@example.test"
+    assert children[1].text == "false"
 
 
 def test_ews_only_conditions_round_trip_and_keep_camel_case_keys():

@@ -19,6 +19,8 @@ from exchangelib.properties import (
     WithinDateRange,
     WithinSizeRange,
 )
+from exchangelib.services import CreateInboxRule, DeleteInboxRule, SetInboxRule
+from exchangelib.util import add_xml_child, create_element, set_xml_value
 from exchangelib.settings import OofSettings
 
 from emailsync.connectors.ews import call_ews, make_ews_account, release_ews_account
@@ -126,6 +128,28 @@ _OOF_STATUS_TO_AUDIENCE = {
     "contactsonly": "Known",
     "all": "All",
 }
+
+
+class _MailboxInboxRuleService:
+    def get_payload(self, rule, remove_outlook_rule_blob=False):
+        payload = create_element("m:UpdateInboxRules")
+        add_xml_child(payload, "m:MailboxSmtpAddress", self.account.primary_smtp_address)
+        add_xml_child(payload, "m:RemoveOutlookRuleBlob", remove_outlook_rule_blob)
+        operations = self._get_operation(rule)
+        set_xml_value(payload, operations, version=self.account.version)
+        return payload
+
+
+class EwsCreateInboxRule(_MailboxInboxRuleService, CreateInboxRule):
+    pass
+
+
+class EwsSetInboxRule(_MailboxInboxRuleService, SetInboxRule):
+    pass
+
+
+class EwsDeleteInboxRule(_MailboxInboxRuleService, DeleteInboxRule):
+    pass
 
 
 def _as_list(value):
