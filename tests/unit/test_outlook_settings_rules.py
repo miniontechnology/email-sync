@@ -666,3 +666,74 @@ def test_sieve_rule_stop_is_preserved_for_expansion_and_top_level_stop_blocks_fo
     expanded, skipped = expand_stop(top_level, top_level_skipped)
     assert len(expanded) == 1
     assert skipped == [("sieve-rule:top-level#2", "top-level #2", "unreachable after a stop rule")]
+
+
+@pytest.mark.parametrize(
+    ("predicate", "value"),
+    [
+        ("itemClasses", ["IPM.Note"]),
+        ("messageClassifications", ["classification"]),
+        ("fromConnectedAccounts", ["connected@example.test"]),
+        ("withinDateRange", {"startDateTime": "2025-01-01T00:00:00Z"}),
+    ],
+)
+def test_ews_only_predicates_are_unsupported_by_neutral_translation(predicate, value):
+    rules, skipped = outlook_rules_to_rules(
+        [
+            {
+                "id": "exchange-only",
+                "sequence": 1,
+                "isEnabled": True,
+                "conditions": {predicate: value},
+                "actions": {"markAsRead": True},
+            }
+        ]
+    )
+
+    assert rules == []
+    assert skipped[0][2].startswith("unsupported Outlook predicate")
+
+
+@pytest.mark.parametrize(
+    ("predicate", "value"),
+    [
+        ("isApprovalRequest", True),
+        ("isPermissionControlled", True),
+        ("isReadReceipt", True),
+        ("isSigned", True),
+        ("isVoicemail", True),
+    ],
+)
+def test_graph_supported_complex_predicates_remain_unsupported_by_neutral_translation(predicate, value):
+    rules, skipped = outlook_rules_to_rules(
+        [
+            {
+                "id": "exchange-only",
+                "sequence": 1,
+                "isEnabled": True,
+                "conditions": {predicate: value},
+                "actions": {"markAsRead": True},
+            }
+        ]
+    )
+
+    assert rules == []
+    assert skipped[0][2].startswith("unsupported Outlook predicate")
+
+
+@pytest.mark.parametrize("action", ("sendSmsAlertTo", "serverReplyWithMessage"))
+def test_exchange_only_actions_are_unsupported_by_neutral_translation(action):
+    rules, skipped = outlook_rules_to_rules(
+        [
+            {
+                "id": "exchange-only",
+                "sequence": 1,
+                "isEnabled": True,
+                "conditions": {"subjectContains": ["notice"]},
+                "actions": {action: "template or address"},
+            }
+        ]
+    )
+
+    assert rules == []
+    assert skipped[0][2] == f"unsupported Outlook action {action!r}"

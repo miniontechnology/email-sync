@@ -58,8 +58,16 @@ from emailsync.notify.settings import (
     save_notification_settings,
 )
 from emailsync.oauth import OAuthService, TokenManager
-from emailsync.options import KINDS, Endpoint, JobConfig, Options, act_as_error
+from emailsync.options import (
+    KINDS,
+    OUTLOOK_SETTINGS_TYPES,
+    Endpoint,
+    JobConfig,
+    Options,
+    act_as_error,
+)
 from emailsync.providers import GOOGLE_WORKSPACE_ADMIN_SCOPES, PROVIDER_PRESETS
+from emailsync.settings.ews import EwsSettingsClient
 from emailsync.settings.gmail import GmailSettingsClient
 from emailsync.settings.managesieve import ManageSieveClient
 from emailsync.settings.outlook import GraphSettingsClient
@@ -710,7 +718,7 @@ def _endpoint_from_form(
     account_id = int(account_id) if account_id and str(account_id).isdigit() else None
     files = list(dict.fromkeys(files))
     security_value = form.get(prefix + "security")
-    settings_api = kind == "settings" and endpoint_type in ("gmail_api", "graph_settings")
+    settings_api = kind == "settings" and endpoint_type in ("gmail_api", *OUTLOOK_SETTINGS_TYPES)
     if kind == "settings":
         security = str(security_value or ("starttls" if endpoint_type == "managesieve" else "ssl"))
     else:
@@ -1554,6 +1562,8 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
             )
         if kind == "settings" and endpoint.type == "graph_settings" and not endpoint.account_id:
             raise ValueError("Microsoft 365 settings require a saved Microsoft account.")
+        if kind == "settings" and endpoint.type == "ews_settings" and not endpoint.account_id:
+            raise ValueError("Exchange settings require a saved EWS account.")
         endpoints = {configured_kind: {"source": None, "dest": None} for configured_kind in KINDS}
         if kind not in endpoints or side not in ("source", "dest"):
             raise ValueError("Invalid migration endpoint.")
@@ -1633,9 +1643,17 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                     detail = f"Connection successful; found {len(rules)} Microsoft 365 inbox rule(s)."
                 finally:
                     client.close()
+            elif kind == "settings" and endpoint.type == "ews_settings":
+                client = EwsSettingsClient(endpoint)
+                try:
+                    client.connect()
+                    rules = client.rules()
+                    detail = f"Connection successful; found {len(rules)} Exchange inbox rule(s)."
+                finally:
+                    client.close()
             elif kind == "settings":
                 raise ValueError(
-                    "Account settings need a ManageSieve, JMAP, Gmail, or Microsoft 365 settings endpoint."
+                    "Account settings need a ManageSieve, JMAP, Gmail, Microsoft 365, or Exchange endpoint."
                 )
             elif endpoint.type in ("imap", "gmail") and side == "source":
                 source = make_source(endpoint, options)

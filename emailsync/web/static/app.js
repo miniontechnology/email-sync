@@ -146,6 +146,8 @@ document.addEventListener("DOMContentLoaded", () => {
           ? "Select a saved Google account"
           : type === "graph_settings"
             ? "Select a saved Microsoft account"
+            : type === "ews_settings"
+              ? "Select a saved EWS account"
             : "Manual connection details";
       }
       for (const option of account.options) {
@@ -156,12 +158,16 @@ document.addEventListener("DOMContentLoaded", () => {
         ) || (
           type === "graph_settings"
           && !["microsoft", "microsoft_app"].includes(option.dataset.accountType)
+        ) || (
+          type === "ews_settings"
+          && option.dataset.accountType !== "ews"
         );
       }
       if (account.selectedOptions[0]?.hidden) account.value = "";
     }
     const saved = account?.value;
-    const settingsAccount = settingsEndpoint && ["gmail_api", "graph_settings"].includes(type);
+    const settingsAccount = settingsEndpoint
+      && ["gmail_api", "graph_settings", "ews_settings"].includes(type);
     fields.hidden = settingsAccount || (Boolean(saved) && !settingsEndpoint);
     fields.querySelector(".imap-fields").hidden = !["imap", "gmail", "managesieve"].includes(type);
     fields.querySelector(".url-fields").hidden = !["jmap", "carddav", "caldav", "ews"].includes(type);
@@ -180,9 +186,11 @@ document.addEventListener("DOMContentLoaded", () => {
       const delegatedMicrosoft = supportsActAs && !adminMode && accountType === "microsoft";
       const ewsMailbox = type === "ews" && (!saved || (accountType === "ews" && !adminMode));
       const graphSettingsDelegated = type === "graph_settings" && accountType === "microsoft";
+      const ewsSettingsAccount = type === "ews_settings" && accountType === "ews";
       const label = actAsField.querySelector("span");
       const input = actAsField.querySelector("input");
-      actAsField.hidden = graphSettingsDelegated || ((!saved || !supportsActAs) && !ewsMailbox)
+      actAsField.hidden = graphSettingsDelegated
+        || ((!saved || !supportsActAs) && !ewsMailbox && !ewsSettingsAccount)
         || fields.closest("form")?.dataset.bulk === "true";
       input.required = type === "graph_settings" && accountType === "microsoft_app";
       label.textContent = ewsMailbox
@@ -343,7 +351,8 @@ document.addEventListener("DOMContentLoaded", () => {
   const endpointFromForm = (form, prefix) => {
     const type = value(`${prefix}_type`);
     if (!type || type === "none") return null;
-    const settingsAccount = prefix.startsWith("settings_") && ["gmail_api", "graph_settings"].includes(type);
+    const settingsAccount = prefix.startsWith("settings_")
+      && ["gmail_api", "graph_settings", "ews_settings"].includes(type);
     const account = form.querySelector(`[name="${prefix}_account_id"]`);
     const accountType = account?.selectedOptions[0]?.dataset.accountType || "";
     let actAs = value(`${prefix}_act_as`);

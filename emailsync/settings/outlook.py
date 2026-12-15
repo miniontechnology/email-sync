@@ -223,7 +223,7 @@ def _outlook_actions(actions):
     )
 
 
-def outlook_rules_to_rules(rules, log=None, *, ids_to_paths=None):
+def outlook_rules_to_rules(rules, log=None, *, ids_to_paths=None, provider_label="Outlook"):
     indexed = list(enumerate(rules or []))
 
     def sequence_key(item):
@@ -240,7 +240,7 @@ def outlook_rules_to_rules(rules, log=None, *, ids_to_paths=None):
         rule = source_rule if isinstance(source_rule, dict) else {}
         rule_id = str(rule.get("id") or f"unknown-{order + 1}")
         key = f"outlook-rule:{rule_id}"
-        name = str(rule.get("displayName") or f"Outlook rule {rule_id}")
+        name = str(rule.get("displayName") or f"{provider_label} rule {rule_id}")
         if rule.get("isReadOnly"):
             reason = "rule is read-only"
         elif rule.get("hasError"):
@@ -250,7 +250,7 @@ def outlook_rules_to_rules(rules, log=None, *, ids_to_paths=None):
         else:
             reason = None
         if reason:
-            _emit(log, "info", f"Skipping Outlook rule {name!r}: {reason}.")
+            _emit(log, "info", f"Skipping {provider_label} rule {name!r}: {reason}.")
             _skip(
                 skipped,
                 key,
@@ -269,7 +269,7 @@ def outlook_rules_to_rules(rules, log=None, *, ids_to_paths=None):
         try:
             test = _outlook_test(rule.get("conditions"), rule.get("exceptions"))
         except RuleTranslationError as exc:
-            _emit(log, "info", f"Skipping Outlook rule {name!r}: {exc}.")
+            _emit(log, "info", f"Skipping {provider_label} rule {name!r}: {exc}.")
             _skip(
                 skipped,
                 key,
@@ -287,7 +287,7 @@ def outlook_rules_to_rules(rules, log=None, *, ids_to_paths=None):
             try:
                 canonical = outlook_rule_to_paths(rule, ids_to_paths)
             except RuleTranslationError as exc:
-                _emit(log, "info", f"Skipping Outlook rule {name!r}: {exc}.")
+                _emit(log, "info", f"Skipping {provider_label} rule {name!r}: {exc}.")
                 _skip(
                     skipped,
                     key,
@@ -303,7 +303,7 @@ def outlook_rules_to_rules(rules, log=None, *, ids_to_paths=None):
         try:
             translated_actions = _outlook_actions(canonical.get("actions"))
         except RuleTranslationError as exc:
-            _emit(log, "info", f"Skipping Outlook rule {name!r}: {exc}.")
+            _emit(log, "info", f"Skipping {provider_label} rule {name!r}: {exc}.")
             _skip(
                 skipped,
                 key,

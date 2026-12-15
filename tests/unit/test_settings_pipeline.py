@@ -347,6 +347,8 @@ def endpoint(endpoint_type, username):
         return Endpoint("gmail_api", account_id=1, username=username)
     if endpoint_type == "graph_settings":
         return Endpoint("graph_settings", account_id=1, username=username)
+    if endpoint_type == "ews_settings":
+        return Endpoint("ews_settings", account_id=1, username=username)
     if endpoint_type == "jmap":
         return Endpoint(
             "jmap",
@@ -2130,7 +2132,8 @@ def test_gmail_filter_orphan_is_retained_and_warned(tmp_path):
     assert any("no longer exists" in message for _, message in h.logs)
 
 
-def test_sieve_rules_create_outlook_rule_and_use_saved_response_digest_on_rerun(tmp_path):
+@pytest.mark.parametrize("dest_type", ("graph_settings", "ews_settings"))
+def test_sieve_rules_create_outlook_rule_and_use_saved_response_digest_on_rerun(tmp_path, dest_type):
     source = State(
         scripts=[
             {
@@ -2152,7 +2155,7 @@ def test_sieve_rules_create_outlook_rule_and_use_saved_response_digest_on_rerun(
     h = Harness(
         tmp_path,
         source_type="managesieve",
-        dest_type="graph_settings",
+        dest_type=dest_type,
         source_state=source,
         dest_state=destination,
         options=Options(verify=False, settings_vacation=False, settings_signatures=False),
@@ -2175,7 +2178,8 @@ def test_sieve_rules_create_outlook_rule_and_use_saved_response_digest_on_rerun(
     assert not any("was edited" in message for _level, message in h.logs)
 
 
-def test_outlook_rule_updates_unchanged_owned_rule_and_protects_edits_or_deletions(tmp_path):
+@pytest.mark.parametrize("dest_type", ("graph_settings", "ews_settings"))
+def test_outlook_rule_updates_unchanged_owned_rule_and_protects_edits_or_deletions(tmp_path, dest_type):
     source = State(
         scripts=[
             {
@@ -2192,7 +2196,7 @@ def test_outlook_rule_updates_unchanged_owned_rule_and_protects_edits_or_deletio
     h = Harness(
         tmp_path,
         source_type="managesieve",
-        dest_type="graph_settings",
+        dest_type=dest_type,
         source_state=source,
         dest_state=destination,
         options=Options(verify=False, settings_vacation=False, settings_signatures=False),
@@ -2241,7 +2245,7 @@ def test_outlook_rule_updates_unchanged_owned_rule_and_protects_edits_or_deletio
     deleted = Harness(
         deleted_dir,
         source_type="managesieve",
-        dest_type="graph_settings",
+        dest_type=dest_type,
         source_state=deleted_source,
         dest_state=deleted_destination,
         options=Options(verify=False, settings_vacation=False, settings_signatures=False),
@@ -2369,7 +2373,271 @@ def test_graph_direct_copy_ignores_empty_forwarding_action_properties(tmp_path):
     assert not any("forwarding actions are not copied" in message for _level, message in h.logs)
 
 
-def test_graph_direct_copy_skips_later_rule_after_unwriteable_stop(tmp_path):
+@pytest.mark.parametrize(
+    ("source_type", "dest_type"),
+    [
+        ("graph_settings", "graph_settings"),
+        ("ews_settings", "ews_settings"),
+        ("graph_settings", "ews_settings"),
+        ("ews_settings", "graph_settings"),
+    ],
+)
+def test_outlook_rules_copy_directly_between_graph_and_ews(tmp_path, source_type, dest_type):
+    source = State(
+        outlook_rules=[
+            {
+                "id": "source-rule",
+                "sequence": 1,
+                "displayName": "Direct rule",
+                "isEnabled": True,
+                "conditions": {
+                    "subjectContains": ["notice"],
+                    "withinSizeRange": {"minimumSize": 10, "maximumSize": 20},
+                },
+                "exceptions": {"fromAddresses": [{"emailAddress": {"address": "vip@example.test"}}]},
+                "actions": {
+                    "moveToFolder": "source-work",
+                    "copyToFolder": "source-projects",
+                    "assignCategories": ["Blue"],
+                },
+            }
+        ],
+        outlook_folders={
+            "@inbox": "source-inbox",
+            "@archive": "source-archive",
+            "@trash": "source-trash",
+            "@junk": "source-junk",
+            "Work": "source-work",
+            "Projects": "source-projects",
+        },
+    )
+    destination = State()
+    h = Harness(
+        tmp_path,
+        source_type=source_type,
+        dest_type=dest_type,
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    assert len(destination.outlook_rules) == 1
+    copied = destination.outlook_rules[0]
+    assert copied["conditions"] == {
+        "subjectContains": ["notice"],
+        "withinSizeRange": {"minimumSize": 10, "maximumSize": 20},
+    }
+    assert copied["exceptions"] == {"fromAddresses": [{"emailAddress": {"address": "vip@example.test"}}]}
+    assert copied["actions"]["assignCategories"] == ["Blue"]
+    assert copied["actions"]["moveToFolder"] == next(
+        folder_id for path, folder_id in destination.outlook_folders.items() if path == "Work"
+    )
+    assert copied["actions"]["copyToFolder"] == next(
+        folder_id for path, folder_id in destination.outlook_folders.items() if path == "Projects"
+    )
+    assert h.run().status == "completed"
+    assert h.task["already"] == 1
+    assert h.task["copied"] == 0
+
+
+def test_ews_only_direct_rules_are_retained_only_by_exchange_destinations(tmp_path):
+    source = State(
+        outlook_rules=[
+            {
+                "id": "exchange-only",
+                "sequence": 1,
+                "displayName": "Exchange-only predicate",
+                "isEnabled": True,
+                "conditions": {"fromConnectedAccounts": ["account-1"]},
+                "actions": {"markAsRead": True},
+            }
+        ]
+    )
+    exchange_destination = State()
+    exchange = Harness(
+        tmp_path,
+        source_type="ews_settings",
+        dest_type="ews_settings",
+        source_state=source,
+        dest_state=exchange_destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+    assert exchange.run().status == "completed"
+    assert exchange_destination.outlook_rules[0]["conditions"] == {"fromConnectedAccounts": ["account-1"]}
+
+    graph_dir = tmp_path / "graph-destination"
+    graph_dir.mkdir()
+    graph_destination = State()
+    graph = Harness(
+        graph_dir,
+        source_type="ews_settings",
+        dest_type="graph_settings",
+        source_state=source,
+        dest_state=graph_destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+    assert graph.run().status == "completed"
+    assert graph_destination.outlook_rules == []
+    assert any(
+        "uses Exchange-only conditions Microsoft 365 cannot store" in message
+        for _level, message in graph.logs
+    )
+
+
+@pytest.mark.parametrize(
+    ("predicate", "value"),
+    [
+        ("isApprovalRequest", True),
+        ("isPermissionControlled", True),
+        ("isReadReceipt", True),
+        ("isSigned", True),
+        ("isVoicemail", True),
+    ],
+)
+def test_graph_supported_predicates_are_preserved_for_graph_destinations(tmp_path, predicate, value):
+    source = State(
+        outlook_rules=[
+            {
+                "id": "graph-predicate",
+                "sequence": 1,
+                "displayName": "Graph predicate",
+                "isEnabled": True,
+                "conditions": {predicate: value},
+                "actions": {"markAsRead": True},
+            }
+        ]
+    )
+    destination = State()
+    h = Harness(
+        tmp_path,
+        source_type="ews_settings",
+        dest_type="graph_settings",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    assert destination.outlook_rules[0]["conditions"] == {predicate: value}
+
+
+def test_empty_enabled_ews_vacation_is_already_on_rerun(tmp_path):
+    source = State(
+        graph_vacation={
+            "status": "alwaysEnabled",
+            "externalAudience": "all",
+            "internalReplyMessage": "",
+            "externalReplyMessage": "",
+        }
+    )
+    destination = State(
+        graph_vacation_write_normalizer=lambda setting: {
+            **setting,
+            "internalReplyMessage": "I am away and will reply when I return.",
+            "externalReplyMessage": "I am away and will reply when I return.",
+        }
+    )
+    h = Harness(
+        tmp_path,
+        source_type="graph_settings",
+        dest_type="ews_settings",
+        source_state=source,
+        dest_state=destination,
+        options=Options(
+            verify=False, settings_filters=False, settings_vacation=True, settings_signatures=False
+        ),
+    )
+
+    assert h.run().status == "completed"
+    assert destination.operations.count("graph-vacation:set") == 1
+    assert h.run().status == "completed"
+    assert destination.operations.count("graph-vacation:set") == 1
+    assert h.task["already"] == 1
+    assert h.task["copied"] == 0
+
+
+def test_internal_only_ews_vacation_is_already_on_rerun(tmp_path):
+    source = State(
+        graph_vacation={
+            "status": "alwaysEnabled",
+            "externalAudience": "none",
+            "internalReplyMessage": "Internal-only reply",
+            "externalReplyMessage": "",
+        }
+    )
+    destination = State(
+        graph_vacation_write_normalizer=lambda setting: {
+            **setting,
+            "externalReplyMessage": setting["internalReplyMessage"],
+        }
+    )
+    h = Harness(
+        tmp_path,
+        source_type="graph_settings",
+        dest_type="ews_settings",
+        source_state=source,
+        dest_state=destination,
+        options=Options(
+            verify=False, settings_filters=False, settings_vacation=True, settings_signatures=False
+        ),
+    )
+
+    assert h.run().status == "completed"
+    assert destination.graph_vacation["externalAudience"] == "none"
+    assert destination.graph_vacation["externalReplyMessage"] == "Internal-only reply"
+    assert destination.operations.count("graph-vacation:set") == 1
+    assert h.run().status == "completed"
+    assert destination.operations.count("graph-vacation:set") == 1
+    assert h.task["already"] == 1
+    assert h.task["copied"] == 0
+
+
+@pytest.mark.parametrize(
+    ("action", "reason"),
+    [
+        ("sendSmsAlertTo", "forwarding actions are not copied"),
+        ("serverReplyWithMessage", "server reply templates are not copied"),
+    ],
+)
+def test_ews_only_actions_are_skipped_during_direct_copy(tmp_path, action, reason):
+    source = State(
+        outlook_rules=[
+            {
+                "id": "exchange-action",
+                "sequence": 1,
+                "displayName": "Exchange action",
+                "isEnabled": True,
+                "conditions": {"subjectContains": ["notice"]},
+                "actions": {action: [{"emailAddress": {"address": "person@example.test"}}]},
+            }
+        ]
+    )
+    destination = State()
+    h = Harness(
+        tmp_path,
+        source_type="ews_settings",
+        dest_type="ews_settings",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    assert destination.outlook_rules == []
+    assert any(reason in message for _level, message in h.logs)
+
+
+@pytest.mark.parametrize(
+    ("source_type", "dest_type"),
+    [
+        ("graph_settings", "graph_settings"),
+        ("ews_settings", "ews_settings"),
+        ("graph_settings", "ews_settings"),
+        ("ews_settings", "graph_settings"),
+    ],
+)
+def test_outlook_direct_copy_skips_later_rule_after_unwriteable_stop(tmp_path, source_type, dest_type):
     source = State(
         outlook_rules=[
             {
@@ -2396,8 +2664,8 @@ def test_graph_direct_copy_skips_later_rule_after_unwriteable_stop(tmp_path):
     destination = State()
     h = Harness(
         tmp_path,
-        source_type="graph_settings",
-        dest_type="graph_settings",
+        source_type=source_type,
+        dest_type=dest_type,
         source_state=source,
         dest_state=destination,
         options=Options(verify=False, settings_vacation=False, settings_signatures=False),
@@ -2406,6 +2674,49 @@ def test_graph_direct_copy_skips_later_rule_after_unwriteable_stop(tmp_path):
     assert h.run().status == "completed"
     assert destination.outlook_rules == []
     assert any("follows a stop rule that could not be translated" in message for _level, message in h.logs)
+
+
+@pytest.mark.parametrize(
+    ("source_type", "provider_label"),
+    [("graph_settings", "Microsoft 365"), ("ews_settings", "Exchange")],
+)
+def test_outlook_settings_use_stable_outlook_sieve_script_name(tmp_path, source_type, provider_label):
+    source = State(
+        outlook_rules=[
+            {
+                "id": "unsupported",
+                "sequence": 1,
+                "displayName": "Unsupported",
+                "isEnabled": True,
+                "conditions": {"unsupportedCondition": True},
+                "actions": {"markAsRead": True},
+            },
+            {
+                "id": "supported",
+                "sequence": 2,
+                "displayName": "Supported",
+                "isEnabled": True,
+                "conditions": {"subjectContains": ["notice"]},
+                "actions": {"markAsRead": True},
+            },
+        ]
+    )
+    destination = State(capabilities={"imap4flags"})
+    h = Harness(
+        tmp_path,
+        source_type=source_type,
+        dest_type="managesieve",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    assert [script["name"] for script in destination.scripts] == ["email-sync outlook rules"]
+    assert any(f"Skipping {provider_label} rule 'Unsupported'" in message for _level, message in h.logs)
+
+    assert h.run().status == "completed"
+    assert [script["name"] for script in destination.scripts] == ["email-sync outlook rules"]
 
 
 def test_unowned_equal_graph_rule_is_already_without_folder_creation(tmp_path):
@@ -2463,6 +2774,98 @@ def test_unowned_equal_graph_rule_is_already_without_folder_creation(tmp_path):
     assert h.task["copied"] == 0
     assert destination.operations == ["connect"]
     assert len(destination.outlook_rules) == 1
+
+
+@pytest.mark.parametrize("dest_type", ("graph_settings", "ews_settings"))
+def test_unowned_archive_rule_matches_destination_alias_without_creating_another(tmp_path, dest_type):
+    source = State(
+        outlook_rules=[
+            {
+                "id": "source-rule",
+                "sequence": 1,
+                "displayName": "Archive rule",
+                "isEnabled": True,
+                "conditions": {"senderContains": ["alice@example.org"]},
+                "exceptions": {},
+                "actions": {"moveToFolder": "source-archive"},
+            }
+        ],
+        outlook_folders={"Archive": "source-archive"},
+    )
+    destination = State(
+        outlook_rules=[
+            {
+                "id": "existing-rule",
+                "sequence": 1,
+                "displayName": "Archive rule",
+                "isEnabled": True,
+                "conditions": {"senderContains": ["alice@example.org"]},
+                "exceptions": {},
+                "actions": {"moveToFolder": "dest-archive"},
+            }
+        ],
+        outlook_folders={"Archive": "dest-archive", "@archive": "dest-archive"},
+    )
+    h = Harness(
+        tmp_path,
+        source_type="graph_settings",
+        dest_type=dest_type,
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    assert h.task["already"] == 1
+    assert h.task["copied"] == 0
+    assert len(destination.outlook_rules) == 1
+    assert not any(operation.startswith("outlook-rule:create:") for operation in destination.operations)
+
+
+@pytest.mark.parametrize("dest_type", ("graph_settings", "ews_settings"))
+def test_owned_archive_rule_is_already_after_source_path_changes_to_physical_name(tmp_path, dest_type):
+    source = State(
+        outlook_rules=[
+            {
+                "id": "source-rule",
+                "sequence": 1,
+                "displayName": "Archive rule",
+                "isEnabled": True,
+                "conditions": {"senderContains": ["alice@example.org"]},
+                "exceptions": {},
+                "actions": {"moveToFolder": "source-archive"},
+            }
+        ],
+        outlook_folders={"@archive": "source-archive"},
+    )
+    destination = State(outlook_folders={"Archive": "dest-archive", "@archive": "dest-archive"})
+    h = Harness(
+        tmp_path,
+        source_type="graph_settings",
+        dest_type=dest_type,
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    source.outlook_folders = {"Archive": "source-archive"}
+
+    assert h.run().status == "completed"
+    assert h.task["already"] == 1
+    assert h.task["copied"] == 0
+    assert len(destination.outlook_rules) == 1
+    assert (
+        len(
+            [
+                operation
+                for operation in destination.operations
+                if operation.startswith("outlook-rule:create:")
+            ]
+        )
+        == 1
+    )
+    assert destination.outlook_rule_update_bodies == []
 
 
 def test_outlook_rules_use_destination_sequence_and_dry_run_does_not_create_folders(tmp_path):
@@ -2531,7 +2934,7 @@ def test_outlook_rules_use_destination_sequence_and_dry_run_does_not_create_fold
     assert any("Would create" in message for _level, message in dry.logs)
 
 
-def _outlook_sequence_harness(tmp_path):
+def _outlook_sequence_harness(tmp_path, source_type, dest_type):
     source = State(
         outlook_rules=[
             {
@@ -2566,8 +2969,8 @@ def _outlook_sequence_harness(tmp_path):
     )
     h = Harness(
         tmp_path,
-        source_type="graph_settings",
-        dest_type="graph_settings",
+        source_type=source_type,
+        dest_type=dest_type,
         source_state=source,
         dest_state=destination,
         options=Options(verify=False, settings_vacation=False, settings_signatures=False),
@@ -2580,8 +2983,17 @@ def _outlook_sequence_harness(tmp_path):
     return h, source, destination
 
 
-def test_outlook_rules_reorder_sequence_slots_to_match_source_order(tmp_path):
-    h, source, destination = _outlook_sequence_harness(tmp_path)
+@pytest.mark.parametrize(
+    ("source_type", "dest_type"),
+    [
+        ("graph_settings", "graph_settings"),
+        ("ews_settings", "ews_settings"),
+        ("graph_settings", "ews_settings"),
+        ("ews_settings", "graph_settings"),
+    ],
+)
+def test_outlook_rules_reorder_sequence_slots_to_match_source_order(tmp_path, source_type, dest_type):
+    h, source, destination = _outlook_sequence_harness(tmp_path, source_type, dest_type)
     source.outlook_rules[0]["sequence"] = 2
     source.outlook_rules[1]["sequence"] = 1
     h.logs.clear()
@@ -2594,15 +3006,29 @@ def test_outlook_rules_reorder_sequence_slots_to_match_source_order(tmp_path):
         ("outlook-rule-1", {"sequence": 3}),
     ]
     assert [by_name[name]["sequence"] for name in ("Rule B", "User rule", "Rule A")] == [1, 2, 3]
+    provider = "Exchange" if dest_type == "ews_settings" else "Microsoft 365"
     assert [
         message
         for _level, message in h.logs
-        if message == "Reordered 2 Microsoft 365 rules to match the source order."
-    ] == ["Reordered 2 Microsoft 365 rules to match the source order."]
+        if message == f"Reordered 2 {provider} rules to match the source order."
+    ] == [f"Reordered 2 {provider} rules to match the source order."]
 
 
-def test_outlook_rules_already_in_source_order_are_not_patched(tmp_path):
-    h, _source, destination = _outlook_sequence_harness(tmp_path)
+@pytest.mark.parametrize(
+    ("source_type", "dest_type"),
+    [
+        ("graph_settings", "graph_settings"),
+        ("ews_settings", "ews_settings"),
+        ("graph_settings", "ews_settings"),
+        ("ews_settings", "graph_settings"),
+    ],
+)
+def test_outlook_rules_already_in_source_order_are_not_patched(
+    tmp_path,
+    source_type,
+    dest_type,
+):
+    h, _source, destination = _outlook_sequence_harness(tmp_path, source_type, dest_type)
     h.logs.clear()
 
     assert h.run().status == "completed"
@@ -2611,8 +3037,17 @@ def test_outlook_rules_already_in_source_order_are_not_patched(tmp_path):
     assert not any("Reordered" in message for _level, message in h.logs)
 
 
-def test_outlook_rule_reordering_excludes_edited_owned_rules(tmp_path):
-    h, source, destination = _outlook_sequence_harness(tmp_path)
+@pytest.mark.parametrize(
+    ("source_type", "dest_type"),
+    [
+        ("graph_settings", "graph_settings"),
+        ("ews_settings", "ews_settings"),
+        ("graph_settings", "ews_settings"),
+        ("ews_settings", "graph_settings"),
+    ],
+)
+def test_outlook_rule_reordering_excludes_edited_owned_rules(tmp_path, source_type, dest_type):
+    h, source, destination = _outlook_sequence_harness(tmp_path, source_type, dest_type)
     source.outlook_rules[0]["sequence"] = 2
     source.outlook_rules[1]["sequence"] = 1
     by_name = {rule["displayName"]: rule for rule in destination.outlook_rules}
@@ -2789,7 +3224,7 @@ def test_graph_destination_skips_later_rules_after_unwriteable_stops(tmp_path):
             assert not any("follows a stop rule" in message for _level, message in h.logs)
 
 
-@pytest.mark.parametrize("dest_type", ("gmail_api", "graph_settings"))
+@pytest.mark.parametrize("dest_type", ("gmail_api", "graph_settings", "ews_settings"))
 @pytest.mark.parametrize(
     ("name", "branch"),
     [
