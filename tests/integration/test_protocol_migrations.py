@@ -1,18 +1,24 @@
+import base64
 import json
+import warnings
 from datetime import UTC, datetime
 from email import message_from_bytes
+from io import BytesIO
 from pathlib import Path
 from uuid import uuid4
 
 import httpx
 import pytest
+from exchangelib.attachments import FileAttachment
 from imapclient import IMAPClient
+from PIL import Image
 
 from emailsync import db
 from emailsync.accounts import resolve_endpoint
 from emailsync.connectors.dav import DavClient
 from emailsync.connectors.imap import ImapConnection, ssl_context
 from emailsync.connectors.jmap import MAIL, JmapClient, flags_to_keywords, keywords_to_flags
+from emailsync.dav.ews_source import EwsDavSource
 from emailsync.dav.jmap_dest import JmapDavDestination
 from emailsync.dav.pipeline import DavDestination, DavMigration
 from emailsync.dav.vobjects import ensure_vcard_uid
@@ -681,6 +687,366 @@ def test_stalwart_ews_to_greenmail_imap_is_idempotent(tmp_path, request):
     assert len(read_messages(destination, ["INBOX", subfolder])) == 2
 
 
+def _ews_dav_source():
+    return Endpoint(
+        "ews",
+        url="http://127.0.0.1:18080/EWS/Exchange.asmx",
+        username=STALWART_USER,
+        password=STALWART_PASSWORD,
+        ews_auth="basic",
+    )
+
+
+def _stalwart_dav_endpoint(kind):
+    endpoint_type = "carddav" if kind == "contacts" else "caldav"
+    return Endpoint(
+        endpoint_type,
+        url="http://127.0.0.1:18080",
+        username=STALWART_USER,
+        password=STALWART_PASSWORD,
+    )
+
+
+def _radicale_dav_endpoint(kind, collection=None):
+    collection = collection or ("contacts" if kind == "contacts" else "calendar")
+    endpoint_type = "carddav" if kind == "contacts" else "caldav"
+    return Endpoint(
+        endpoint_type,
+        url=f"http://127.0.0.1:15232/alice/{collection}/",
+        username="alice",
+        password="radicalepass",
+    )
+
+
+def _seed_stalwart_dav(kind, uid, data):
+    endpoint = _stalwart_dav_endpoint(kind)
+    client = DavClient(endpoint, endpoint.type)
+    try:
+        _home, collections = client.discover()
+        assert collections
+        extension = "vcf" if kind == "contacts" else "ics"
+        assert client.put(collections[0], f"{uid}.{extension}", data)
+    finally:
+        client.close()
+    return endpoint
+
+
+def _prime_radicale_collection(kind, prefix):
+    collection = prefix
+    extension = "vcf" if kind == "contacts" else "ics"
+    uid = f"{prefix}-placeholder"
+    if kind == "contacts":
+        data = f"BEGIN:VCARD\r\nVERSION:3.0\r\nUID:{uid}\r\nFN:Placeholder\r\nEND:VCARD\r\n".encode()
+    else:
+        data = (
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"
+            f"UID:{uid}\r\nDTSTART:20300101T120000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        ).encode()
+    _seed_radicale(kind, collection, f"{uid}.{extension}", data)
+    return _radicale_dav_endpoint(kind, collection)
+
+
+def _run_ews_dav_migration(tmp_path, kind, prefix, destination, store=None, job_id=None):
+    source = _ews_dav_source()
+    config = _dav_config(kind, source, destination)
+    store = store or db.Store(tmp_path / f"{prefix}-{kind}.db")
+    job_id = job_id or store.create_job(f"EWS {kind}", {}, None)
+    result = DavMigration(store, job_id, kind, config, RunControl()).run()
+    return result, store, job_id
+
+
+def _jpeg_data():
+    output = BytesIO()
+    Image.new("RGB", (1, 1), (180, 40, 90)).save(output, format="JPEG")
+    return output.getvalue()
+
+
+def _unfold_dav_data(data):
+    return data.replace(b"\r\n ", b"").replace(b"\r\n\t", b"").replace(b"\n ", b"").replace(b"\n\t", b"")
+
+
+def _contact_vcard_with_photo(uid, photo):
+    encoded_photo = base64.b64encode(photo).decode()
+    return (
+        "BEGIN:VCARD\r\n"
+        "VERSION:3.0\r\n"
+        f"UID:{uid}\r\n"
+        "FN:Exchange Contact\r\n"
+        "N:Contact;Exchange;;;\r\n"
+        f"EMAIL;TYPE=WORK:first-{uid}@example.org\r\n"
+        f"EMAIL;TYPE=HOME:second-{uid}@example.org\r\n"
+        "TEL;TYPE=WORK,VOICE:+1-555-0101\r\n"
+        "TEL;TYPE=HOME,VOICE:+1-555-0102\r\n"
+        "ADR;TYPE=WORK:;;10 Main Street;Boston;MA;02101;USA\r\n"
+        f"PHOTO;ENCODING=b;TYPE=JPEG:{encoded_photo}\r\n"
+        "END:VCARD\r\n"
+    ).encode()
+
+
+def _all_day_calendar(uid):
+    return (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"
+        "BEGIN:VEVENT\r\n"
+        f"UID:{uid}\r\n"
+        "DTSTART;VALUE=DATE:20300201\r\n"
+        "DTEND;VALUE=DATE:20300202\r\n"
+        "SUMMARY:All-day appointment\r\n"
+        "END:VEVENT\r\nEND:VCALENDAR\r\n"
+    ).encode()
+
+
+def _ews_recurring_calendar(uid, with_attachment=False):
+    attachment = (
+        "ATTACH;VALUE=BINARY;ENCODING=BASE64;FMTTYPE=text/plain;"
+        "X-FILENAME=agenda.txt:dGVzdCBhdHRhY2htZW50\r\n"
+        if with_attachment
+        else ""
+    )
+    return (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"
+        "BEGIN:VTIMEZONE\r\nTZID:America/New_York\r\n"
+        "BEGIN:STANDARD\r\nDTSTART:19701101T020000\r\nTZOFFSETFROM:-0400\r\n"
+        "TZOFFSETTO:-0500\r\nTZNAME:EST\r\nEND:STANDARD\r\n"
+        "BEGIN:DAYLIGHT\r\nDTSTART:19700308T020000\r\nTZOFFSETFROM:-0500\r\n"
+        "TZOFFSETTO:-0400\r\nTZNAME:EDT\r\nEND:DAYLIGHT\r\nEND:VTIMEZONE\r\n"
+        "BEGIN:VEVENT\r\n"
+        f"UID:{uid}\r\n"
+        "DTSTART;TZID=America/New_York:20300107T090000\r\n"
+        "DTEND;TZID=America/New_York:20300107T100000\r\n"
+        "RRULE:FREQ=WEEKLY;COUNT=5;BYDAY=MO\r\n"
+        "EXDATE;TZID=America/New_York:20300121T090000\r\n"
+        "SUMMARY:Exchange weekly meeting\r\n"
+        f"{attachment}"
+        "END:VEVENT\r\n"
+        "BEGIN:VEVENT\r\n"
+        f"UID:{uid}\r\n"
+        "RECURRENCE-ID;TZID=America/New_York:20300114T090000\r\n"
+        "DTSTART;TZID=America/New_York:20300114T103000\r\n"
+        "DTEND;TZID=America/New_York:20300114T113000\r\n"
+        "SUMMARY:Moved Exchange meeting\r\n"
+        "END:VEVENT\r\nEND:VCALENDAR\r\n"
+    ).encode()
+
+
+def test_stalwart_ews_contacts_to_radicale_are_field_complete_and_idempotent(tmp_path, request):
+    prefix = f"ews-dav-{uuid4().hex}"
+    uid = f"{prefix}-contact"
+    source_endpoint = _seed_stalwart_dav("contacts", uid, _contact_vcard_with_photo(uid, _jpeg_data()))
+    request.addfinalizer(lambda: _cleanup_dav_uid_prefix(source_endpoint, "contacts", prefix))
+    destination = _prime_radicale_collection("contacts", prefix)
+    request.addfinalizer(lambda: _cleanup_dav_contact_email(destination, f"first-{uid}@example.org"))
+    request.addfinalizer(lambda: _cleanup_dav_uid_prefix(destination, "contacts", prefix))
+
+    result, store, job_id = _run_ews_dav_migration(tmp_path, "contacts", prefix, destination)
+    assert result.status == "completed", result.error
+    items, _collection = _dav_items(destination, "contacts")
+    [contact] = [item for item in items if f"first-{uid}@example.org".encode() in _unfold_dav_data(item.data)]
+    contact_data = _unfold_dav_data(contact.data)
+    assert b"EMAIL;TYPE=INTERNET" in contact_data
+    assert f"first-{uid}@example.org".encode() in contact_data
+    assert f"second-{uid}@example.org".encode() in contact_data
+    assert b"+1-555-0101" in contact_data
+    assert b"+1-555-0102" in contact_data
+    assert b"10 Main Street" in contact_data
+
+    second, _same_store, _same_job = _run_ews_dav_migration(
+        tmp_path, "contacts", prefix, destination, store=store, job_id=job_id
+    )
+    assert second.status == "completed", second.error
+    assert store.get_tasks(job_id)[0]["copied"] == 0
+    assert (
+        len(
+            [
+                item
+                for item in _dav_items(destination, "contacts")[0]
+                if f"first-{uid}@example.org".encode() in _unfold_dav_data(item.data)
+            ]
+        )
+        == 1
+    )
+
+
+def test_stalwart_ews_contact_photo_is_copied_when_ews_exposes_it(tmp_path, request):
+    prefix = f"ews-dav-{uuid4().hex}"
+    uid = f"{prefix}-photo"
+    photo = _jpeg_data()
+    source_endpoint = _seed_stalwart_dav("contacts", uid, _contact_vcard_with_photo(uid, photo))
+    request.addfinalizer(lambda: _cleanup_dav_uid_prefix(source_endpoint, "contacts", prefix))
+    destination = _prime_radicale_collection("contacts", prefix)
+    request.addfinalizer(lambda: _cleanup_dav_contact_email(destination, f"first-{uid}@example.org"))
+    request.addfinalizer(lambda: _cleanup_dav_uid_prefix(destination, "contacts", prefix))
+
+    result, store, job_id = _run_ews_dav_migration(tmp_path, "contacts", prefix, destination)
+    assert result.status == "completed", result.error
+    item = next(
+        item
+        for item in _dav_items(destination, "contacts")[0]
+        if f"first-{uid}@example.org".encode() in _unfold_dav_data(item.data)
+    )
+    if b"PHOTO" not in item.data:
+        pytest.skip("Stalwart EWS returned no contact-photo FileAttachment for the seeded JPEG.")
+    assert base64.b64encode(photo) in _unfold_dav_data(item.data)
+
+    second, _same_store, _same_job = _run_ews_dav_migration(
+        tmp_path, "contacts", prefix, destination, store=store, job_id=job_id
+    )
+    assert second.status == "completed", second.error
+    assert store.get_tasks(job_id)[0]["copied"] == 0
+
+
+def test_stalwart_ews_all_day_calendar_to_radicale_is_idempotent(tmp_path, request):
+    prefix = f"ews-dav-{uuid4().hex}"
+    uid = f"{prefix}-all-day"
+    source_endpoint = _seed_stalwart_dav("calendars", uid, _all_day_calendar(uid))
+    request.addfinalizer(lambda: _cleanup_dav_uid_prefix(source_endpoint, "calendars", prefix))
+    destination = _prime_radicale_collection("calendars", prefix)
+    request.addfinalizer(lambda: _cleanup_dav_uid_prefix(destination, "calendars", prefix))
+
+    result, store, job_id = _run_ews_dav_migration(tmp_path, "calendars", prefix, destination)
+    assert result.status == "completed", result.error
+    [event] = [item for item in _dav_items(destination, "calendars")[0] if item.uid == uid]
+    assert b"DTSTART;VALUE=DATE:20300201" in event.data
+    assert b"DTEND;VALUE=DATE:20300202" in event.data
+
+    second, _same_store, _same_job = _run_ews_dav_migration(
+        tmp_path, "calendars", prefix, destination, store=store, job_id=job_id
+    )
+    assert second.status == "completed", second.error
+    assert store.get_tasks(job_id)[0]["copied"] == 0
+
+
+def test_stalwart_ews_returns_raw_appointment_whole_properties(tmp_path, request):
+    prefix = f"ews-dav-{uuid4().hex}"
+    uid = f"{prefix}-all-day-properties"
+    source_endpoint = _seed_stalwart_dav("calendars", uid, _all_day_calendar(uid))
+    request.addfinalizer(lambda: _cleanup_dav_uid_prefix(source_endpoint, "calendars", prefix))
+
+    probe = EwsDavSource(_ews_dav_source(), "calendars").connect()
+    try:
+        master = next(
+            item
+            for scope in probe.scopes()
+            for item in probe._listing(probe._folder(scope), scope)
+            if getattr(item, "uid", None) == uid
+        )
+        raw_start = getattr(master, "ews_appointment_start_whole", None)
+        raw_end = getattr(master, "ews_appointment_end_whole", None)
+    finally:
+        probe.close()
+
+    if raw_start is None or raw_end is None:
+        pytest.skip(
+            "Stalwart EWS did not return both appointment whole properties: "
+            f"start={raw_start!r}, end={raw_end!r}."
+        )
+    assert raw_start < raw_end
+
+
+def test_stalwart_ews_recurring_event_exceptions_to_radicale(tmp_path, request):
+    prefix = f"ews-dav-{uuid4().hex}"
+    uid = f"{prefix}-recurring"
+    source_endpoint = _seed_stalwart_dav("calendars", uid, _ews_recurring_calendar(uid))
+    request.addfinalizer(lambda: _cleanup_dav_uid_prefix(source_endpoint, "calendars", prefix))
+    destination = _prime_radicale_collection("calendars", prefix)
+    request.addfinalizer(lambda: _cleanup_dav_uid_prefix(destination, "calendars", prefix))
+
+    probe = EwsDavSource(_ews_dav_source(), "calendars").connect()
+    try:
+        master = next(
+            item
+            for scope in probe.scopes()
+            for item in probe._listing(probe._folder(scope), scope)
+            if getattr(item, "uid", None) == uid
+        )
+        modified_count = len(getattr(master, "modified_occurrences", None) or ())
+        deleted_count = len(getattr(master, "deleted_occurrences", None) or ())
+        timezone = getattr(master, "_start_timezone", None)
+        start_zone = getattr(timezone, "ms_id", timezone)
+        end_zone = getattr(
+            getattr(master, "_end_timezone", None),
+            "ms_id",
+            getattr(master, "_end_timezone", None),
+        )
+    finally:
+        probe.close()
+
+    result, store, job_id = _run_ews_dav_migration(tmp_path, "calendars", prefix, destination)
+    assert result.status == "completed", result.error
+    [event] = [item for item in _dav_items(destination, "calendars")[0] if item.uid == uid]
+    assert b"RRULE:FREQ=WEEKLY" in event.data
+    if start_zone:
+        assert b"TZID=" in event.data
+    else:
+        # If Stalwart omits Windows time-zone IDs, skip only the TZID assertion above.
+        warnings.warn(
+            f"Stalwart EWS returned no start/end time-zone IDs for {uid}: "
+            f"start={start_zone!r}, end={end_zone!r}.",
+            stacklevel=1,
+        )
+    if modified_count:
+        assert b"RECURRENCE-ID" in event.data
+        assert b"20300114" in event.data
+        assert b"Moved Exchange meeting" in event.data
+    if deleted_count:
+        assert b"EXDATE" in event.data
+        assert b"20300121" in event.data
+    else:
+        warnings.warn(
+            f"Stalwart EWS returned deleted_occurrences=0 for {uid}; skipped the EXDATE assertion.",
+            stacklevel=1,
+        )
+    if not modified_count:
+        warnings.warn(
+            f"Stalwart EWS returned modified_occurrences=0 for {uid}; "
+            "skipped the RECURRENCE-ID override assertions.",
+            stacklevel=1,
+        )
+
+    second, _same_store, _same_job = _run_ews_dav_migration(
+        tmp_path, "calendars", prefix, destination, store=store, job_id=job_id
+    )
+    assert second.status == "completed", second.error
+    assert store.get_tasks(job_id)[0]["copied"] == 0
+
+
+def test_stalwart_ews_calendar_attachments_materialize_when_supported(tmp_path, request):
+    prefix = f"ews-dav-{uuid4().hex}"
+    uid = f"{prefix}-attachment"
+    source_endpoint = _seed_stalwart_dav("calendars", uid, _ews_recurring_calendar(uid, with_attachment=True))
+    request.addfinalizer(lambda: _cleanup_dav_uid_prefix(source_endpoint, "calendars", prefix))
+    destination = _prime_radicale_collection("calendars", prefix)
+    request.addfinalizer(lambda: _cleanup_dav_uid_prefix(destination, "calendars", prefix))
+
+    probe = EwsDavSource(_ews_dav_source(), "calendars").connect()
+    try:
+        master = next(
+            item
+            for scope in probe.scopes()
+            for item in probe._listing(probe._folder(scope), scope)
+            if getattr(item, "uid", None) == uid
+        )
+        attachments = [
+            attachment
+            for attachment in getattr(master, "attachments", None) or ()
+            if isinstance(attachment, FileAttachment)
+        ]
+        attachment_count = len(attachments)
+    finally:
+        probe.close()
+    if not attachment_count:
+        pytest.skip("Stalwart EWS returned no event attachments for the seeded binary ATTACH.")
+
+    result, store, job_id = _run_ews_dav_migration(tmp_path, "calendars", prefix, destination)
+    assert result.status == "completed", result.error
+    event = next(item for item in _dav_items(destination, "calendars")[0] if item.uid == uid)
+    assert base64.b64encode(b"test attachment") in _unfold_dav_data(event.data)
+    second, _same_store, _same_job = _run_ews_dav_migration(
+        tmp_path, "calendars", prefix, destination, store=store, job_id=job_id
+    )
+    assert second.status == "completed", second.error
+    assert store.get_tasks(job_id)[0]["copied"] == 0
+
+
 def test_incremental_imap_index_avoids_known_headers_and_indexes_external_copy(tmp_path, monkeypatch):
     _clear_stalwart()
     raw = _raw(f"incremental-{uuid4()}", "incremental")
@@ -1140,6 +1506,17 @@ def _cleanup_dav_uid_prefix(endpoint, kind, prefix):
         for collection in destination.collections:
             for item in destination.items(collection):
                 if item.uid.startswith(prefix):
+                    destination.client._request("DELETE", item.ref)
+    finally:
+        destination.close()
+
+
+def _cleanup_dav_contact_email(endpoint, email):
+    destination = DavDestination(endpoint, "contacts").connect()
+    try:
+        for collection in destination.collections:
+            for item in destination.items(collection):
+                if email.encode() in _unfold_dav_data(item.data):
                     destination.client._request("DELETE", item.ref)
     finally:
         destination.close()

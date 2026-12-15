@@ -79,6 +79,17 @@ def _fold_line(line):
     return "\r\n".join(physical)
 
 
+def add_vcard_photo(vcard, photo_bytes, content_type):
+    if not photo_bytes:
+        return vcard
+    media_type = _text(content_type).split(";", 1)[0].strip().lower() or "image/jpeg"
+    if not (media_type.startswith("image/") or media_type == "application/octet-stream"):
+        return vcard
+    photo_type = media_type.split("/", 1)[-1].upper() if media_type.startswith("image/") else "JPEG"
+    photo_line = f"PHOTO;ENCODING=b;TYPE={photo_type}:{base64.b64encode(photo_bytes).decode('ascii')}"
+    return vcard.replace("END:VCARD\r\n", f"{_fold_line(photo_line)}\r\nEND:VCARD\r\n")
+
+
 def contact_to_vcard(contact: dict) -> str:
     emails = contact.get("emailAddresses") or []
     first_email = next(
@@ -632,7 +643,7 @@ def _recurrence_rule(master):
         if day >= 29:
             rule["bysetpos"] = -1
     elif pattern_type == "relativemonthly":
-        days = [DAY_CODES[_text(day).casefold()] for day in pattern.get("daysOfWeek") or []]
+        days = _relative_days(pattern.get("daysOfWeek") or [])
         if days:
             rule["byday"] = days
         rule["bysetpos"] = RECURRENCE_INDEXES[_text(pattern.get("index")).casefold()]
@@ -644,7 +655,7 @@ def _recurrence_rule(master):
             rule["bysetpos"] = -1
     elif pattern_type == "relativeyearly":
         rule["bymonth"] = int(pattern.get("month"))
-        days = [DAY_CODES[_text(day).casefold()] for day in pattern.get("daysOfWeek") or []]
+        days = _relative_days(pattern.get("daysOfWeek") or [])
         if days:
             rule["byday"] = days
         rule["bysetpos"] = RECURRENCE_INDEXES[_text(pattern.get("index")).casefold()]
@@ -660,6 +671,25 @@ def _recurrence_rule(master):
             end_local = dt.datetime.combine(end_date, dt.time(23, 59, 59), tzinfo=rec_zone)
             rule["until"] = end_local.astimezone(dt.UTC)
     return rule
+
+
+def _relative_days(values):
+    grouped = {
+        "day": tuple(DAY_CODES[day] for day in DAY_CODES),
+        "weekday": ("MO", "TU", "WE", "TH", "FR"),
+        "weekend": ("SA", "SU"),
+        "weekendday": ("SA", "SU"),
+    }
+    days = []
+    for value in values:
+        day = _text(value).casefold()
+        if day in DAY_CODES:
+            days.append(DAY_CODES[day])
+        elif day in grouped:
+            days.extend(grouped[day])
+        else:
+            raise PermanentError(f"Unsupported recurrence weekday {value!r}.")
+    return days
 
 
 def _recurrence_zone(master):

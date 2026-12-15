@@ -10,8 +10,8 @@ KINDS = ("mail", "contacts", "calendars")
 MAIL_SOURCE_TYPES = ("imap", "gmail", "ews")
 MAIL_TWO_WAY_SOURCE_TYPES = ("imap", "gmail")
 MAIL_DEST_TYPES = ("imap", "jmap")
-CONTACTS_SOURCE_TYPES = ("carddav", "file", "graph")
-CALENDARS_SOURCE_TYPES = ("caldav", "file", "graph")
+CONTACTS_SOURCE_TYPES = ("carddav", "file", "graph", "ews")
+CALENDARS_SOURCE_TYPES = ("caldav", "file", "graph", "ews")
 
 
 def act_as_error(act_as: str, admin_mode: str = "", master_separator: str = "*") -> str | None:

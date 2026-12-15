@@ -1,7 +1,6 @@
 """Read-only Microsoft Graph contacts and calendar sources."""
 
 import logging
-from base64 import b64encode
 from urllib.parse import quote, unquote
 
 from emailsync.connectors.graph import GraphClient, GraphForbiddenError, GraphNotFoundError
@@ -11,7 +10,7 @@ from emailsync.dav.graph_attachments import (
 )
 from emailsync.dav.graph_convert import (
     GRAPH_ATTACHMENT_PREFIX,
-    _fold_line,
+    add_vcard_photo,
     contact_to_vcard,
     event_to_ics,
     graph_attachment_placeholders,
@@ -151,24 +150,7 @@ class GraphSource:
                     )
                     if photo is not None:
                         photo_bytes, content_type = photo
-                        media_type = str(content_type or "image/jpeg").split(";", 1)[0].strip().lower()
-                        if (
-                            not media_type
-                            or media_type.startswith("image/")
-                            or media_type == "application/octet-stream"
-                        ):
-                            photo_type = (
-                                media_type.split("/", 1)[-1].upper()
-                                if media_type.startswith("image/")
-                                else "JPEG"
-                            )
-                            photo_line = (
-                                f"PHOTO;ENCODING=b;TYPE={photo_type}:{b64encode(photo_bytes).decode('ascii')}"
-                            )
-                            vcard = vcard.replace(
-                                "END:VCARD\r\n",
-                                f"{_fold_line(photo_line)}\r\nEND:VCARD\r\n",
-                            )
+                        vcard = add_vcard_photo(vcard, photo_bytes, content_type)
                 decoded = list(_decode_objects(vcard, "contacts"))
                 for item in decoded:
                     item.ref = str(contact.get("id") or "")

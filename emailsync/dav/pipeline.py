@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from emailsync import db
 from emailsync.connectors.dav import DavClient
 from emailsync.dav.collections import collection_target
+from emailsync.dav.ews_source import EwsDavSource
 from emailsync.dav.graph_dest import GraphCalendarsDestination, GraphContactsDestination
 from emailsync.dav.graph_source import GraphSource
 from emailsync.dav.jmap_dest import JmapDavDestination
@@ -42,6 +43,13 @@ def _write_baseline(fingerprint, digest):
 def _make_source(endpoint, kind, options=None):
     if endpoint.type == "graph":
         return GraphSource(
+            endpoint,
+            kind,
+            graph_contact_photos=options.graph_contact_photos if options is not None else True,
+            graph_event_attachments=options.graph_event_attachments if options is not None else True,
+        )
+    if endpoint.type == "ews":
+        return EwsDavSource(
             endpoint,
             kind,
             graph_contact_photos=options.graph_contact_photos if options is not None else True,

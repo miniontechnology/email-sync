@@ -33,6 +33,7 @@ from emailsync.config import Settings, load_settings
 from emailsync.connectors.dav import DavClient
 from emailsync.crypto import SecretBox
 from emailsync.dav.collections import collection_rows
+from emailsync.dav.ews_source import EwsDavSource
 from emailsync.dav.graph_dest import GraphCalendarsDestination, GraphContactsDestination
 from emailsync.dav.graph_source import GraphSource
 from emailsync.dav.jmap_dest import JmapDavDestination
@@ -1616,6 +1617,13 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                     folders = [{"source": scope.name, "target": scope.name} for scope in source.scopes()]
                 finally:
                     source.close()
+            elif endpoint.type == "ews" and side == "source" and kind in ("contacts", "calendars"):
+                source = EwsDavSource(endpoint, kind)
+                try:
+                    source.connect()
+                    folders = [{"source": scope.name, "target": scope.name} for scope in source.scopes()]
+                finally:
+                    source.close()
             elif endpoint.type == "file":
                 source = DavSource(endpoint, kind)
                 scopes = source.scopes()
@@ -1797,10 +1805,22 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                     finally:
                         source.close()
 
+            elif source_endpoint.type == "ews":
+
+                def discover_source_collections():
+                    source = EwsDavSource(source_endpoint, kind)
+                    try:
+                        source.connect()
+                        return [scope.name for scope in source.scopes()]
+                    finally:
+                        source.close()
+
             else:
                 return {
                     **empty_response,
-                    "detail": ("Source must be CARDDAV/CALDAV, Microsoft 365 / Outlook or a file source."),
+                    "detail": (
+                        "Source must be CARDDAV/CALDAV, Microsoft 365 / Outlook, Exchange Web Services or a file source."
+                    ),
                 }
 
             names = await asyncio.to_thread(discover_source_collections)

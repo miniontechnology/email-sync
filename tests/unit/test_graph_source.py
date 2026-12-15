@@ -8,6 +8,7 @@ from emailsync import db
 from emailsync.connectors.graph import GraphClient
 from emailsync.dav.graph_convert import (
     GRAPH_ATTACHMENT_PREFIX,
+    add_vcard_photo,
     event_to_ics,
     graph_attachment_placeholders,
     ics_to_graph_event,
@@ -170,6 +171,15 @@ def test_graph_source_emits_contact_photo_as_folded_vcard():
         assert sum(request.url.path.endswith("/photo/$value") for request in requests) == 1
     finally:
         source.close()
+
+
+@pytest.mark.parametrize("content_type", [";", ""])
+def test_add_vcard_photo_defaults_blank_media_type_to_jpeg(content_type):
+    vcard = "BEGIN:VCARD\r\nVERSION:3.0\r\nEND:VCARD\r\n"
+
+    result = add_vcard_photo(vcard, b"photo bytes", content_type)
+
+    assert "PHOTO;ENCODING=b;TYPE=JPEG:cGhvdG8gYnl0ZXM=" in result
 
 
 def test_graph_source_skips_missing_contact_photos_and_honors_option():
