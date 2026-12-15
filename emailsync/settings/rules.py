@@ -671,6 +671,7 @@ def _sieve_actions(commands, log):
             trash = True
         elif name == "stop":
             stop = True
+            break
     if keep:
         archive = False
     return Actions(tuple(folders), archive, mark_read, star, trash, stop=stop)

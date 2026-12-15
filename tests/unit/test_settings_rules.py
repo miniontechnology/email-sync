@@ -393,7 +393,7 @@ def test_sieve_active_script_tests_and_actions_preserve_stop_for_expansion(caplo
         star=True,
         stop=True,
     )
-    assert rules[1].actions.trash is True
+    assert rules[1].actions.trash is False
     assert rules[1].actions.stop is True
     assert rules[1].test == Any((Not(Leaf("subject", "spam")), Leaf("body", "later")))
     expanded, expansion_skipped = expand_stop(rules, skipped)
@@ -406,6 +406,22 @@ def test_sieve_active_script_tests_and_actions_preserve_stop_for_expansion(caplo
         )
     )
     assert "Sieve stop is ignored" not in caplog.text
+
+
+def test_sieve_stop_terminates_action_processing():
+    rules, skipped = sieve_scripts_to_rules(
+        [
+            SieveScript(
+                "stop",
+                'if header :contains "subject" "x" { stop; discard; }',
+                True,
+            )
+        ]
+    )
+
+    assert skipped == []
+    assert rules[0].actions.stop is True
+    assert rules[0].actions.trash is False
 
 
 def test_sieve_translation_reports_inactive_managed_and_unsupported_rules():
