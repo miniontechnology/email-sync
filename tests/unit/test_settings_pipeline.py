@@ -62,6 +62,7 @@ class State:
     identities: list[dict] = field(default_factory=list)
     send_as: list[dict] = field(default_factory=list)
     operations: list[str] = field(default_factory=list)
+    outlook_rule_update_bodies: list[tuple[str, dict]] = field(default_factory=list)
     failures: dict = field(default_factory=dict)
     read_errors: dict = field(default_factory=dict)
     next_id: int = 1
@@ -132,6 +133,7 @@ class FakeSettingsClient:
         if self.state.outlook_rule_write_normalizer:
             updated = self.state.outlook_rule_write_normalizer(updated)
         self.state.outlook_rules[self.state.outlook_rules.index(item)] = deepcopy(updated)
+        self.state.outlook_rule_update_bodies.append((str(rule_id), deepcopy(body)))
         self.state.operations.append(f"outlook-rule:update:{rule_id}")
         return deepcopy(updated)
 
@@ -2525,6 +2527,102 @@ def test_outlook_rules_use_destination_sequence_and_dry_run_does_not_create_fold
     }
     assert dry_destination.operations == ["connect"]
     assert any("Would create" in message for _level, message in dry.logs)
+
+
+def _outlook_sequence_harness(tmp_path):
+    source = State(
+        outlook_rules=[
+            {
+                "id": "source-a",
+                "sequence": 1,
+                "displayName": "Rule A",
+                "isEnabled": True,
+                "conditions": {"subjectContains": ["a"]},
+                "actions": {"markAsRead": True},
+            },
+            {
+                "id": "source-b",
+                "sequence": 2,
+                "displayName": "Rule B",
+                "isEnabled": True,
+                "conditions": {"subjectContains": ["b"]},
+                "actions": {"markAsRead": True},
+            },
+        ]
+    )
+    destination = State(
+        outlook_rules=[
+            {
+                "id": "user-rule",
+                "sequence": 2,
+                "displayName": "User rule",
+                "isEnabled": True,
+                "conditions": {"subjectContains": ["user"]},
+                "actions": {"markAsRead": True},
+            }
+        ]
+    )
+    h = Harness(
+        tmp_path,
+        source_type="graph_settings",
+        dest_type="graph_settings",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+    assert h.run().status == "completed"
+    by_name = {rule["displayName"]: rule for rule in destination.outlook_rules}
+    by_name["Rule A"]["sequence"] = 1
+    by_name["User rule"]["sequence"] = 2
+    by_name["Rule B"]["sequence"] = 3
+    return h, source, destination
+
+
+def test_outlook_rules_reorder_sequence_slots_to_match_source_order(tmp_path):
+    h, source, destination = _outlook_sequence_harness(tmp_path)
+    source.outlook_rules[0]["sequence"] = 2
+    source.outlook_rules[1]["sequence"] = 1
+    h.logs.clear()
+
+    assert h.run().status == "completed"
+
+    by_name = {rule["displayName"]: rule for rule in destination.outlook_rules}
+    assert destination.outlook_rule_update_bodies == [
+        ("outlook-rule-2", {"sequence": 1}),
+        ("outlook-rule-1", {"sequence": 3}),
+    ]
+    assert [by_name[name]["sequence"] for name in ("Rule B", "User rule", "Rule A")] == [1, 2, 3]
+    assert [
+        message
+        for _level, message in h.logs
+        if message == "Reordered 2 Microsoft 365 rules to match the source order."
+    ] == ["Reordered 2 Microsoft 365 rules to match the source order."]
+
+
+def test_outlook_rules_already_in_source_order_are_not_patched(tmp_path):
+    h, _source, destination = _outlook_sequence_harness(tmp_path)
+    h.logs.clear()
+
+    assert h.run().status == "completed"
+
+    assert destination.outlook_rule_update_bodies == []
+    assert not any("Reordered" in message for _level, message in h.logs)
+
+
+def test_outlook_rule_reordering_excludes_edited_owned_rules(tmp_path):
+    h, source, destination = _outlook_sequence_harness(tmp_path)
+    source.outlook_rules[0]["sequence"] = 2
+    source.outlook_rules[1]["sequence"] = 1
+    by_name = {rule["displayName"]: rule for rule in destination.outlook_rules}
+    by_name["Rule A"]["conditions"] = {"subjectContains": ["edited"]}
+    h.logs.clear()
+
+    assert h.run().status == "completed"
+
+    by_name = {rule["displayName"]: rule for rule in destination.outlook_rules}
+    assert destination.outlook_rule_update_bodies == []
+    assert [by_name[name]["sequence"] for name in ("Rule A", "User rule", "Rule B")] == [1, 2, 3]
+    assert any("was edited" in message for _level, message in h.logs)
 
 
 def test_outlook_stop_rules_expand_for_gmail_and_remain_native_for_graph(tmp_path):

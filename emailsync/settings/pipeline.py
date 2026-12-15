@@ -1303,14 +1303,25 @@ class SettingsMigration:
                     self._ledger_rows.get(source_key, {}).get("dest_ref") or entry["name"],
                 )
 
+        def canonical_existing(rule):
+            if "_planned_canonical" in rule:
+                return rule["_planned_canonical"]
+            try:
+                ids_to_paths, _paths_to_ids = destination_folder_maps
+                return self._canonical_outlook_rule(outlook_rule_to_paths(rule, ids_to_paths))
+            except RuleTranslationError:
+                return None
+
         current_keys = set(processed_keys)
-        for source_key, source_rule, desired, _order, name in rules:
+        reorder_candidates = []
+        for source_key, source_rule, desired, source_order, name in rules:
             current_keys.add(source_key)
 
             def copy_rule(
                 source_rule=source_rule,
                 source_key=source_key,
                 desired=desired,
+                source_order=source_order,
                 name=name,
             ):
                 if destination_rule_error is not None:
@@ -1336,15 +1347,6 @@ class SettingsMigration:
                     self._mark_skipped(source_key, "owned destination Outlook rule was deleted")
                     return
 
-                def canonical_existing(rule):
-                    if "_planned_canonical" in rule:
-                        return rule["_planned_canonical"]
-                    try:
-                        ids_to_paths, _paths_to_ids = destination_folder_maps
-                        return self._canonical_outlook_rule(outlook_rule_to_paths(rule, ids_to_paths))
-                    except RuleTranslationError:
-                        return None
-
                 current_digest = None
                 stored_destination_digest = None
                 if old:
@@ -1365,6 +1367,7 @@ class SettingsMigration:
                                 match_key=self._gmail_match_key(desired_digest, current_digest),
                                 dest_ref=str(dest_ref),
                             )
+                            reorder_candidates.append((source_order, source_key, str(dest_ref)))
                             return
                     if owned and current_digest != stored_destination_digest:
                         self.log(
@@ -1383,6 +1386,8 @@ class SettingsMigration:
                             ),
                             dest_ref=str(dest_ref) if owned else None,
                         )
+                        if owned:
+                            reorder_candidates.append((source_order, source_key, str(dest_ref)))
                         return
 
                 if not owned:
@@ -1467,6 +1472,7 @@ class SettingsMigration:
                     self._gmail_match_key(desired_digest, saved_digest),
                     saved_id,
                 )
+                reorder_candidates.append((source_order, source_key, saved_id))
                 self.progress.update("copied")
 
             self._handle_item(
@@ -1477,6 +1483,59 @@ class SettingsMigration:
 
         if self.control.stopped or self.control.aborted:
             return
+        if not self.options.dry_run and len(reorder_candidates) > 1:
+            ids_to_paths, _paths_to_ids = destination_folder_maps
+            by_id = {str(rule.get("id")): rule for rule in destination_rules if rule.get("id") is not None}
+            ordered_rules = []
+            for source_order, source_key, dest_ref in reorder_candidates:
+                row = self._ledger_rows.get(source_key, {})
+                if not row.get("match_key") or str(row.get("dest_ref")) != dest_ref:
+                    continue
+                rule = by_id.get(dest_ref)
+                if rule is None:
+                    continue
+                canonical = canonical_existing(rule)
+                if canonical is None:
+                    continue
+                current_digest = self._outlook_rule_digest(canonical)
+                _source_digest, stored_destination_digest = self._split_gmail_match_key(row["match_key"])
+                if current_digest != stored_destination_digest:
+                    continue
+                try:
+                    sequence = int(rule.get("sequence"))
+                except (TypeError, ValueError):
+                    continue
+                ordered_rules.append((source_order, dest_ref, rule, sequence))
+
+            ordered_rules.sort(key=lambda item: item[0])
+            sequence_values = [item[3] for item in ordered_rules]
+            if any(left >= right for left, right in zip(sequence_values, sequence_values[1:], strict=False)):
+                changed = 0
+                for (_order, rule_id, rule, current_sequence), new_sequence in zip(
+                    ordered_rules,
+                    sorted(sequence_values),
+                    strict=True,
+                ):
+                    if current_sequence == new_sequence:
+                        continue
+                    response = self._retry(
+                        lambda rule_id=rule_id, new_sequence=new_sequence: destination.update_rule(
+                            rule_id,
+                            {"sequence": new_sequence},
+                        ),
+                        destination,
+                    )
+                    if response is None and (self.control.stopped or self.control.aborted):
+                        return
+                    if isinstance(response, dict):
+                        rule.update(response)
+                    rule["sequence"] = new_sequence
+                    changed += 1
+                if changed:
+                    self.log(
+                        "info",
+                        f"Reordered {changed} Microsoft 365 rules to match the source order.",
+                    )
         if direct:
             current_keys.update(source_key for source_key, _rule, _desired, _order, _name in rules)
             current_keys.update(source_key for source_key, _name, _reason in skipped)
