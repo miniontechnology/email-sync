@@ -308,6 +308,29 @@ def test_jmap_sieve_set_uploads_blob_and_activates_create_or_update(monkeypatch)
     assert all(using == (CORE, SIEVE) for _calls, using in requests)
 
 
+def test_jmap_sieve_update_accepts_null_acknowledgements(monkeypatch):
+    client = jmap_client()
+    responses = [
+        [["SieveScript/set", {"updated": {"old-id": None}}, "0"]],
+        [["SieveScript/set", {"updated": {"old-id": None}}, "0"]],
+    ]
+    requests = []
+    monkeypatch.setattr(
+        client,
+        "upload",
+        lambda _data, _content_type: "blob",
+    )
+    monkeypatch.setattr(
+        client,
+        "call",
+        lambda calls, using: requests.append((calls, using)) or responses.pop(0),
+    )
+
+    assert client.set_sieve_script("Old", "keep;", "old-id") == "old-id"
+    assert client.set_sieve_script("Old", "keep;", "old-id", activate=True) == "old-id"
+    assert requests[1][0][0][1]["onSuccessActivateScript"] == "old-id"
+
+
 def test_jmap_sieve_activate_and_deactivate_use_set_arguments(monkeypatch):
     client = jmap_client()
     requests = []
@@ -344,6 +367,53 @@ def test_jmap_sieve_activate_and_deactivate_use_set_arguments(monkeypatch):
         "onSuccessDeactivateScript": True,
     }
     assert all(using == (CORE, SIEVE) for _calls, using in requests)
+
+
+def test_jmap_sieve_activation_accepts_null_acknowledgement(monkeypatch):
+    client = jmap_client()
+    requests = []
+    monkeypatch.setattr(
+        client,
+        "call",
+        lambda calls, using: (
+            requests.append((calls, using))
+            or [["SieveScript/set", {"updated": {"script-id": None}}, "0"]]
+        ),
+    )
+
+    assert client.activate_sieve_script("script-id") is True
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize("confirmed_active", [True, False])
+def test_jmap_sieve_activation_confirms_inconclusive_acknowledgement(
+    monkeypatch, confirmed_active
+):
+    client = jmap_client()
+    requests = []
+
+    def call(calls, using):
+        requests.append((calls, using))
+        if len(requests) == 1:
+            return [["SieveScript/set", {"updated": {"script-id": {"isActive": False}}}, "0"]]
+        return [
+            [
+                "SieveScript/get",
+                {"list": [{"id": "script-id", "isActive": confirmed_active}]},
+                "1",
+            ]
+        ]
+
+    monkeypatch.setattr(client, "call", call)
+
+    if confirmed_active:
+        assert client.activate_sieve_script("script-id") is True
+    else:
+        with pytest.raises(PermanentError, match="did not activate"):
+            client.activate_sieve_script("script-id")
+    assert requests[1][0][0][0] == "SieveScript/get"
+    assert requests[1][0][0][1]["ids"] == ["script-id"]
+    assert requests[1][0][0][1]["properties"] == ["isActive"]
 
 
 def test_jmap_vacation_get_and_set_use_only_vacation_properties(monkeypatch):

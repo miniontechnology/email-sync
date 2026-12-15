@@ -291,9 +291,10 @@ class JmapClient:
             if error:
                 raise self._set_error("SieveScript/set", name, error)
         else:
-            updated = (result.get("updated") or {}).get(script_id)
-            if updated is not None:
-                if activate and not updated.get("isActive"):
+            updated = result.get("updated") or {}
+            if script_id in updated:
+                details = updated[script_id]
+                if activate and isinstance(details, dict) and details.get("isActive") is False:
                     raise PermanentError(f"JMAP did not activate Sieve script {name!r}")
                 return script_id
             error = (result.get("notUpdated") or {}).get(script_id)
@@ -314,13 +315,28 @@ class JmapClient:
             using=(CORE, SIEVE),
         )
         result = response[0][1]
-        error = (result.get("notUpdated") or {}).get(script_id)
-        if error:
-            raise self._set_error("SieveScript/set", script_id, error)
         updated = (result.get("updated") or {}).get(script_id)
-        if not updated or not updated.get("isActive"):
-            raise PermanentError(f"JMAP did not activate Sieve script {script_id!r}")
-        return True
+        if not (isinstance(updated, dict) and updated.get("isActive") is False):
+            if script_id in (result.get("updated") or {}):
+                return True
+        confirmation = self.call(
+            [
+                [
+                    "SieveScript/get",
+                    {
+                        "accountId": account_id,
+                        "ids": [script_id],
+                        "properties": ["isActive"],
+                    },
+                    "1",
+                ]
+            ],
+            using=(CORE, SIEVE),
+        )
+        scripts = confirmation[0][1].get("list", [])
+        if any(item.get("id") == script_id and item.get("isActive") is True for item in scripts):
+            return True
+        raise PermanentError(f"JMAP did not activate Sieve script {script_id!r}")
 
     def deactivate_sieve_script(self) -> bool:
         account_id = self._account_for(SIEVE)
