@@ -330,9 +330,9 @@ class OAuthService:
         )
         scopes = str(config.get("scopes") or "").split()
         if preset:
-            missing_scopes = [scope for scope in preset["scopes"].split() if scope not in scopes]
-            if missing_scopes:
-                scopes.extend(missing_scopes)
+            scope_set = set(scopes)
+            if any(scope_set == set(legacy.split()) for legacy in preset.get("legacy_scopes", [])):
+                scopes = preset["scopes"].split()
                 config["scopes"] = " ".join(scopes)
                 changed = True
         if not scopes:

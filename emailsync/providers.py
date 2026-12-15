@@ -13,6 +13,12 @@ PROVIDER_PRESETS = {
             "https://www.googleapis.com/auth/gmail.settings.basic "
             "https://www.googleapis.com/auth/carddav https://www.googleapis.com/auth/calendar"
         ),
+        "legacy_scopes": [
+            (
+                "openid email https://mail.google.com/ "
+                "https://www.googleapis.com/auth/carddav https://www.googleapis.com/auth/calendar"
+            )
+        ],
         "auth_params": {"access_type": "offline", "prompt": "consent"},
         "replace_username_on_sign_in": True,
         "client_secret_required": True,

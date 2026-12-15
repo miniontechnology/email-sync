@@ -140,15 +140,11 @@ def test_google_oauth_discovery_pkce_authorization_and_completion(tmp_path):
         store,
         secretbox,
         config=_google_config(
-            scopes="openid email https://mail.google.com/ https://custom.example/scope",
+            scopes=PROVIDER_PRESETS["google"]["legacy_scopes"][0],
             username="old-user@example.com",
         ),
         secrets={"client_secret": "desktop-secret"},
     )
-    old_scopes = "openid email https://mail.google.com/ https://custom.example/scope".split()
-    expected_scopes = old_scopes + [
-        scope for scope in PROVIDER_PRESETS["google"]["scopes"].split() if scope not in old_scopes
-    ]
     seen = []
 
     def handler(request):
@@ -190,11 +186,11 @@ def test_google_oauth_discovery_pkce_authorization_and_completion(tmp_path):
     )
     assert query["access_type"] == ["offline"]
     assert query["prompt"] == ["consent"]
-    assert query["scope"] == [" ".join(expected_scopes)]
+    assert query["scope"] == [PROVIDER_PRESETS["google"]["scopes"]]
     assert "https://www.googleapis.com/auth/gmail.settings.basic" in query["scope"][0].split()
     assert query["code_challenge_method"] == ["S256"]
     assert query["code_challenge"][0]
-    assert store.get_account(account_id)["config"]["scopes"] == " ".join(expected_scopes)
+    assert store.get_account(account_id)["config"]["scopes"] == PROVIDER_PRESETS["google"]["scopes"]
     assert [str(request.url) for request in seen] == [
         "https://accounts.google.com/.well-known/oauth-authorization-server",
         "https://accounts.google.com/.well-known/openid-configuration",
@@ -207,6 +203,43 @@ def test_google_oauth_discovery_pkce_authorization_and_completion(tmp_path):
     assert saved["config"]["username"] == "alice@gmail.com"
     assert secrets["access_token"] == "google-access"
     assert secrets["refresh_token"] == "google-refresh"
+
+
+@pytest.mark.parametrize(
+    ("saved_scopes", "expected_scopes"),
+    [
+        ("openid email https://mail.google.com/", "openid email https://mail.google.com/"),
+        (PROVIDER_PRESETS["google"]["scopes"], PROVIDER_PRESETS["google"]["scopes"]),
+    ],
+    ids=["custom-mail-only", "current-preset"],
+)
+def test_google_oauth_preserves_custom_and_current_scopes(tmp_path, saved_scopes, expected_scopes):
+    _settings, store, secretbox = _store(tmp_path)
+    account_id = _google_account(
+        store,
+        secretbox,
+        config=_google_config(scopes=saved_scopes),
+        secrets={"client_secret": "desktop-secret"},
+    )
+
+    def handler(request):
+        if request.url.path.endswith("oauth-authorization-server"):
+            return httpx.Response(404)
+        if request.url.path.endswith("openid-configuration"):
+            return httpx.Response(200, json=_google_metadata())
+        return httpx.Response(404)
+
+    service = OAuthService(
+        store,
+        secretbox,
+        redirect_uri="http://127.0.0.1:8080/oauth/callback",
+        transport=httpx.MockTransport(handler),
+    )
+    authorization_url = service.start(account_id)
+    query = parse_qs(urlsplit(authorization_url).query)
+
+    assert query["scope"] == [expected_scopes]
+    assert store.get_account(account_id)["config"]["scopes"] == saved_scopes
 
 
 def test_google_oauth_without_client_id_raises_actionable_error(tmp_path):
