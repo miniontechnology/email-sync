@@ -172,6 +172,10 @@ class SettingsMigration:
         return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
     @staticmethod
+    def _normalize_script(content):
+        return content.replace("\r\n", "\n").replace("\r", "\n").rstrip("\n")
+
+    @staticmethod
     def _vacation_payload(vacation):
         return {
             "isEnabled": bool(vacation.enabled),
@@ -328,7 +332,7 @@ class SettingsMigration:
 
     def _is_owned_script(self, item):
         script = item["script"]
-        digest = self._digest(script.content)
+        digest = self._digest(self._normalize_script(script.content))
         return any(
             row.get("dest_ref") == script.name and row.get("match_key") == digest
             for row in self._ledger_rows.values()
@@ -405,10 +409,15 @@ class SettingsMigration:
         target_name = prior_name or desired_name
         by_name = {item["script"].name: item for item in scripts}
         current = by_name.get(target_name)
-        digest = self._digest(content)
+        normalized_content = self._normalize_script(content)
+        digest = self._digest(normalized_content)
         owned = bool(prior_name and row.get("match_key"))
 
-        if owned and current and self._digest(current["script"].content) != row["match_key"]:
+        if (
+            owned
+            and current
+            and self._digest(self._normalize_script(current["script"].content)) != row["match_key"]
+        ):
             self.log(
                 "warning",
                 f"Destination Sieve script {target_name!r} was edited after this job copied it; "
@@ -417,7 +426,7 @@ class SettingsMigration:
             self._mark_skipped(source_key, "destination script was edited")
             return
 
-        if current and current["script"].content == content:
+        if current and self._normalize_script(current["script"].content) == normalized_content:
             self._maybe_activate(active, current, scripts, client, endpoint)
             self._mark_already(
                 source_key,
@@ -439,7 +448,12 @@ class SettingsMigration:
                 current = by_name.get(target_name)
                 row = self._ledger_rows.get(source_key, {})
                 owned = bool(row.get("dest_ref") == target_name and row.get("match_key"))
-                if owned and current and self._digest(current["script"].content) != row["match_key"]:
+                if (
+                    owned
+                    and current
+                    and self._digest(self._normalize_script(current["script"].content))
+                    != row["match_key"]
+                ):
                     self.log(
                         "warning",
                         f"Destination Sieve script {target_name!r} was edited after this job copied it; "
@@ -447,7 +461,7 @@ class SettingsMigration:
                     )
                     self._mark_skipped(source_key, "destination script was edited")
                     return
-                if current and current["script"].content == content:
+                if current and self._normalize_script(current["script"].content) == normalized_content:
                     self._maybe_activate(active, current, scripts, client, endpoint)
                     self._mark_already(
                         source_key,
@@ -582,7 +596,7 @@ class SettingsMigration:
         current = next((item for item in scripts if item["script"].name == name), None)
         if not name or not row.get("match_key") or not current:
             return None
-        if self._digest(current["script"].content) != row["match_key"]:
+        if self._digest(self._normalize_script(current["script"].content)) != row["match_key"]:
             self.log(
                 "warning",
                 f"Destination vacation script {name!r} was edited after this job copied it; "

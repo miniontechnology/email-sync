@@ -58,7 +58,11 @@ class FakeSettingsClient:
         return [
             {
                 "name": script["name"],
-                "content": script["content"],
+                "content": (
+                    "\n".join(script["content"].splitlines())
+                    if self.endpoint.type == "managesieve"
+                    else script["content"]
+                ),
                 "active": bool(script.get("active")),
             }
             for script in self.state.scripts
@@ -252,6 +256,27 @@ def test_scripts_copy_inactive_first_activate_last_and_rerun_already(tmp_path):
     assert h.run().status == "completed"
     assert h.task["copied"] == 0
     assert h.task["already"] == 2
+
+
+def test_manage_sieve_script_with_trailing_newline_is_already_on_rerun(tmp_path):
+    source = State(scripts=[{"name": "rules", "content": "keep;\n", "active": False}])
+    destination = State()
+    h = Harness(
+        tmp_path,
+        source_type="jmap",
+        dest_type="managesieve",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    assert destination.operations.count("put:rules") == 1
+
+    assert h.run().status == "completed"
+    assert h.task["already"] == 1
+    assert h.task["copied"] == 0
+    assert destination.operations.count("put:rules") == 1
 
 
 def test_generated_managed_script_is_skipped_for_jmap_vacation_sources(tmp_path):
@@ -766,6 +791,8 @@ def test_disabling_managesieve_vacation_deactivates_but_does_not_delete_script(t
     assert len(destination.scripts) == 1
     assert destination.scripts[0]["active"] is False
     assert "active:" in destination.operations[-1]
+    assert h.task["skipped"] == 0
+    assert not any("edited after this job copied it" in message for _, message in h.logs)
 
 
 def test_managesieve_vacation_with_unsupported_date_extensions_is_deactivated(tmp_path):
