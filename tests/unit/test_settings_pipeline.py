@@ -1,5 +1,6 @@
 from copy import deepcopy
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -40,6 +41,23 @@ class State:
             "restrictToDomain": False,
         }
     )
+    graph_vacation: dict = field(
+        default_factory=lambda: {
+            "status": "disabled",
+            "externalAudience": "all",
+            "internalReplyMessage": "",
+            "externalReplyMessage": "",
+        }
+    )
+    outlook_rules: list[dict] = field(default_factory=list)
+    outlook_folders: dict = field(
+        default_factory=lambda: {
+            "@inbox": "well-known-inbox",
+            "@archive": "well-known-archive",
+            "@trash": "well-known-trash",
+            "@junk": "well-known-junk",
+        }
+    )
     identities: list[dict] = field(default_factory=list)
     send_as: list[dict] = field(default_factory=list)
     operations: list[str] = field(default_factory=list)
@@ -48,10 +66,13 @@ class State:
     next_id: int = 1
     next_filter_id: int = 1
     next_label_id: int = 1
+    next_outlook_rule_id: int = 1
     on_put: object = None
     filter_write_normalizer: object = None
     gmail_vacation_write_normalizer: object = None
     gmail_signature_write_normalizer: object = None
+    outlook_rule_write_normalizer: object = None
+    graph_vacation_write_normalizer: object = None
 
 
 class FakeSettingsClient:
@@ -68,6 +89,68 @@ class FakeSettingsClient:
 
     def close(self):
         pass
+
+    def rules(self):
+        if error := self.state.read_errors.get("outlook-rules"):
+            raise error
+        return deepcopy(self.state.outlook_rules)
+
+    def folders(self):
+        if error := self.state.read_errors.get("outlook-folders"):
+            raise error
+        ids_to_paths = {str(folder_id): path for path, folder_id in self.state.outlook_folders.items()}
+        paths_to_ids = {
+            path.casefold(): str(folder_id) for path, folder_id in self.state.outlook_folders.items()
+        }
+        return ids_to_paths, paths_to_ids
+
+    def ensure_folder(self, path):
+        if path.casefold() not in {name.casefold() for name in self.state.outlook_folders}:
+            folder_id = f"outlook-folder-{len(self.state.outlook_folders)}"
+            self.state.outlook_folders[path] = folder_id
+            self.state.operations.append(f"outlook-folder:create:{path}")
+        return next(
+            folder_id
+            for name, folder_id in self.state.outlook_folders.items()
+            if name.casefold() == path.casefold()
+        )
+
+    def create_rule(self, body):
+        rule_id = f"outlook-rule-{self.state.next_outlook_rule_id}"
+        self.state.next_outlook_rule_id += 1
+        created = {"id": rule_id, **deepcopy(body)}
+        if self.state.outlook_rule_write_normalizer:
+            created = self.state.outlook_rule_write_normalizer(created)
+        self.state.outlook_rules.append(deepcopy(created))
+        self.state.operations.append(f"outlook-rule:create:{rule_id}")
+        return deepcopy(created)
+
+    def update_rule(self, rule_id, body):
+        item = next(rule for rule in self.state.outlook_rules if str(rule.get("id")) == str(rule_id))
+        updated = {**item, **deepcopy(body), "id": str(rule_id)}
+        if self.state.outlook_rule_write_normalizer:
+            updated = self.state.outlook_rule_write_normalizer(updated)
+        self.state.outlook_rules[self.state.outlook_rules.index(item)] = deepcopy(updated)
+        self.state.operations.append(f"outlook-rule:update:{rule_id}")
+        return deepcopy(updated)
+
+    def delete_rule(self, rule_id):
+        self.state.outlook_rules = [
+            rule for rule in self.state.outlook_rules if str(rule.get("id")) != str(rule_id)
+        ]
+        self.state.operations.append(f"outlook-rule:delete:{rule_id}")
+
+    def automatic_replies(self):
+        if error := self.state.read_errors.get("graph-vacation"):
+            raise error
+        return deepcopy(self.state.graph_vacation)
+
+    def set_automatic_replies(self, setting):
+        self.state.graph_vacation = deepcopy(setting)
+        if self.state.graph_vacation_write_normalizer:
+            self.state.graph_vacation = self.state.graph_vacation_write_normalizer(self.state.graph_vacation)
+        self.state.operations.append("graph-vacation:set")
+        return deepcopy(self.state.graph_vacation)
 
     def has_capability(self, capability):
         return capability.lower() in {value.lower() for value in self.state.capabilities}
@@ -257,6 +340,8 @@ class FakeSettingsClient:
 def endpoint(endpoint_type, username):
     if endpoint_type == "gmail_api":
         return Endpoint("gmail_api", account_id=1, username=username)
+    if endpoint_type == "graph_settings":
+        return Endpoint("graph_settings", account_id=1, username=username)
     if endpoint_type == "jmap":
         return Endpoint(
             "jmap",
@@ -2038,3 +2123,682 @@ def test_gmail_filter_orphan_is_retained_and_warned(tmp_path):
     assert h.run().status == "completed"
     assert destination.filters[0]["id"] == copied_id
     assert any("no longer exists" in message for _, message in h.logs)
+
+
+def test_sieve_rules_create_outlook_rule_and_use_saved_response_digest_on_rerun(tmp_path):
+    source = State(
+        scripts=[
+            {
+                "name": "rules",
+                "content": (
+                    'require ["fileinto"]; if header :contains "from" "alice@example.org" '
+                    '{ fileinto "Work"; }'
+                ),
+                "active": True,
+            }
+        ]
+    )
+    destination = State(
+        outlook_rule_write_normalizer=lambda rule: {
+            **rule,
+            "displayName": f"{rule['displayName']} (saved)",
+        }
+    )
+    h = Harness(
+        tmp_path,
+        source_type="managesieve",
+        dest_type="graph_settings",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    assert destination.outlook_rules[0]["actions"]["moveToFolder"] == next(
+        folder_id for path, folder_id in destination.outlook_folders.items() if path == "Work"
+    )
+    assert destination.outlook_rules[0]["displayName"].endswith("(saved)")
+    assert destination.operations.index("outlook-folder:create:Work") < destination.operations.index(
+        "outlook-rule:create:outlook-rule-1"
+    )
+    h.logs.clear()
+
+    assert h.run().status == "completed"
+    assert h.task["already"] == 1
+    assert h.task["copied"] == 0
+    assert destination.operations.count("outlook-rule:create:outlook-rule-1") == 1
+    assert not any("was edited" in message for _level, message in h.logs)
+
+
+def test_outlook_rule_updates_unchanged_owned_rule_and_protects_edits_or_deletions(tmp_path):
+    source = State(
+        scripts=[
+            {
+                "name": "rules",
+                "content": (
+                    'require ["fileinto"]; if header :contains "from" "alice@example.org" '
+                    '{ fileinto "Work"; }'
+                ),
+                "active": True,
+            }
+        ]
+    )
+    destination = State()
+    h = Harness(
+        tmp_path,
+        source_type="managesieve",
+        dest_type="graph_settings",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    rule_id = destination.outlook_rules[0]["id"]
+    source.scripts[0]["content"] = (
+        'require ["fileinto"]; if header :contains "from" "bob@example.org" { fileinto "Work"; }'
+    )
+    assert h.run().status == "completed"
+    assert destination.outlook_rules[0]["id"] == rule_id
+    assert destination.outlook_rules[0]["conditions"] == {"senderContains": ["bob@example.org"]}
+    assert destination.operations.count(f"outlook-rule:update:{rule_id}") == 1
+
+    source.scripts[0]["content"] = 'require ["fileinto"]; keep;'
+    h.logs.clear()
+    assert h.run().status == "completed"
+    assert destination.outlook_rules[0]["id"] == rule_id
+    assert any("no longer exists" in message for _level, message in h.logs)
+
+    destination.outlook_rules[0]["actions"]["markAsRead"] = True
+    source.scripts[0]["content"] = (
+        'require ["fileinto"]; if header :contains "from" "carol@example.org" { fileinto "Work"; }'
+    )
+    h.logs.clear()
+    assert h.run().status == "completed"
+    assert destination.operations.count(f"outlook-rule:update:{rule_id}") == 1
+    assert any("was edited" in message for _level, message in h.logs)
+
+    deleted_dir = tmp_path / "deleted-rule"
+    deleted_dir.mkdir()
+    deleted_source = State(
+        scripts=[
+            {
+                "name": "rules",
+                "content": (
+                    'require ["fileinto"]; if header :contains "from" "alice@example.org" '
+                    '{ fileinto "Work"; }'
+                ),
+                "active": True,
+            }
+        ]
+    )
+    deleted_destination = State()
+    deleted = Harness(
+        deleted_dir,
+        source_type="managesieve",
+        dest_type="graph_settings",
+        source_state=deleted_source,
+        dest_state=deleted_destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+    assert deleted.run().status == "completed"
+    deleted_destination.outlook_rules.clear()
+    deleted_source.scripts[0]["content"] = (
+        'require ["fileinto"]; if header :contains "from" "bob@example.org" { fileinto "Work"; }'
+    )
+    assert deleted.run().status == "completed"
+    assert deleted_destination.outlook_rules == []
+    assert deleted_destination.operations.count("outlook-rule:create:outlook-rule-1") == 1
+    assert any("was deleted" in message for _level, message in deleted.logs)
+
+
+def test_graph_to_graph_rule_copy_preserves_graph_fields_and_maps_folders(tmp_path):
+    source = State(
+        outlook_rules=[
+            {
+                "id": "source-rule",
+                "sequence": 7,
+                "displayName": "Disabled rule",
+                "isEnabled": False,
+                "conditions": {"subjectContains": ["notice"]},
+                "exceptions": {"fromAddresses": [{"emailAddress": {"address": "vip@example.org"}}]},
+                "actions": {
+                    "moveToFolder": "source-work",
+                    "copyToFolder": "source-projects",
+                    "assignCategories": ["Blue"],
+                },
+            },
+            {
+                "id": "forwarding-rule",
+                "sequence": 8,
+                "displayName": "Forwarding",
+                "isEnabled": True,
+                "conditions": {"subjectContains": ["notice"]},
+                "actions": {"forwardTo": [{"emailAddress": {"address": "other@example.org"}}]},
+            },
+            {
+                "id": "read-only-rule",
+                "sequence": 9,
+                "displayName": "Read only",
+                "isReadOnly": True,
+                "isEnabled": True,
+                "conditions": {},
+                "actions": {},
+            },
+        ],
+        outlook_folders={
+            "@inbox": "source-inbox",
+            "@archive": "source-archive",
+            "@trash": "source-trash",
+            "@junk": "source-junk",
+            "Work": "source-work",
+            "Projects": "source-projects",
+        },
+    )
+    destination = State()
+    h = Harness(
+        tmp_path,
+        source_type="graph_settings",
+        dest_type="graph_settings",
+        source_state=source,
+        dest_state=destination,
+        options=Options(
+            verify=False,
+            settings_vacation=False,
+            settings_signatures=False,
+            folder_map={"Work": "Mapped", "Projects": "Mapped Projects"},
+        ),
+    )
+
+    assert h.run().status == "completed"
+    assert len(destination.outlook_rules) == 1
+    copied = destination.outlook_rules[0]
+    assert copied["displayName"] == "Disabled rule"
+    assert copied["isEnabled"] is False
+    assert copied["conditions"] == {"subjectContains": ["notice"]}
+    assert copied["exceptions"] == {"fromAddresses": [{"emailAddress": {"address": "vip@example.org"}}]}
+    assert copied["actions"]["assignCategories"] == ["Blue"]
+    assert copied["actions"]["moveToFolder"] == next(
+        folder_id for path, folder_id in destination.outlook_folders.items() if path == "Mapped"
+    )
+    assert copied["actions"]["copyToFolder"] == next(
+        folder_id for path, folder_id in destination.outlook_folders.items() if path == "Mapped Projects"
+    )
+    assert "outlook-folder:create:Mapped" in destination.operations
+    assert any("forwarding actions are not copied" in message for _level, message in h.logs)
+    assert any("rule is read-only" in message for _level, message in h.logs)
+
+
+def test_unowned_equal_graph_rule_is_already_without_folder_creation(tmp_path):
+    source = State(
+        outlook_rules=[
+            {
+                "id": "source-rule",
+                "sequence": 1,
+                "displayName": "Same",
+                "isEnabled": True,
+                "conditions": {"senderContains": ["alice@example.org"]},
+                "exceptions": {},
+                "actions": {"copyToFolder": "source-projects"},
+            }
+        ],
+        outlook_folders={
+            "@inbox": "source-inbox",
+            "@archive": "source-archive",
+            "@trash": "source-trash",
+            "@junk": "source-junk",
+            "Projects": "source-projects",
+        },
+    )
+    destination = State(
+        outlook_rules=[
+            {
+                "id": "existing-rule",
+                "sequence": 4,
+                "displayName": "Same",
+                "isEnabled": True,
+                "conditions": {"senderContains": ["alice@example.org"]},
+                "exceptions": {},
+                "actions": {"copyToFolder": "dest-projects"},
+            }
+        ],
+        outlook_folders={
+            "@inbox": "dest-inbox",
+            "@archive": "dest-archive",
+            "@trash": "dest-trash",
+            "@junk": "dest-junk",
+            "Projects": "dest-projects",
+        },
+    )
+    h = Harness(
+        tmp_path,
+        source_type="graph_settings",
+        dest_type="graph_settings",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    assert h.task["already"] == 1
+    assert h.task["copied"] == 0
+    assert destination.operations == ["connect"]
+    assert len(destination.outlook_rules) == 1
+
+
+def test_outlook_rules_use_destination_sequence_and_dry_run_does_not_create_folders(tmp_path):
+    source = State(
+        scripts=[
+            {
+                "name": "rules",
+                "content": (
+                    'require ["fileinto"]; '
+                    'if header :contains "from" "first@example.org" { fileinto "First"; } '
+                    'if header :contains "from" "second@example.org" { fileinto "Second"; }'
+                ),
+                "active": True,
+            }
+        ]
+    )
+    destination = State(
+        outlook_rules=[
+            {
+                "id": "unrelated",
+                "sequence": 7,
+                "displayName": "Unrelated",
+                "isEnabled": True,
+                "conditions": {"subjectContains": ["other"]},
+                "actions": {"markAsRead": True},
+            }
+        ]
+    )
+    h = Harness(
+        tmp_path,
+        source_type="managesieve",
+        dest_type="graph_settings",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    assert [rule["sequence"] for rule in destination.outlook_rules] == [7, 8, 9]
+
+    dry_dir = tmp_path / "outlook-dry-run"
+    dry_dir.mkdir()
+    dry_destination = State()
+    dry = Harness(
+        dry_dir,
+        source_type="managesieve",
+        dest_type="graph_settings",
+        source_state=source,
+        dest_state=dry_destination,
+        options=Options(
+            verify=False,
+            dry_run=True,
+            settings_vacation=False,
+            settings_signatures=False,
+        ),
+    )
+    assert dry.run().status == "completed"
+    assert dry_destination.outlook_rules == []
+    assert dry_destination.outlook_folders == {
+        "@inbox": "well-known-inbox",
+        "@archive": "well-known-archive",
+        "@trash": "well-known-trash",
+        "@junk": "well-known-junk",
+    }
+    assert dry_destination.operations == ["connect"]
+    assert any("Would create" in message for _level, message in dry.logs)
+
+
+def test_outlook_stop_rules_expand_for_gmail_and_remain_native_for_graph(tmp_path):
+    outlook_source = State(
+        outlook_rules=[
+            {
+                "id": "stop",
+                "sequence": 1,
+                "displayName": "Stop",
+                "isEnabled": True,
+                "conditions": {"subjectContains": ["blocked"]},
+                "actions": {"markAsRead": True, "stopProcessingRules": True},
+            },
+            {
+                "id": "later",
+                "sequence": 2,
+                "displayName": "Later",
+                "isEnabled": True,
+                "conditions": {"subjectContains": ["later"]},
+                "actions": {"markAsRead": True},
+            },
+        ]
+    )
+    gmail_destination = State()
+    gmail = Harness(
+        tmp_path,
+        source_type="graph_settings",
+        dest_type="gmail_api",
+        source_state=outlook_source,
+        dest_state=gmail_destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+
+    assert gmail.run().status == "completed"
+    assert len(gmail_destination.filters) == 2
+    assert gmail_destination.filters[1]["criteria"]["query"] == "subject:(later) -subject:(blocked)"
+    assert "stopProcessingRules" not in gmail_destination.filters[0]["action"]
+
+    sieve_dir = tmp_path / "sieve-stop"
+    sieve_dir.mkdir()
+    sieve_source = State(
+        scripts=[
+            {
+                "name": "rules",
+                "content": (
+                    'if header :contains "from" "first@example.org" { stop; } '
+                    'if header :contains "from" "second@example.org" { keep; }'
+                ),
+                "active": True,
+            }
+        ]
+    )
+    graph_destination = State()
+    graph = Harness(
+        sieve_dir,
+        source_type="managesieve",
+        dest_type="graph_settings",
+        source_state=sieve_source,
+        dest_state=graph_destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+    assert graph.run().status == "completed"
+    assert len(graph_destination.outlook_rules) == 2
+    assert graph_destination.outlook_rules[0]["actions"]["stopProcessingRules"] is True
+
+    top_level_dir = tmp_path / "top-level-stop"
+    top_level_dir.mkdir()
+    top_level_source = State(
+        scripts=[
+            {
+                "name": "rules",
+                "content": (
+                    'require ["fileinto"]; stop; if header :contains "from" "unreachable@example.org" '
+                    '{ fileinto "Should Not Exist"; }'
+                ),
+                "active": True,
+            }
+        ]
+    )
+    top_level_destination = State()
+    top_level = Harness(
+        top_level_dir,
+        source_type="managesieve",
+        dest_type="graph_settings",
+        source_state=top_level_source,
+        dest_state=top_level_destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+    assert top_level.run().status == "completed"
+    assert top_level_destination.outlook_rules == []
+    assert any("unreachable after a stop rule" in message for _level, message in top_level.logs)
+
+
+def test_graph_vacation_uses_patch_response_and_protects_user_edits(tmp_path):
+    source = State(
+        graph_vacation={
+            "status": "alwaysEnabled",
+            "externalAudience": "contactsOnly",
+            "internalReplyMessage": " Internal reply ",
+            "externalReplyMessage": " External reply ",
+        }
+    )
+    destination = State(
+        graph_vacation_write_normalizer=lambda setting: {
+            **setting,
+            "internalReplyMessage": (setting.get("internalReplyMessage") or "").strip(),
+            "externalReplyMessage": (setting.get("externalReplyMessage") or "").strip(),
+        }
+    )
+    h = Harness(
+        tmp_path,
+        source_type="graph_settings",
+        dest_type="graph_settings",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_filters=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    assert destination.graph_vacation["internalReplyMessage"] == "Internal reply"
+    assert destination.graph_vacation["externalAudience"] == "contactsOnly"
+    h.logs.clear()
+    assert h.run().status == "completed"
+    assert h.task["already"] == 1
+    assert h.task["copied"] == 0
+    assert destination.operations.count("graph-vacation:set") == 1
+    assert not any("were edited" in message for _level, message in h.logs)
+
+    destination.graph_vacation["externalReplyMessage"] = "User-edited"
+    h.logs.clear()
+    assert h.run().status == "completed"
+    assert destination.operations.count("graph-vacation:set") == 1
+    assert any("were edited" in message for _level, message in h.logs)
+
+
+def test_graph_vacation_source_maps_audience_messages_and_utc_schedule():
+    logs = []
+    vacation = SettingsMigration._graph_vacation_from_record(
+        {
+            "status": "scheduled",
+            "externalAudience": "all",
+            "internalReplyMessage": "<p>Internal</p>",
+            "externalReplyMessage": "<p>External</p>",
+            "scheduledStartDateTime": {
+                "dateTime": "2025-01-01T00:00:00",
+                "timeZone": "America/Los_Angeles",
+            },
+            "scheduledEndDateTime": {
+                "dateTime": "2025-01-02T00:00:00",
+                "timeZone": "America/Los_Angeles",
+            },
+        },
+        lambda level, message: logs.append((level, message)),
+    )
+
+    assert vacation.enabled is True
+    assert vacation.html_body == "<p>External</p>"
+    assert vacation.from_date == "2025-01-01T08:00:00Z"
+    assert vacation.to_date == "2025-01-02T08:00:00Z"
+    assert vacation.restrict_to_contacts is False
+    assert vacation.restrict_to_domain is False
+    assert vacation.outlook == {
+        "internalReplyMessage": "<p>Internal</p>",
+        "externalReplyMessage": "<p>External</p>",
+        "externalAudience": "all",
+    }
+    assert logs == [
+        (
+            "warning",
+            "Microsoft 365 automatic replies use the external message for colleagues; "
+            "the internal and external messages differ.",
+        )
+    ]
+
+
+def test_graph_vacation_with_no_external_audience_uses_internal_message():
+    vacation = SettingsMigration._graph_vacation_from_record(
+        {
+            "status": "alwaysEnabled",
+            "externalAudience": "none",
+            "internalReplyMessage": "Internal",
+            "externalReplyMessage": "External",
+        },
+        lambda *_args: pytest.fail("unexpected audience warning"),
+    )
+
+    assert vacation.html_body == "Internal"
+    assert vacation.restrict_to_domain is True
+    assert vacation.restrict_to_contacts is False
+
+
+def test_graph_vacation_with_contacts_audience_sets_contact_restriction():
+    vacation = SettingsMigration._graph_vacation_from_record(
+        {
+            "status": "alwaysEnabled",
+            "externalAudience": "contactsOnly",
+            "internalReplyMessage": "Internal",
+            "externalReplyMessage": "External",
+        },
+        lambda *_args: None,
+    )
+
+    assert vacation.html_body == "External"
+    assert vacation.restrict_to_contacts is True
+    assert vacation.restrict_to_domain is False
+
+
+def test_vacation_to_graph_maps_text_domain_and_skips_contacts_only(tmp_path):
+    source = State(
+        gmail_vacation={
+            "enableAutoReply": True,
+            "responseSubject": "Away",
+            "responseBodyPlainText": "Back soon\nThanks",
+            "responseBodyHtml": "",
+            "restrictToDomain": True,
+        }
+    )
+    destination = State()
+    h = Harness(
+        tmp_path,
+        source_type="gmail_api",
+        dest_type="graph_settings",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_filters=False, settings_signatures=False),
+    )
+    assert h.run().status == "completed"
+    assert destination.graph_vacation == {
+        "status": "alwaysEnabled",
+        "externalAudience": "none",
+        "internalReplyMessage": "Back soon<br>Thanks",
+        "externalReplyMessage": "Back soon<br>Thanks",
+    }
+    assert any("do not support a subject" in message for _level, message in h.logs)
+
+    contacts_dir = tmp_path / "contacts-only"
+    contacts_dir.mkdir()
+    contacts_source = State(
+        gmail_vacation={
+            "enableAutoReply": True,
+            "responseBodyPlainText": "Private",
+            "restrictToContacts": True,
+        }
+    )
+    contacts_destination = State()
+    contacts = Harness(
+        contacts_dir,
+        source_type="gmail_api",
+        dest_type="graph_settings",
+        source_state=contacts_source,
+        dest_state=contacts_destination,
+        options=Options(verify=False, settings_filters=False, settings_signatures=False),
+    )
+    assert contacts.run().status == "completed"
+    assert contacts_destination.operations == ["connect"]
+    assert contacts.task["skipped"] == 1
+
+
+def test_vacation_to_graph_uses_now_for_missing_start_and_ten_years_for_missing_end(tmp_path):
+    source = State(
+        capabilities={VACATIONRESPONSE},
+        vacation={
+            "isEnabled": True,
+            "textBody": "Away",
+            "toDate": "2099-01-01T00:00:00Z",
+        },
+    )
+    destination = State()
+    h = Harness(
+        tmp_path,
+        source_type="jmap",
+        dest_type="graph_settings",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_filters=False, settings_signatures=False),
+    )
+    before = datetime.now(UTC).replace(microsecond=0) - timedelta(seconds=1)
+    assert h.run().status == "completed"
+    after = datetime.now(UTC).replace(microsecond=0) + timedelta(seconds=1)
+
+    assert destination.graph_vacation["status"] == "scheduled"
+    start = datetime.fromisoformat(destination.graph_vacation["scheduledStartDateTime"]["dateTime"]).replace(
+        tzinfo=UTC
+    )
+    end = datetime.fromisoformat(destination.graph_vacation["scheduledEndDateTime"]["dateTime"]).replace(
+        tzinfo=UTC
+    )
+    assert before <= start <= after
+    assert end == datetime(2099, 1, 1, tzinfo=UTC)
+    assert destination.graph_vacation["scheduledStartDateTime"]["timeZone"] == "UTC"
+    assert destination.graph_vacation["scheduledEndDateTime"]["timeZone"] == "UTC"
+
+    missing_end_dir = tmp_path / "missing-end"
+    missing_end_dir.mkdir()
+    missing_end_source = State(
+        capabilities={VACATIONRESPONSE},
+        vacation={
+            "isEnabled": True,
+            "textBody": "Away",
+            "fromDate": "2090-01-01T00:00:00Z",
+        },
+    )
+    missing_end_destination = State()
+    missing_end = Harness(
+        missing_end_dir,
+        source_type="jmap",
+        dest_type="graph_settings",
+        source_state=missing_end_source,
+        dest_state=missing_end_destination,
+        options=Options(verify=False, settings_filters=False, settings_signatures=False),
+    )
+    assert missing_end.run().status == "completed"
+    start = datetime.fromisoformat(
+        missing_end_destination.graph_vacation["scheduledStartDateTime"]["dateTime"]
+    ).replace(tzinfo=UTC)
+    end = datetime.fromisoformat(
+        missing_end_destination.graph_vacation["scheduledEndDateTime"]["dateTime"]
+    ).replace(tzinfo=UTC)
+    assert start == datetime(2090, 1, 1, tzinfo=UTC)
+    assert end == start + timedelta(days=3650)
+
+
+def test_past_graph_vacation_schedule_is_disabled_and_signatures_are_skipped_once(tmp_path):
+    source = State(
+        capabilities={VACATIONRESPONSE},
+        vacation={"isEnabled": True, "textBody": "Away", "toDate": "2000-01-01T00:00:00Z"},
+        identities=[
+            {
+                "id": "identity",
+                "email": "alice@example.org",
+                "textSignature": "Regards",
+            }
+        ],
+    )
+    destination = State()
+    h = Harness(
+        tmp_path,
+        source_type="jmap",
+        dest_type="graph_settings",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_filters=False, settings_signatures=True),
+    )
+
+    assert h.run().status == "completed"
+    assert destination.graph_vacation["status"] == "disabled"
+    assert destination.operations.count("graph-vacation:set") == 1
+    assert any("schedule has already ended" in message for _level, message in h.logs)
+    assert (
+        sum(message == "Microsoft 365 has no API for signatures; skipped." for _level, message in h.logs) == 1
+    )
+    assert not any("signature:" in operation for operation in destination.operations)
