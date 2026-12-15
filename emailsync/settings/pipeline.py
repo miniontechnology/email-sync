@@ -1353,6 +1353,23 @@ class SettingsMigration:
             except RuleTranslationError:
                 return None
 
+        def canonical_desired(rule):
+            canonical = deepcopy(rule)
+            actions = canonical.get("actions") or {}
+            ids_to_paths, paths_to_ids = destination_folder_maps
+            for field in ("moveToFolder", "copyToFolder"):
+                path = actions.get(field)
+                if not path:
+                    continue
+                folder_id = paths_to_ids.get(str(path).casefold())
+                if folder_id is None:
+                    continue
+                destination_path = ids_to_paths.get(str(folder_id))
+                if destination_path:
+                    actions[field] = destination_path
+            canonical["actions"] = actions
+            return canonical
+
         current_keys = set(processed_keys)
         reorder_candidates = []
         for source_key, source_rule, desired, source_order, name in rules:
@@ -1371,7 +1388,8 @@ class SettingsMigration:
                     self._raise(destination_folder_error)
 
                 desired = self._outlook_rule_body(desired)
-                desired_digest = self._outlook_rule_digest(desired)
+                digest_desired = canonical_desired(desired)
+                desired_digest = self._outlook_rule_digest(digest_desired)
                 row = self._ledger_rows.get(source_key, {})
                 dest_ref = row.get("dest_ref")
                 owned = bool(dest_ref and row.get("match_key"))
@@ -1468,7 +1486,7 @@ class SettingsMigration:
                     planned = {
                         "id": str(dest_ref) if updating else None,
                         "sequence": sequence,
-                        "_planned_canonical": self._canonical_outlook_rule(desired),
+                        "_planned_canonical": self._canonical_outlook_rule(digest_desired),
                     }
                     if updating:
                         destination_rules[destination_rules.index(old)] = planned

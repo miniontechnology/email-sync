@@ -2776,6 +2776,98 @@ def test_unowned_equal_graph_rule_is_already_without_folder_creation(tmp_path):
     assert len(destination.outlook_rules) == 1
 
 
+@pytest.mark.parametrize("dest_type", ("graph_settings", "ews_settings"))
+def test_unowned_archive_rule_matches_destination_alias_without_creating_another(tmp_path, dest_type):
+    source = State(
+        outlook_rules=[
+            {
+                "id": "source-rule",
+                "sequence": 1,
+                "displayName": "Archive rule",
+                "isEnabled": True,
+                "conditions": {"senderContains": ["alice@example.org"]},
+                "exceptions": {},
+                "actions": {"moveToFolder": "source-archive"},
+            }
+        ],
+        outlook_folders={"Archive": "source-archive"},
+    )
+    destination = State(
+        outlook_rules=[
+            {
+                "id": "existing-rule",
+                "sequence": 1,
+                "displayName": "Archive rule",
+                "isEnabled": True,
+                "conditions": {"senderContains": ["alice@example.org"]},
+                "exceptions": {},
+                "actions": {"moveToFolder": "dest-archive"},
+            }
+        ],
+        outlook_folders={"Archive": "dest-archive", "@archive": "dest-archive"},
+    )
+    h = Harness(
+        tmp_path,
+        source_type="graph_settings",
+        dest_type=dest_type,
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    assert h.task["already"] == 1
+    assert h.task["copied"] == 0
+    assert len(destination.outlook_rules) == 1
+    assert not any(operation.startswith("outlook-rule:create:") for operation in destination.operations)
+
+
+@pytest.mark.parametrize("dest_type", ("graph_settings", "ews_settings"))
+def test_owned_archive_rule_is_already_after_source_path_changes_to_physical_name(tmp_path, dest_type):
+    source = State(
+        outlook_rules=[
+            {
+                "id": "source-rule",
+                "sequence": 1,
+                "displayName": "Archive rule",
+                "isEnabled": True,
+                "conditions": {"senderContains": ["alice@example.org"]},
+                "exceptions": {},
+                "actions": {"moveToFolder": "source-archive"},
+            }
+        ],
+        outlook_folders={"@archive": "source-archive"},
+    )
+    destination = State(outlook_folders={"Archive": "dest-archive", "@archive": "dest-archive"})
+    h = Harness(
+        tmp_path,
+        source_type="graph_settings",
+        dest_type=dest_type,
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    source.outlook_folders = {"Archive": "source-archive"}
+
+    assert h.run().status == "completed"
+    assert h.task["already"] == 1
+    assert h.task["copied"] == 0
+    assert len(destination.outlook_rules) == 1
+    assert (
+        len(
+            [
+                operation
+                for operation in destination.operations
+                if operation.startswith("outlook-rule:create:")
+            ]
+        )
+        == 1
+    )
+    assert destination.outlook_rule_update_bodies == []
+
+
 def test_outlook_rules_use_destination_sequence_and_dry_run_does_not_create_folders(tmp_path):
     source = State(
         scripts=[
