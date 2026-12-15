@@ -236,15 +236,12 @@ class JobConfig:
         allowed = {
             "mail": (MAIL_SOURCE_TYPES + ("mbox",), MAIL_DEST_TYPES),
             "contacts": (CONTACTS_SOURCE_TYPES, ("carddav", "jmap", "graph")),
-            "calendars": (CALENDARS_SOURCE_TYPES, ("caldav", "jmap")),
+            "calendars": (CALENDARS_SOURCE_TYPES, ("caldav", "jmap", "graph")),
         }
         for kind in KINDS:
             for side, idx in (("source", 0), ("dest", 1)):
                 ep = self.endpoints[kind][side]
                 if ep is None:
-                    continue
-                if kind == "calendars" and side == "dest" and ep.type == "graph":
-                    errors.append("Microsoft 365 / Outlook as a calendar destination isn't supported yet.")
                     continue
                 if ep.act_as and not ep.account_id:
                     if error := act_as_error(ep.act_as):
@@ -260,9 +257,14 @@ class JobConfig:
                         "Microsoft 365 / Outlook contacts and calendars need a saved "
                         "Microsoft 365 / Outlook account."
                     )
-                if ep.type == "graph" and side == "dest" and kind == "contacts" and not ep.account_id:
+                if (
+                    ep.type == "graph"
+                    and side == "dest"
+                    and kind in ("contacts", "calendars")
+                    and not ep.account_id
+                ):
                     errors.append(
-                        "Microsoft 365 / Outlook contacts destination needs a saved "
+                        f"Microsoft 365 / Outlook {kind} destination needs a saved "
                         "Microsoft 365 / Outlook account."
                     )
                 label = f"{kind.capitalize()} {side}"

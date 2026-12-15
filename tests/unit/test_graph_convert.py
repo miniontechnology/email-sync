@@ -3,8 +3,9 @@ import datetime as dt
 import pytest
 from icalendar import Calendar
 
-from emailsync.dav.graph_convert import contact_to_vcard, event_to_ics
+from emailsync.dav.graph_convert import contact_to_vcard, event_to_ics, ics_to_graph_event
 from emailsync.dav.source import _decode_objects
+from emailsync.errors import PermanentError
 
 try:
     from dateutil.rrule import rrulestr
@@ -37,6 +38,11 @@ def _rrule_parts(text):
     unfolded = text.replace("\r\n ", "")
     line = next(line for line in unfolded.splitlines() if line.startswith("RRULE:"))
     return dict(part.split("=", 1) for part in line.removeprefix("RRULE:").split(";"))
+
+
+def _ics_event(*lines):
+    content = ["BEGIN:VCALENDAR", "VERSION:2.0", "BEGIN:VEVENT", "UID:test-uid", *lines, "END:VEVENT"]
+    return ("\r\n".join([*content, "END:VCALENDAR", ""])).encode()
 
 
 def test_contact_to_vcard_maps_all_fields_and_escapes_text():
@@ -235,9 +241,8 @@ def test_all_day_events_keep_graph_dates_and_exclusive_end():
                 "type": "weekly",
                 "interval": 1,
                 "daysOfWeek": ["monday", "wednesday"],
-                "firstDayOfWeek": "sunday",
             },
-            "FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,WE;WKST=SU",
+            "FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,WE",
         ),
         (
             {"type": "absoluteMonthly", "interval": 1, "dayOfMonth": 15},
@@ -382,7 +387,12 @@ def test_recurrence_count_timed_until_all_day_until_and_no_end():
 def test_moved_exception_and_cancelled_occurrences_are_converted():
     master = _event(
         recurrence={
-            "pattern": {"type": "weekly", "interval": 1, "daysOfWeek": ["monday"]},
+            "pattern": {
+                "type": "weekly",
+                "interval": 1,
+                "daysOfWeek": ["monday"],
+                "firstDayOfWeek": "sunday",
+            },
             "range": {"type": "noEnd"},
         }
     )
@@ -543,3 +553,582 @@ def test_event_is_deterministic_and_decodes_once_with_graph_uid():
     decoded = list(_decode_objects(first, "calendars"))
     assert len(decoded) == 1
     assert decoded[0].uid == "event-uid"
+
+
+@pytest.mark.parametrize(
+    ("lines", "expected_start", "expected_end", "expected_timezone"),
+    [
+        (
+            (
+                "DTSTART;TZID=America/New_York:20241101T090000",
+                "DTEND;TZID=America/New_York:20241101T100000",
+            ),
+            "2024-11-01T09:00:00",
+            "2024-11-01T10:00:00",
+            "Eastern Standard Time",
+        ),
+        (
+            ("DTSTART:20240701T160000Z", "DTEND:20240701T170000Z"),
+            "2024-07-01T16:00:00",
+            "2024-07-01T17:00:00",
+            "UTC",
+        ),
+        (
+            ("DTSTART:20240701T090000", "DTEND:20240701T100000"),
+            "2024-07-01T09:00:00",
+            "2024-07-01T10:00:00",
+            "UTC",
+        ),
+        (
+            (
+                "DTSTART;TZID=Eastern Standard Time:20240701T090000",
+                "DTEND;TZID=Eastern Standard Time:20240701T100000",
+            ),
+            "2024-07-01T09:00:00",
+            "2024-07-01T10:00:00",
+            "Eastern Standard Time",
+        ),
+    ],
+)
+def test_ics_to_graph_event_maps_timed_timezones(lines, expected_start, expected_end, expected_timezone):
+    body, overrides, exdates = ics_to_graph_event(_ics_event(*lines))
+
+    assert body["start"] == {"dateTime": expected_start, "timeZone": expected_timezone}
+    assert body["end"] == {"dateTime": expected_end, "timeZone": expected_timezone}
+    assert body["isAllDay"] is False
+    assert overrides == []
+    assert exdates == []
+
+
+def test_ics_to_graph_event_keeps_fall_back_fold_one_end_in_utc():
+    body, _, _ = ics_to_graph_event(
+        _ics_event(
+            "DTSTART;TZID=America/New_York:20261101T003000",
+            "DTEND:20261101T063000Z",
+        )
+    )
+
+    assert body["start"] == {"dateTime": "2026-11-01T00:30:00", "timeZone": "Eastern Standard Time"}
+    assert body["end"] == {"dateTime": "2026-11-01T06:30:00", "timeZone": "UTC"}
+
+
+def test_ics_to_graph_event_uses_utc_for_unmapped_timezone():
+    body, _, _ = ics_to_graph_event(
+        _ics_event(
+            "DTSTART;TZID=Etc/GMT+5:20240701T090000",
+            "DTEND;TZID=Etc/GMT+5:20240701T100000",
+        )
+    )
+
+    assert body["start"] == {"dateTime": "2024-07-01T14:00:00", "timeZone": "UTC"}
+    assert body["end"] == {"dateTime": "2024-07-01T15:00:00", "timeZone": "UTC"}
+
+
+def test_ics_to_graph_event_maps_all_day_and_duration():
+    implicit_end, _, _ = ics_to_graph_event(_ics_event("DTSTART;VALUE=DATE:20241001"))
+    explicit_end, _, _ = ics_to_graph_event(
+        _ics_event("DTSTART;VALUE=DATE:20241001", "DTEND;VALUE=DATE:20241004")
+    )
+    duration_end, _, _ = ics_to_graph_event(_ics_event("DTSTART;VALUE=DATE:20241001", "DURATION:P2D"))
+    timed_duration, _, _ = ics_to_graph_event(
+        _ics_event(
+            "DTSTART;TZID=America/New_York:20241001T090000",
+            "DURATION:PT45M",
+        )
+    )
+
+    assert implicit_end["start"] == {"dateTime": "2024-10-01T00:00:00", "timeZone": "UTC"}
+    assert implicit_end["end"] == {"dateTime": "2024-10-02T00:00:00", "timeZone": "UTC"}
+    assert explicit_end["end"] == {"dateTime": "2024-10-04T00:00:00", "timeZone": "UTC"}
+    assert duration_end["end"] == {"dateTime": "2024-10-03T00:00:00", "timeZone": "UTC"}
+    assert implicit_end["isAllDay"] is True
+    assert timed_duration["end"] == {
+        "dateTime": "2024-10-01T09:45:00",
+        "timeZone": "Eastern Standard Time",
+    }
+
+
+def test_ics_to_graph_event_maps_cancelled_details_and_reminders():
+    body, _, _ = ics_to_graph_event(
+        _ics_event(
+            "DTSTART:20240701T160000Z",
+            "DTEND:20240701T170000Z",
+            "SUMMARY:Planning",
+            "STATUS:CANCELLED",
+            "DESCRIPTION:Agenda",
+            "ORGANIZER;CN=Jane Doe:mailto:jane@example.test",
+            "ATTENDEE;CN=Bob Smith;PARTSTAT=ACCEPTED:mailto:bob@example.test",
+            "ATTENDEE;CN=Room;PARTSTAT=NEEDS-ACTION:mailto:room@example.test",
+            "TRANSP:TRANSPARENT",
+            "CLASS:CONFIDENTIAL",
+            "CATEGORIES:Planning,Internal",
+            "BEGIN:VALARM",
+            "ACTION:DISPLAY",
+            "DESCRIPTION:Reminder",
+            "TRIGGER:-PT30M",
+            "END:VALARM",
+        )
+    )
+
+    assert body["subject"] == "Canceled: Planning"
+    assert body["body"] == {
+        "contentType": "text",
+        "content": (
+            "Agenda\n\nOrganizer: Jane Doe <jane@example.test>\n"
+            "Attendees: Bob Smith <bob@example.test> (accepted), "
+            "Room <room@example.test> (needs-action)"
+        ),
+    }
+    assert "attendees" not in body
+    assert body["showAs"] == "free"
+    assert body["sensitivity"] == "confidential"
+    assert body["categories"] == ["Planning", "Internal"]
+    assert body["isReminderOn"] is True
+    assert body["reminderMinutesBeforeStart"] == 30
+
+
+@pytest.mark.parametrize(
+    ("start", "rrule", "expected_pattern", "expected_range"),
+    [
+        (
+            "DTSTART:20240131T090000Z",
+            "RRULE:FREQ=DAILY;INTERVAL=2",
+            {"type": "daily", "interval": 2},
+            {"type": "noEnd", "startDate": "2024-01-31", "recurrenceTimeZone": "UTC"},
+        ),
+        (
+            "DTSTART:20240131T090000Z",
+            "RRULE:FREQ=DAILY;BYDAY=MO,WE",
+            {
+                "type": "weekly",
+                "interval": 1,
+                "daysOfWeek": ["monday", "wednesday"],
+                "firstDayOfWeek": "monday",
+            },
+            {"type": "noEnd", "startDate": "2024-01-31", "recurrenceTimeZone": "UTC"},
+        ),
+        (
+            "DTSTART:20240105T090000Z",
+            "RRULE:FREQ=WEEKLY;INTERVAL=2",
+            {
+                "type": "weekly",
+                "interval": 2,
+                "daysOfWeek": ["friday"],
+                "firstDayOfWeek": "monday",
+            },
+            {"type": "noEnd", "startDate": "2024-01-05", "recurrenceTimeZone": "UTC"},
+        ),
+        (
+            "DTSTART:20240107T090000Z",
+            "RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=SU,MO",
+            {
+                "type": "weekly",
+                "interval": 2,
+                "daysOfWeek": ["sunday", "monday"],
+                "firstDayOfWeek": "monday",
+            },
+            {"type": "noEnd", "startDate": "2024-01-07", "recurrenceTimeZone": "UTC"},
+        ),
+        (
+            "DTSTART:20240101T090000Z",
+            "RRULE:FREQ=WEEKLY;BYDAY=MO,WE;WKST=MO",
+            {
+                "type": "weekly",
+                "interval": 1,
+                "daysOfWeek": ["monday", "wednesday"],
+                "firstDayOfWeek": "monday",
+            },
+            {"type": "noEnd", "startDate": "2024-01-01", "recurrenceTimeZone": "UTC"},
+        ),
+        (
+            "DTSTART:20240115T090000Z",
+            "RRULE:FREQ=MONTHLY;BYMONTHDAY=15",
+            {"type": "absoluteMonthly", "interval": 1, "dayOfMonth": 15},
+            {"type": "noEnd", "startDate": "2024-01-15", "recurrenceTimeZone": "UTC"},
+        ),
+        (
+            "DTSTART:20240131T090000Z",
+            "RRULE:FREQ=MONTHLY",
+            {"type": "absoluteMonthly", "interval": 1, "dayOfMonth": 31},
+            {"type": "noEnd", "startDate": "2024-01-31", "recurrenceTimeZone": "UTC"},
+        ),
+        (
+            "DTSTART:20240131T090000Z",
+            "RRULE:FREQ=MONTHLY;BYMONTHDAY=28,29,30,31;BYSETPOS=-1",
+            {"type": "absoluteMonthly", "interval": 1, "dayOfMonth": 31},
+            {"type": "noEnd", "startDate": "2024-01-31", "recurrenceTimeZone": "UTC"},
+        ),
+        (
+            "DTSTART:20240126T090000Z",
+            "RRULE:FREQ=MONTHLY;BYDAY=-1FR",
+            {
+                "type": "relativeMonthly",
+                "interval": 1,
+                "daysOfWeek": ["friday"],
+                "index": "last",
+            },
+            {"type": "noEnd", "startDate": "2024-01-26", "recurrenceTimeZone": "UTC"},
+        ),
+        (
+            "DTSTART:20240101T090000Z",
+            "RRULE:FREQ=MONTHLY;BYDAY=MO,WE;BYSETPOS=2",
+            {
+                "type": "relativeMonthly",
+                "interval": 1,
+                "daysOfWeek": ["monday", "wednesday"],
+                "index": "second",
+            },
+            {"type": "noEnd", "startDate": "2024-01-01", "recurrenceTimeZone": "UTC"},
+        ),
+        (
+            "DTSTART:20240512T090000Z",
+            "RRULE:FREQ=YEARLY;BYMONTH=6;BYMONTHDAY=12",
+            {"type": "absoluteYearly", "interval": 1, "dayOfMonth": 12, "month": 6},
+            {"type": "noEnd", "startDate": "2024-05-12", "recurrenceTimeZone": "UTC"},
+        ),
+        (
+            "DTSTART:20240512T090000Z",
+            "RRULE:FREQ=YEARLY;BYMONTH=5;BYDAY=MO;BYSETPOS=-1",
+            {
+                "type": "relativeYearly",
+                "interval": 1,
+                "daysOfWeek": ["monday"],
+                "index": "last",
+                "month": 5,
+            },
+            {"type": "noEnd", "startDate": "2024-05-12", "recurrenceTimeZone": "UTC"},
+        ),
+        (
+            "DTSTART:20240701T090000Z",
+            "RRULE:FREQ=DAILY;COUNT=5",
+            {"type": "daily", "interval": 1},
+            {
+                "type": "numbered",
+                "startDate": "2024-07-01",
+                "recurrenceTimeZone": "UTC",
+                "numberOfOccurrences": 5,
+            },
+        ),
+        (
+            "DTSTART;TZID=America/New_York:20240701T090000",
+            "RRULE:FREQ=WEEKLY;UNTIL=20241201T000000Z",
+            {
+                "type": "weekly",
+                "interval": 1,
+                "daysOfWeek": ["monday"],
+                "firstDayOfWeek": "monday",
+            },
+            {
+                "type": "endDate",
+                "startDate": "2024-07-01",
+                "recurrenceTimeZone": "Eastern Standard Time",
+                "endDate": "2024-11-30",
+            },
+        ),
+        (
+            "DTSTART;VALUE=DATE:20240101",
+            "RRULE:FREQ=DAILY;UNTIL=20241231",
+            {"type": "daily", "interval": 1},
+            {
+                "type": "endDate",
+                "startDate": "2024-01-01",
+                "recurrenceTimeZone": "UTC",
+                "endDate": "2024-12-31",
+            },
+        ),
+    ],
+)
+def test_ics_to_graph_event_maps_supported_recurrences(start, rrule, expected_pattern, expected_range):
+    body, _, _ = ics_to_graph_event(_ics_event(start, rrule))
+
+    assert body["recurrence"] == {"pattern": expected_pattern, "range": expected_range}
+
+
+@pytest.mark.parametrize(
+    ("until", "expected_end"),
+    (("20270105T140000Z", "2027-01-04"), ("20270105T160000Z", "2027-01-05")),
+)
+def test_ics_to_graph_event_adjusts_timed_until_to_occurrence_start(until, expected_end):
+    body, _, _ = ics_to_graph_event(
+        _ics_event(
+            "DTSTART;TZID=America/New_York:20270104T100000",
+            f"RRULE:FREQ=DAILY;UNTIL={until}",
+        )
+    )
+
+    assert body["recurrence"]["range"]["endDate"] == expected_end
+
+
+@pytest.mark.parametrize("rrule", ("FREQ=YEARLY;BYDAY=MO;BYSETPOS=-1", "FREQ=YEARLY;BYMONTHDAY=15"))
+def test_ics_to_graph_event_rejects_yearly_constraints_without_by_month(rrule):
+    with pytest.raises(PermanentError, match="Outlook can't represent this repeat rule"):
+        ics_to_graph_event(_ics_event("DTSTART:20240512T090000Z", f"RRULE:{rrule}"))
+
+
+def test_ics_to_graph_event_unconstrained_yearly_uses_dtstart_month_and_day():
+    body, _, _ = ics_to_graph_event(_ics_event("DTSTART:20240512T090000Z", "RRULE:FREQ=YEARLY"))
+
+    assert body["recurrence"]["pattern"] == {
+        "type": "absoluteYearly",
+        "interval": 1,
+        "dayOfMonth": 12,
+        "month": 5,
+    }
+
+
+@pytest.mark.parametrize(
+    ("frequency", "month_clause", "start", "month"),
+    (
+        ("MONTHLY", "", "DTSTART:20240115T090000Z", None),
+        ("YEARLY", ";BYMONTH=6", "DTSTART:20240115T090000Z", 6),
+    ),
+)
+@pytest.mark.parametrize("day", (29, 30, 31))
+def test_ics_to_graph_event_accepts_clamped_month_end_rules(frequency, month_clause, start, month, day):
+    monthdays = ",".join(str(value) for value in range(28, day + 1))
+    body, _, _ = ics_to_graph_event(
+        _ics_event(start, f"RRULE:FREQ={frequency}{month_clause};BYMONTHDAY={monthdays};BYSETPOS=-1")
+    )
+    pattern = {
+        "type": "absoluteYearly" if frequency == "YEARLY" else "absoluteMonthly",
+        "interval": 1,
+        "dayOfMonth": day,
+    }
+    if month is not None:
+        pattern["month"] = month
+
+    assert body["recurrence"]["pattern"] == pattern
+
+
+@pytest.mark.parametrize(
+    ("frequency", "month_clause", "start", "month"),
+    (
+        ("MONTHLY", "", "DTSTART:20240115T090000Z", None),
+        ("YEARLY", ";BYMONTH=6", "DTSTART:20240115T090000Z", 6),
+    ),
+)
+@pytest.mark.parametrize("day", (29, 30, 31))
+def test_ics_to_graph_event_warns_when_short_month_rule_moves_later(
+    caplog,
+    frequency,
+    month_clause,
+    start,
+    month,
+    day,
+):
+    with caplog.at_level("WARNING"):
+        body, _, _ = ics_to_graph_event(
+            _ics_event(start, f"RRULE:FREQ={frequency}{month_clause};BYMONTHDAY={day}")
+        )
+    pattern = {
+        "type": "absoluteYearly" if frequency == "YEARLY" else "absoluteMonthly",
+        "interval": 1,
+        "dayOfMonth": day,
+    }
+    if month is not None:
+        pattern["month"] = month
+
+    assert body["recurrence"]["pattern"] == pattern
+    assert sum("last day of shorter months" in record.message for record in caplog.records) == 1
+
+
+@pytest.mark.parametrize(
+    "rrule",
+    [
+        "FREQ=HOURLY",
+        "FREQ=MINUTELY",
+        "FREQ=SECONDLY",
+        "FREQ=YEARLY;BYWEEKNO=1",
+        "FREQ=YEARLY;BYYEARDAY=100",
+        "FREQ=DAILY;BYHOUR=9",
+        "FREQ=DAILY;BYMINUTE=30",
+        "FREQ=MONTHLY;BYDAY=5MO",
+        "FREQ=MONTHLY;BYMONTHDAY=1,15",
+        "FREQ=MONTHLY;BYMONTHDAY=1;BYSETPOS=2",
+        "FREQ=MONTHLY;BYDAY=MO;BYSETPOS=5",
+        "FREQ=DAILY;INTERVAL=2;BYDAY=MO",
+        "FREQ=MONTHLY;BYMONTH=1",
+    ],
+)
+def test_ics_to_graph_event_rejects_unsupported_recurrences(rrule):
+    with pytest.raises(PermanentError, match="Outlook can't represent this repeat rule"):
+        ics_to_graph_event(_ics_event("DTSTART:20240101T090000Z", f"RRULE:{rrule}"))
+
+
+def test_ics_to_graph_event_rejects_rdate_and_multiple_rrules():
+    with pytest.raises(PermanentError, match="Outlook can't represent this repeat rule"):
+        ics_to_graph_event(
+            _ics_event(
+                "DTSTART:20240101T090000Z",
+                "RRULE:FREQ=DAILY",
+                "RDATE:20240102T090000Z",
+            )
+        )
+    with pytest.raises(PermanentError, match="Outlook can't represent this repeat rule"):
+        ics_to_graph_event(
+            _ics_event(
+                "DTSTART:20240101T090000Z",
+                "RRULE:FREQ=DAILY",
+                "RRULE:FREQ=WEEKLY",
+            )
+        )
+    with pytest.raises(PermanentError, match="Outlook can't represent this repeat rule"):
+        ics_to_graph_event(
+            _ics_event(
+                "DTSTART:20240101T090000Z",
+                "RRULE:FREQ=DAILY",
+                "EXRULE:FREQ=WEEKLY",
+            )
+        )
+
+
+def test_ics_to_graph_event_rejects_tasks_and_journals():
+    task = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:task\r\n"
+        b"DTSTART:20240101T090000Z\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"
+    )
+    journal = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VJOURNAL\r\nUID:journal\r\n"
+        b"DTSTART:20240101T090000Z\r\nEND:VJOURNAL\r\nEND:VCALENDAR\r\n"
+    )
+
+    for data in (task, journal):
+        with pytest.raises(PermanentError, match="Outlook calendars can't store tasks or journal entries"):
+            ics_to_graph_event(data)
+
+
+@pytest.mark.parametrize(
+    "recurrence",
+    [
+        {
+            "pattern": {
+                "type": "weekly",
+                "interval": 1,
+                "daysOfWeek": ["monday", "wednesday"],
+                "firstDayOfWeek": "sunday",
+            },
+            "range": {
+                "type": "noEnd",
+                "startDate": "2024-07-01",
+                "recurrenceTimeZone": "Pacific Standard Time",
+            },
+        },
+        {
+            "pattern": {"type": "absoluteMonthly", "interval": 1, "dayOfMonth": 31},
+            "range": {
+                "type": "noEnd",
+                "startDate": "2024-07-01",
+                "recurrenceTimeZone": "Pacific Standard Time",
+            },
+        },
+        {
+            "pattern": {
+                "type": "relativeYearly",
+                "interval": 1,
+                "month": 6,
+                "daysOfWeek": ["friday"],
+                "index": "last",
+            },
+            "range": {
+                "type": "noEnd",
+                "startDate": "2024-07-01",
+                "recurrenceTimeZone": "Pacific Standard Time",
+            },
+        },
+        {
+            "pattern": {"type": "daily", "interval": 1},
+            "range": {
+                "type": "numbered",
+                "startDate": "2024-07-01",
+                "recurrenceTimeZone": "Pacific Standard Time",
+                "numberOfOccurrences": 10,
+            },
+        },
+        {
+            "pattern": {
+                "type": "weekly",
+                "interval": 1,
+                "daysOfWeek": ["monday"],
+                "firstDayOfWeek": "monday",
+            },
+            "range": {
+                "type": "endDate",
+                "startDate": "2024-07-01",
+                "recurrenceTimeZone": "Pacific Standard Time",
+                "endDate": "2024-12-01",
+            },
+        },
+    ],
+)
+def test_graph_recurrence_round_trips_through_ics(recurrence):
+    original = _event(recurrence=recurrence)
+
+    body, _, _ = ics_to_graph_event(event_to_ics(original))
+
+    assert body["recurrence"] == recurrence
+
+
+@pytest.mark.parametrize(
+    ("ordinal", "expected"),
+    ((1, "first"), (2, "second"), (3, "third"), (4, "fourth"), (-1, "last")),
+)
+def test_ics_to_graph_accepts_each_relative_monthly_ordinal(ordinal, expected):
+    body, _, _ = ics_to_graph_event(
+        _ics_event(
+            "DTSTART:20240701T090000Z",
+            f"RRULE:FREQ=MONTHLY;BYDAY={ordinal}MO",
+        )
+    )
+
+    pattern = body["recurrence"]["pattern"]
+    assert pattern["type"] == "relativeMonthly"
+    assert pattern["daysOfWeek"] == ["monday"]
+    assert pattern["index"] == expected
+
+
+@pytest.mark.parametrize(
+    ("position", "expected"),
+    ((1, "first"), (2, "second"), (3, "third"), (4, "fourth"), (-1, "last")),
+)
+def test_ics_to_graph_accepts_each_weekday_set_position(position, expected):
+    body, _, _ = ics_to_graph_event(
+        _ics_event(
+            "DTSTART:20240701T090000Z",
+            f"RRULE:FREQ=MONTHLY;BYDAY=MO,WE;BYSETPOS={position}",
+        )
+    )
+
+    pattern = body["recurrence"]["pattern"]
+    assert pattern["type"] == "relativeMonthly"
+    assert pattern["daysOfWeek"] == ["monday", "wednesday"]
+    assert pattern["index"] == expected
+
+
+def test_ics_to_graph_normalizes_cancelled_override_and_exdate():
+    data = (
+        b"BEGIN:VCALENDAR\r\n"
+        b"VERSION:2.0\r\n"
+        b"BEGIN:VEVENT\r\n"
+        b"UID:series-uid\r\n"
+        b"DTSTART;TZID=America/New_York:20240701T090000\r\n"
+        b"DTEND;TZID=America/New_York:20240701T100000\r\n"
+        b"RRULE:FREQ=DAILY;COUNT=3\r\n"
+        b"EXDATE;TZID=America/New_York:20240703T090000\r\n"
+        b"END:VEVENT\r\n"
+        b"BEGIN:VEVENT\r\n"
+        b"UID:series-uid\r\n"
+        b"RECURRENCE-ID;TZID=America/New_York:20240702T090000\r\n"
+        b"DTSTART;TZID=America/New_York:20240702T090000\r\n"
+        b"DTEND;TZID=America/New_York:20240702T100000\r\n"
+        b"STATUS:CANCELLED\r\n"
+        b"END:VEVENT\r\n"
+        b"END:VCALENDAR\r\n"
+    )
+
+    _, overrides, exdates = ics_to_graph_event(data)
+
+    assert overrides == []
+    assert exdates == [
+        dt.datetime(2024, 7, 2, 13, tzinfo=dt.UTC),
+        dt.datetime(2024, 7, 3, 13, tzinfo=dt.UTC),
+    ]

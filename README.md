@@ -7,8 +7,8 @@ the browser, and can be paused, resumed, and retried.
 Supported sources and destinations:
 
 - Mail: generic IMAP, Gmail over IMAP, Microsoft 365 / Outlook.com over IMAP with OAuth, Google Takeout mbox files, and JMAP destinations.
-- Contacts: CardDAV, Microsoft 365 / Outlook through Microsoft Graph, JMAP destinations, and vCard files.
-- Calendars: CalDAV, Microsoft 365 / Outlook through Microsoft Graph, JMAP destinations, and iCalendar files.
+- Contacts: CardDAV and Microsoft 365 / Outlook through Microsoft Graph as sources and destinations, JMAP destinations, and vCard files.
+- Calendars: CalDAV and Microsoft 365 / Outlook through Microsoft Graph as sources and destinations, JMAP destinations, and iCalendar files.
 - Takeout `.zip` archives containing `.vcf` or `.ics` files are supported.
 
 Mail migrations use incremental checks on repeat runs. The per-job **Full check every N hours**
@@ -140,11 +140,11 @@ Set `EMAIL_SYNC_MICROSOFT_CLIENT_ID` in `.env` to supply a default client ID. Wo
 require an administrator to approve the app. IMAP must be enabled for the mailbox in Exchange admin center →
 mailbox → **Email apps**. Repeat syncs read all flags if the server lacks CONDSTORE.
 
-Microsoft 365 / Outlook can also be used as a contacts or calendar source, or as a contacts
-destination. Choose it for the endpoint and select the saved account. These are one-way
-migrations. Existing accounts must sign in again once to grant contacts write consent before
-using it as a destination. Accounts signed in before shared-mailbox support must sign in again
-once to grant shared contacts/calendar access. To migrate shared mailbox data, sign in as a user
+Microsoft 365 / Outlook can also be used as a contacts or calendar source and destination. Choose
+it for the endpoint and select the saved account. These are one-way migrations. Existing accounts
+must sign in again once to grant Graph write consent before using either destination. Accounts
+signed in before shared-mailbox support must sign in again once to grant shared contacts/calendar
+access. To migrate shared mailbox data, sign in as a user
 with Full Access to the mailbox, then enter its address in **Shared mailbox (optional)** on the
 IMAP or contacts/calendar endpoint. Bulk create supports shared mailboxes too. For IMAP, use the
 mailbox's email address; for Graph contacts and calendars, use the mailbox's sign-in name (UPN) or
@@ -156,8 +156,14 @@ After upgrading, the first run of an existing Microsoft → CardDAV/JMAP contact
 contact once to add profession, IM addresses, and email display names.
 Only three email addresses are written to Microsoft contacts; overflow email addresses, extra URLs
 and IM addresses, and yearless birthdays are preserved in personal notes. Contact photos are not
-copied. Event attachments are not copied, and Teams meeting settings are not copied; the meeting
-join link is added to the event description.
+copied. For calendar destinations, attendees and the organizer are written into the event
+description because sending a Graph event with attendees sends invitations; Email Sync never sends
+the Graph `attendees` property. Unsupported repeat rules and tasks/journal entries fail clearly
+rather than being flattened. Plain monthly or yearly repeats on days 29–31 may move to the last day
+of shorter months in Outlook; Email Sync logs a warning when importing them. Floating event times
+are treated as UTC. A changed recurring event is recreated instead of patched in place. Event
+attachments are not copied, and Teams meeting settings are not copied; the meeting join link is
+added to the event description.
 
 ## Microsoft 365 app-only access
 
@@ -168,8 +174,8 @@ Microsoft 365 app-only access uses client credentials and requires a specific te
    ID or verified domain. Create a client secret and keep it private.
 2. Add the **IMAP.AccessAsApp** application permission under **Office 365 Exchange Online**, and
    **Contacts.Read** and **Calendars.Read** application permissions under **Microsoft Graph** for
-   sources. For a contacts destination, also add the **Contacts.ReadWrite** application permission.
-   Grant admin consent.
+   sources. For destination use, also add **Contacts.ReadWrite** and **Calendars.ReadWrite**. Grant
+   admin consent.
 3. For IMAP, connect to Exchange Online PowerShell and register the service principal and mailbox
    access:
 
@@ -180,15 +186,16 @@ Microsoft 365 app-only access uses client credentials and requires a specific te
    ```
 
 4. In Email Sync, add **Microsoft 365 (app-only)** with the tenant, app client ID, and client
-   secret. Select it for IMAP or a Microsoft Graph contacts/calendar source or contacts destination,
+   secret. Select it for IMAP or a Microsoft Graph contacts/calendar source or destination,
    then enter each target user's address in **Act as mailbox**. For multiple users, use **Bulk
    create**.
 
 Microsoft Graph application permissions granted in Entra reach every mailbox in the tenant. To
-limit access to selected mailboxes, do not grant `Contacts.Read`, `Calendars.Read`, or
-`Contacts.ReadWrite` in Entra. Instead, assign the equivalent **Application Contacts.Read**,
-**Application Calendars.Read**, or **Application Contacts.ReadWrite** roles through Exchange RBAC
-for Applications with a management scope. Entra grants are unscoped and override any RBAC scope.
+limit access to selected mailboxes, do not grant `Contacts.Read`, `Calendars.Read`,
+`Contacts.ReadWrite`, or `Calendars.ReadWrite` in Entra. Instead, assign the equivalent
+**Application Contacts.Read**, **Application Calendars.Read**, **Application Contacts.ReadWrite**,
+or **Application Calendars.ReadWrite** roles through Exchange RBAC for Applications with a
+management scope. Entra grants are unscoped and override any RBAC scope.
 
 For Graph contacts and calendars, **Act as mailbox** must be the user's sign-in name (UPN) or
 object ID; either can differ from their email address. Contacts and calendars remain one-way

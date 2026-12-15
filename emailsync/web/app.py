@@ -31,7 +31,7 @@ from emailsync.config import Settings, load_settings
 from emailsync.connectors.dav import DavClient
 from emailsync.crypto import SecretBox
 from emailsync.dav.collections import collection_rows
-from emailsync.dav.graph_dest import GraphContactsDestination
+from emailsync.dav.graph_dest import GraphCalendarsDestination, GraphContactsDestination
 from emailsync.dav.graph_source import GraphSource
 from emailsync.dav.jmap_dest import JmapDavDestination
 from emailsync.dav.source import DavSource, check_takeout_files
@@ -1450,8 +1450,11 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                     ]
                 finally:
                     dest.close()
-            elif endpoint.type == "graph" and side == "dest" and kind == "contacts":
-                dest = GraphContactsDestination(endpoint, kind)
+            elif endpoint.type == "graph" and side == "dest" and kind in ("contacts", "calendars"):
+                destination_class = (
+                    GraphContactsDestination if kind == "contacts" else GraphCalendarsDestination
+                )
+                dest = destination_class(endpoint, kind)
                 try:
                     dest.connect()
                     folders = [
@@ -1693,10 +1696,13 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                             dest.close()
 
                     dest_collections = await asyncio.to_thread(discover_jmap_collections)
-                elif dest_endpoint.type == "graph" and kind == "contacts":
+                elif dest_endpoint.type == "graph" and kind in ("contacts", "calendars"):
 
                     def discover_graph_collections():
-                        dest = GraphContactsDestination(dest_endpoint, kind)
+                        destination_class = (
+                            GraphContactsDestination if kind == "contacts" else GraphCalendarsDestination
+                        )
+                        dest = destination_class(dest_endpoint, kind)
                         try:
                             dest.connect()
                             return [item["displayname"] for item in dest.collections]
@@ -1716,7 +1722,10 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
 
                     dest_collections = await asyncio.to_thread(discover_dav_collections)
                 else:
-                    dest_detail = f"Destination must be {expected_source_type.upper()} or JMAP."
+                    dest_detail = (
+                        f"Destination must be {expected_source_type.upper()}, JMAP or "
+                        "Microsoft 365 / Outlook."
+                    )
             except Exception as exc:
                 dest_detail = str(exc)
 

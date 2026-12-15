@@ -11,7 +11,7 @@ Roughly in priority order; open an issue/PR to reprioritise.
 - **JMAP Contacts / Calendars as sources** (needs JSContact/JSCalendar → vCard/ICS).
 - Gmail mbox import from Google Takeout — done.
 - Microsoft 365 / Outlook.com mail over IMAP with OAuth and one-way contacts/calendars through
-  Microsoft Graph — done. Contacts destination — done; calendar destination is next.
+  Microsoft Graph — done. Contacts and calendar destinations — done.
 - Microsoft Graph delta change tracking for faster repeat runs.
 - Two-way Microsoft Graph migrations are not planned yet.
 - Nested contact folders — done.

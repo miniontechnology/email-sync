@@ -1,11 +1,16 @@
 """Deterministic Microsoft Graph contacts and event conversion."""
 
 import datetime as dt
+import logging
 import re
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from icalendar import Alarm, Calendar, Event, vCalAddress
 from icalendar.timezone.windows_to_olson import WINDOWS_TO_OLSON
+
+from emailsync.errors import PermanentError
+
+logger = logging.getLogger(__name__)
 
 DAY_CODES = {
     "sunday": "SU",
@@ -26,6 +31,19 @@ RECUR_FREQS = {
     "absoluteyearly": "YEARLY",
     "relativeyearly": "YEARLY",
 }
+GRAPH_DAY_NAMES = {value: key for key, value in DAY_CODES.items()}
+GRAPH_WEEKDAY_ORDER = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+GRAPH_RECURRENCE_INDEXES = {value: key for key, value in RECURRENCE_INDEXES.items()}
+WINDOWS_TZIDS = {name.casefold(): name for name in WINDOWS_TO_OLSON}
+WINDOWS_IANA_ZONES = {}
+IANA_WINDOWS_TZIDS = {}
+for _windows_name in sorted(WINDOWS_TO_OLSON):
+    _iana_names = WINDOWS_TO_OLSON[_windows_name]
+    _iana_names = _iana_names if isinstance(_iana_names, (list, tuple)) else [_iana_names]
+    if _iana_names:
+        WINDOWS_IANA_ZONES[_windows_name] = str(_iana_names[0])
+    for _iana_name in _iana_names:
+        IANA_WINDOWS_TZIDS.setdefault(str(_iana_name).casefold(), _windows_name)
 
 
 def _text(value):
@@ -694,3 +712,483 @@ def event_to_ics(master: dict, exceptions=(), cancelled=()) -> bytes:
 
     calendar.add_missing_timezones()
     return calendar.to_ical()
+
+
+def _component_values(component, name):
+    return [value for key, value in component.property_items() if key.upper() == name.upper()]
+
+
+def _property_text(component, name):
+    value = component.get(name)
+    return _text(value).strip() if value is not None else ""
+
+
+def _iana_zone(name):
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError, TypeError):
+        return dt.UTC
+
+
+def _graph_timezone(property_value, value, fallback_tzid=""):
+    params = getattr(property_value, "params", {}) if property_value is not None else {}
+    tzid = _text(params.get("TZID") or fallback_tzid).strip()
+    folded_tzid = tzid.casefold()
+    if folded_tzid in ("utc", "etc/utc", "gmt", "etc/gmt", "z"):
+        return "UTC", dt.UTC
+    windows_name = WINDOWS_TZIDS.get(folded_tzid)
+    if windows_name:
+        return windows_name, _iana_zone(WINDOWS_IANA_ZONES.get(windows_name, "UTC"))
+
+    iana_name = tzid or _text(getattr(getattr(value, "tzinfo", None), "key", ""))
+    windows_name = IANA_WINDOWS_TZIDS.get(iana_name.casefold())
+    if windows_name:
+        return windows_name, _iana_zone(iana_name)
+    if not tzid and isinstance(value, dt.datetime) and value.tzinfo is not None:
+        if value.utcoffset() == dt.timedelta(0):
+            return "UTC", dt.UTC
+    return "UTC", dt.UTC
+
+
+def _graph_datetime(value, property_value=None, fallback_tzid=""):
+    if isinstance(value, dt.date) and not isinstance(value, dt.datetime):
+        return (
+            {"dateTime": f"{value.isoformat()}T00:00:00", "timeZone": "UTC"},
+            value,
+            "UTC",
+            dt.UTC,
+        )
+
+    timezone_name, timezone = _graph_timezone(property_value, value, fallback_tzid)
+    if value.tzinfo is None:
+        local = value
+    elif timezone_name == "UTC":
+        local = value.astimezone(dt.UTC)
+    else:
+        local = value.astimezone(timezone)
+        if (
+            value.tzinfo is not None
+            and local.fold == 1
+            and local.replace(fold=0).utcoffset() != local.replace(fold=1).utcoffset()
+        ):
+            timezone_name = "UTC"
+            timezone = dt.UTC
+            local = value.astimezone(dt.UTC)
+    graph_value = {
+        "dateTime": local.strftime("%Y-%m-%dT%H:%M:%S"),
+        "timeZone": timezone_name,
+    }
+    return graph_value, local, timezone_name, timezone
+
+
+def _event_times(event):
+    start_property = event.get("dtstart")
+    if start_property is None:
+        raise PermanentError("Outlook events need a DTSTART value.")
+    start_value = event.decoded("dtstart")
+    is_all_day = isinstance(start_value, dt.date) and not isinstance(start_value, dt.datetime)
+
+    end_property = event.get("dtend")
+    end_value = event.decoded("dtend") if end_property is not None else None
+    duration_property = event.get("duration")
+    duration = event.decoded("duration") if duration_property is not None else None
+    if end_value is None:
+        if duration is not None:
+            end_value = start_value + duration
+        elif is_all_day:
+            end_value = start_value + dt.timedelta(days=1)
+        else:
+            end_value = start_value
+
+    if is_all_day:
+        start_date = start_value if isinstance(start_value, dt.date) else start_value.date()
+        end_date = end_value if isinstance(end_value, dt.date) else end_value.date()
+        start_graph = {
+            "dateTime": f"{start_date.isoformat()}T00:00:00",
+            "timeZone": "UTC",
+        }
+        end_graph = {
+            "dateTime": f"{end_date.isoformat()}T00:00:00",
+            "timeZone": "UTC",
+        }
+        return start_graph, end_graph, True, start_date, "UTC", dt.UTC
+
+    start_graph, local_start, timezone_name, timezone = _graph_datetime(start_value, start_property)
+    start_params = getattr(start_property, "params", {})
+    end_graph, _local_end, _end_timezone, _end_zone = _graph_datetime(
+        end_value,
+        end_property,
+        _text(start_params.get("TZID")),
+    )
+    return start_graph, end_graph, False, local_start.date(), timezone_name, timezone
+
+
+def _event_person(value):
+    address = _text(value).strip()
+    if address.casefold().startswith("mailto:"):
+        address = address[7:]
+    name = _text(getattr(value, "params", {}).get("CN")).strip()
+    if not address:
+        return ""
+    return f"{name} <{address}>" if name else address
+
+
+def _event_categories(event):
+    categories = []
+    for value in _component_values(event, "categories"):
+        entries = getattr(value, "cats", None)
+        if entries is None:
+            entries = [value]
+        categories.extend(_text(entry).strip() for entry in entries if _text(entry).strip())
+    return categories
+
+
+def _event_reminder(event):
+    for alarm in event.subcomponents:
+        if getattr(alarm, "name", "") != "VALARM":
+            continue
+        if alarm.get("trigger") is None:
+            continue
+        trigger = alarm.decoded("trigger")
+        if isinstance(trigger, dt.timedelta) and trigger <= dt.timedelta(0):
+            return True, int(abs(trigger.total_seconds()) // 60)
+    return False, 0
+
+
+def _event_body(event):
+    start, end, all_day, start_date, timezone_name, timezone = _event_times(event)
+    subject = _property_text(event, "summary")
+    if _property_text(event, "status").casefold() == "cancelled":
+        subject = f"Canceled: {subject}"
+
+    description = _property_text(event, "description")
+    organizer = next(iter(_component_values(event, "organizer")), None)
+    organizer_text = _event_person(organizer) if organizer is not None else ""
+    attendee_rows = []
+    for attendee in _component_values(event, "attendee"):
+        person = _event_person(attendee)
+        if not person:
+            continue
+        response = _text(getattr(attendee, "params", {}).get("PARTSTAT") or "NEEDS-ACTION").casefold()
+        attendee_rows.append(f"{person} ({response})")
+    details = []
+    if organizer_text:
+        details.append(f"Organizer: {organizer_text}")
+    if attendee_rows:
+        details.append(f"Attendees: {', '.join(attendee_rows)}")
+    if details:
+        block = "\n".join(details)
+        description = f"{description.rstrip()}\n\n{block}" if description.strip() else block
+
+    trigger_on, reminder_minutes = _event_reminder(event)
+    body = {
+        "subject": subject,
+        "body": {"contentType": "text", "content": description},
+        "start": start,
+        "end": end,
+        "isAllDay": all_day,
+        "location": {"displayName": _property_text(event, "location")},
+        "categories": _event_categories(event),
+        "showAs": ("free" if _property_text(event, "transp").casefold() == "transparent" else "busy"),
+        "sensitivity": {
+            "private": "private",
+            "confidential": "confidential",
+        }.get(_property_text(event, "class").casefold(), "normal"),
+        "isReminderOn": trigger_on,
+        "reminderMinutesBeforeStart": reminder_minutes,
+    }
+    return body, start_date, timezone_name, timezone
+
+
+def _rrule_values(rule, key):
+    value = rule.get(key)
+    if value is None:
+        return []
+    return list(value) if isinstance(value, (list, tuple)) else [value]
+
+
+def _rrule_text(rule):
+    value = rule.to_ical()
+    return value.decode("utf-8", "replace") if isinstance(value, bytes) else _text(value)
+
+
+def _unsupported_rrule(rule_text):
+    raise PermanentError(f"Outlook can't represent this repeat rule: {rule_text}")
+
+
+def _rrule_one(rule, key, rule_text):
+    values = _rrule_values(rule, key)
+    if len(values) > 1:
+        _unsupported_rrule(rule_text)
+    return values[0] if values else None
+
+
+def _rrule_int(rule, key, rule_text, default=None):
+    value = _rrule_one(rule, key, rule_text)
+    if value is None:
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        _unsupported_rrule(rule_text)
+
+
+def _rule_weekdays(values, rule_text, allow_ordinals=False):
+    parsed = []
+    for value in values:
+        match = re.fullmatch(r"([+-]?\d+)?(MO|TU|WE|TH|FR|SA|SU)", _text(value).upper())
+        if not match:
+            _unsupported_rrule(rule_text)
+        ordinal = int(match.group(1)) if match.group(1) else None
+        if ordinal is not None and (not allow_ordinals or ordinal not in (1, 2, 3, 4, -1)):
+            _unsupported_rrule(rule_text)
+        parsed.append((GRAPH_DAY_NAMES[match.group(2)], ordinal))
+    return parsed
+
+
+def _until_value(value):
+    if isinstance(value, (dt.date, dt.datetime)):
+        return value
+    text = _text(value).strip()
+    if re.fullmatch(r"\d{8}", text):
+        return dt.datetime.strptime(text, "%Y%m%d").date()
+    if re.fullmatch(r"\d{8}T\d{6}Z", text):
+        return dt.datetime.strptime(text, "%Y%m%dT%H%M%SZ").replace(tzinfo=dt.UTC)
+    try:
+        return dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _local_until_date(value, timezone, start_value=None):
+    value = _until_value(value)
+    if value is None:
+        return None
+    if isinstance(value, dt.datetime):
+        if value.tzinfo is None:
+            until_local = value.replace(tzinfo=timezone)
+        else:
+            until_local = value.astimezone(timezone)
+        end_date = until_local.date()
+        if isinstance(start_value, dt.datetime):
+            if start_value.tzinfo is None:
+                local_start = start_value.replace(tzinfo=timezone)
+            else:
+                local_start = start_value.astimezone(timezone)
+            occurrence_start = dt.datetime.combine(
+                end_date,
+                local_start.timetz().replace(tzinfo=None),
+            ).replace(tzinfo=timezone)
+            if occurrence_start.astimezone(dt.UTC) > until_local.astimezone(dt.UTC):
+                end_date -= dt.timedelta(days=1)
+        return end_date
+    return value
+
+
+def _relative_rule(days, bysetpos, rule_text):
+    parsed = _rule_weekdays(days, rule_text, allow_ordinals=True)
+    if not parsed:
+        _unsupported_rrule(rule_text)
+    if bysetpos is not None:
+        if bysetpos not in RECURRENCE_INDEXES.values() or any(
+            ordinal is not None for _day, ordinal in parsed
+        ):
+            _unsupported_rrule(rule_text)
+        index = bysetpos
+    elif len(parsed) == 1 and parsed[0][1] is not None:
+        index = parsed[0][1]
+    else:
+        _unsupported_rrule(rule_text)
+    return [day for day, _ordinal in parsed], index
+
+
+def _graph_recurrence(event, start_date, timezone_name, timezone):
+    rules = _component_values(event, "rrule")
+    rdates = _component_values(event, "rdate")
+    if _component_values(event, "exrule"):
+        _unsupported_rrule("EXRULE")
+    if len(rules) > 1:
+        _unsupported_rrule(", ".join(_rrule_text(rule) for rule in rules))
+    if rdates:
+        _unsupported_rrule(_rrule_text(rules[0]) if rules else "RDATE")
+    if not rules:
+        return None
+
+    rule = rules[0]
+    rule_text = _rrule_text(rule)
+    keys = {str(key).upper() for key in rule}
+    allowed = {
+        "FREQ",
+        "INTERVAL",
+        "COUNT",
+        "UNTIL",
+        "BYDAY",
+        "BYMONTHDAY",
+        "BYSETPOS",
+        "BYMONTH",
+        "WKST",
+    }
+    if keys - allowed or {"COUNT", "UNTIL"} <= keys:
+        _unsupported_rrule(rule_text)
+
+    frequency = _text(_rrule_one(rule, "FREQ", rule_text)).upper()
+    interval = _rrule_int(rule, "INTERVAL", rule_text, 1)
+    if interval < 1:
+        _unsupported_rrule(rule_text)
+    weekdays = [_text(value).upper() for value in _rrule_values(rule, "BYDAY")]
+    monthdays = [
+        _rrule_int({"BYMONTHDAY": [value]}, "BYMONTHDAY", rule_text)
+        for value in _rrule_values(rule, "BYMONTHDAY")
+    ]
+    setpos = _rrule_int(rule, "BYSETPOS", rule_text)
+    month = _rrule_int(rule, "BYMONTH", rule_text)
+    if frequency == "YEARLY" and month is None and (weekdays or monthdays):
+        _unsupported_rrule(rule_text)
+    week_start = _text(_rrule_one(rule, "WKST", rule_text) or "MO").upper()
+    if week_start not in GRAPH_DAY_NAMES:
+        _unsupported_rrule(rule_text)
+
+    pattern = {"interval": interval}
+    if frequency == "DAILY":
+        if monthdays or setpos is not None or month is not None:
+            _unsupported_rrule(rule_text)
+        if weekdays:
+            if interval != 1:
+                _unsupported_rrule(rule_text)
+            parsed = _rule_weekdays(weekdays, rule_text)
+            pattern.update(
+                type="weekly",
+                interval=1,
+                daysOfWeek=[day for day, _ordinal in parsed],
+                firstDayOfWeek=GRAPH_DAY_NAMES[week_start],
+            )
+        else:
+            if "WKST" in keys:
+                _unsupported_rrule(rule_text)
+            pattern["type"] = "daily"
+    elif frequency == "WEEKLY":
+        if monthdays or setpos is not None or month is not None:
+            _unsupported_rrule(rule_text)
+        parsed = _rule_weekdays(weekdays, rule_text) if weekdays else []
+        pattern.update(
+            type="weekly",
+            daysOfWeek=[day for day, _ordinal in parsed] or [GRAPH_WEEKDAY_ORDER[start_date.weekday()]],
+            firstDayOfWeek=GRAPH_DAY_NAMES[week_start],
+        )
+    elif frequency in ("MONTHLY", "YEARLY"):
+        if "WKST" in keys:
+            _unsupported_rrule(rule_text)
+        if frequency == "MONTHLY" and month is not None:
+            _unsupported_rrule(rule_text)
+        if frequency == "YEARLY" and month is not None and not 1 <= month <= 12:
+            _unsupported_rrule(rule_text)
+        month_value = month or start_date.month
+        clamped_monthday = None
+        if setpos == -1 and monthdays:
+            candidate = max(monthdays)
+            if 29 <= candidate <= 31 and sorted(monthdays) == list(range(28, candidate + 1)):
+                clamped_monthday = candidate
+        if weekdays:
+            if monthdays:
+                _unsupported_rrule(rule_text)
+            days, index = _relative_rule(weekdays, setpos, rule_text)
+            pattern.update(
+                type="relativeMonthly" if frequency == "MONTHLY" else "relativeYearly",
+                daysOfWeek=days,
+                index=GRAPH_RECURRENCE_INDEXES[index],
+            )
+            if frequency == "YEARLY":
+                pattern["month"] = month_value
+        else:
+            if setpos is not None and clamped_monthday is None:
+                _unsupported_rrule(rule_text)
+            if clamped_monthday is not None:
+                day_of_month = clamped_monthday
+            elif monthdays:
+                if len(monthdays) != 1 or not 1 <= monthdays[0] <= 31:
+                    _unsupported_rrule(rule_text)
+                day_of_month = monthdays[0]
+                if day_of_month >= 29:
+                    uid = _text(event.get("uid")).strip() or "unknown"
+                    logger.warning(
+                        "Outlook may move the %s recurrence for UID %s to the last day of shorter months.",
+                        day_of_month,
+                        uid,
+                    )
+            else:
+                day_of_month = start_date.day
+            pattern.update(
+                type="absoluteMonthly" if frequency == "MONTHLY" else "absoluteYearly",
+                dayOfMonth=day_of_month,
+            )
+            if frequency == "YEARLY":
+                pattern["month"] = month_value
+    else:
+        _unsupported_rrule(rule_text)
+
+    date_range = {
+        "type": "noEnd",
+        "startDate": start_date.isoformat(),
+        "recurrenceTimeZone": timezone_name,
+    }
+    count = _rrule_int(rule, "COUNT", rule_text)
+    until = _rrule_one(rule, "UNTIL", rule_text)
+    if count is not None:
+        if count < 1:
+            _unsupported_rrule(rule_text)
+        date_range.update(type="numbered", numberOfOccurrences=count)
+    elif until is not None:
+        end_date = _local_until_date(until, timezone, event.decoded("dtstart"))
+        if end_date is None:
+            _unsupported_rrule(rule_text)
+        date_range.update(type="endDate", endDate=end_date.isoformat())
+    return {"pattern": pattern, "range": date_range}
+
+
+def _normalise_recurrence_id(value):
+    if isinstance(value, dt.datetime):
+        if value.tzinfo is None:
+            return value.replace(tzinfo=dt.UTC)
+        return value.astimezone(dt.UTC)
+    return value
+
+
+def _event_exdates(event):
+    values = []
+    for property_value in _component_values(event, "exdate"):
+        dates = getattr(property_value, "dts", None) or [property_value]
+        for value in dates:
+            value = getattr(value, "dt", value)
+            values.append(_normalise_recurrence_id(value))
+    return values
+
+
+def ics_to_graph_event(data: bytes) -> tuple[dict, list[tuple[dt.datetime | dt.date, dict]], list]:
+    calendar = Calendar.from_ical(data)
+    events = calendar.walk("VEVENT")
+    if not events:
+        if calendar.walk("VTODO") or calendar.walk("VJOURNAL"):
+            raise PermanentError("Outlook calendars can't store tasks or journal entries.")
+        raise PermanentError("Outlook calendars need at least one VEVENT.")
+
+    master = next((event for event in events if event.get("recurrence-id") is None), events[0])
+    body, start_date, timezone_name, timezone = _event_body(master)
+    recurrence = _graph_recurrence(master, start_date, timezone_name, timezone)
+    if recurrence:
+        body["recurrence"] = recurrence
+
+    overrides = []
+    exdates = _event_exdates(master)
+    for event in events:
+        if event is master or event.get("recurrence-id") is None:
+            continue
+        recurrence_id = _normalise_recurrence_id(event.decoded("recurrence-id"))
+        if _property_text(event, "status").casefold() == "cancelled":
+            exdates.append(recurrence_id)
+            continue
+        override_body, _start_date, _timezone_name, _timezone = _event_body(event)
+        overrides.append((recurrence_id, override_body))
+    if not recurrence and (overrides or exdates):
+        _unsupported_rrule("RECURRENCE-ID/EXDATE")
+
+    return body, overrides, sorted(exdates)
