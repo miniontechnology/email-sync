@@ -10,6 +10,7 @@ PROVIDER_PRESETS = {
         "issuer_url": "https://accounts.google.com",
         "scopes": (
             "openid email https://mail.google.com/ "
+            "https://www.googleapis.com/auth/gmail.settings.basic "
             "https://www.googleapis.com/auth/carddav https://www.googleapis.com/auth/calendar"
         ),
         "auth_params": {"access_type": "offline", "prompt": "consent"},
@@ -21,6 +22,7 @@ PROVIDER_PRESETS = {
         "endpoints": {
             "gmail": GOOGLE_IMAP,
             "imap": GOOGLE_IMAP,
+            "gmail_api": {"url": "https://gmail.googleapis.com"},
             "carddav": {"url": "https://www.googleapis.com/.well-known/carddav"},
             "caldav": {"url": "https://apidata.googleusercontent.com/caldav/v2/"},
         },
@@ -78,10 +80,15 @@ GOOGLE_WORKSPACE_ENDPOINTS = {
 GOOGLE_WORKSPACE_SCOPES = {
     "gmail": "https://www.googleapis.com/auth/gmail.imap_admin",
     "imap": "https://www.googleapis.com/auth/gmail.imap_admin",
+    "gmail_api": (
+        "https://www.googleapis.com/auth/gmail.settings.basic https://www.googleapis.com/auth/gmail.labels"
+    ),
     "carddav": "https://www.googleapis.com/auth/carddav",
     "caldav": "https://www.googleapis.com/auth/calendar",
 }
-GOOGLE_WORKSPACE_ADMIN_SCOPES = tuple(dict.fromkeys(GOOGLE_WORKSPACE_SCOPES.values()))
+GOOGLE_WORKSPACE_ADMIN_SCOPES = tuple(
+    dict.fromkeys(scope for scopes in GOOGLE_WORKSPACE_SCOPES.values() for scope in scopes.split())
+)
 
 MICROSOFT_APP_ENDPOINTS = {
     endpoint_type: dict(endpoint)

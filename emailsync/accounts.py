@@ -33,7 +33,7 @@ ADMIN_ENDPOINT_TYPES = {
     "stalwart": {"imap", "jmap", "carddav", "caldav", "ews", "managesieve"},
     "master": {"imap", "managesieve"},
     "authzid": {"imap", "managesieve"},
-    "google": {"gmail", "imap", "carddav", "caldav"},
+    "google": {"gmail", "imap", "gmail_api", "carddav", "caldav"},
     "microsoft": {"imap", "graph"},
     "ews_impersonation": {"ews"},
     "ews_delegate": {"ews"},
@@ -65,6 +65,11 @@ def check_account_compat(endpoint: Endpoint, account, *, kind=None) -> str | Non
     auth_method = config.get("auth_method", "password")
     preset = PROVIDER_PRESETS.get(config.get("type"))
     admin_mode = config.get("admin_mode", "")
+    if endpoint.type == "gmail_api" and config.get("type") not in ("google", "google_workspace"):
+        return (
+            f"Account '{name}' is not compatible with Gmail settings; use a Google OAuth "
+            "or Google Workspace service-account account."
+        )
     if (
         kind == "settings"
         and endpoint.type in ("managesieve", "jmap")
@@ -215,6 +220,7 @@ def resolve_endpoint(
     endpoint.microsoft_app_only = admin_mode == "microsoft"
     endpoint.ews_auth = config.get("ews_auth", "ntlm")
     endpoint.ews_access_type = ""
+    endpoint.google_workspace = admin_mode == "google"
     if admin_mode in ("google", "microsoft"):
         endpoint_config = (
             GOOGLE_WORKSPACE_ENDPOINTS[endpoint.type]
