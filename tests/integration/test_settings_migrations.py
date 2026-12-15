@@ -7,7 +7,14 @@ from emailsync.connectors.jmap import CORE, SIEVE, JmapClient
 from emailsync.jobs.control import RunControl
 from emailsync.options import Endpoint, JobConfig, Options
 from emailsync.settings.managesieve import ManageSieveClient
+from emailsync.settings.model import SieveScript
 from emailsync.settings.pipeline import SettingsMigration
+from emailsync.settings.rules import (
+    Actions,
+    gmail_filters_to_rules,
+    rules_to_sieve,
+    sieve_scripts_to_rules,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -323,3 +330,72 @@ def test_jmap_vacation_creates_and_activates_managesieve_script(tmp_path):
         _clear_vacation(source)
         _cleanup_new_scripts(source, source_before)
         _cleanup_new_scripts(destination_jmap, destination_before)
+
+
+def test_gmail_filter_translates_through_stalwart_managesieve_and_parses_back():
+    source_filters = [
+        {
+            "id": "gmail-filter-1",
+            "name": "Project mail with attachment",
+            "criteria": {
+                "from": "alice@example.org",
+                "to": "bob@example.org",
+                "subject": "quarterly report",
+                "query": (
+                    '{list:projects OR "handoff notes"} -from:blocked@example.org '
+                    "cc:finance@example.org has:attachment larger:2M"
+                ),
+                "hasAttachment": True,
+            },
+            "action": {
+                "addLabelIds": ["Label_1", "STARRED"],
+                "removeLabelIds": ["UNREAD"],
+            },
+        },
+        {
+            "id": "gmail-filter-2",
+            "name": "Small attachments to Trash",
+            "criteria": {
+                "hasAttachment": False,
+                "size": 1024,
+                "sizeComparison": "smaller",
+            },
+            "action": {"addLabelIds": ["TRASH"]},
+        },
+    ]
+    labels = [{"id": "Label_1", "name": "Projects", "type": "user"}]
+    options = Options(verify=False)
+    source_rules, source_skipped = gmail_filters_to_rules(source_filters, labels, options)
+    assert source_skipped == []
+    before = _sieve_snapshot(_jmap_endpoint(STALWART_BOB, STALWART_BOB_PASSWORD))
+    script_name = f"email-sync gmail integration {uuid4().hex}"
+    client = ManageSieveClient(_managesieve_endpoint(STALWART_BOB, STALWART_BOB_PASSWORD)).connect()
+    try:
+        content, sieve_skipped = rules_to_sieve(source_rules, client.sieve_capabilities, options)
+        assert sieve_skipped == []
+        client.put_script(script_name, content)
+        copied = next(script for script in client.scripts() if script["name"] == script_name)
+        parsed_rules, parse_skipped = sieve_scripts_to_rules(
+            [SieveScript(script_name, copied["content"], True)]
+        )
+        assert parse_skipped == []
+        assert parsed_rules
+        for source_rule in source_rules:
+            matching = [rule for rule in parsed_rules if rule.test == source_rule.test]
+            assert matching
+            parsed_actions = Actions(
+                folders=tuple(folder for rule in matching for folder in rule.actions.folders),
+                archive=any(rule.actions.archive for rule in matching),
+                mark_read=any(rule.actions.mark_read for rule in matching),
+                star=any(rule.actions.star for rule in matching),
+                trash=any(rule.actions.trash for rule in matching),
+                important=any(rule.actions.important for rule in matching),
+            )
+            assert parsed_actions == source_rule.actions
+    finally:
+        client.close()
+        _cleanup_new_scripts(
+            _jmap_endpoint(STALWART_BOB, STALWART_BOB_PASSWORD),
+            before,
+            {script_name},
+        )

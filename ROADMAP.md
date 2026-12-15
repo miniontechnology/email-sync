@@ -29,7 +29,8 @@ Roughly in priority order; open an issue/PR to reprioritise.
   Exchange Online as EWS is retired there.
 - Exchange ActiveSync not planned (built for phones; not faster than IMAP or Graph).
 - Sieve filters, JMAP vacation responses, and signatures — done for ManageSieve/JMAP endpoints.
-- Gmail, Microsoft, and EWS account settings, plus cross-format filter translation — pending.
+- Gmail account settings and cross-format filter translation — done.
+- Microsoft 365 and EWS account settings — pending.
 
 ## Sync behaviour
 - **Two-way sync** — done.

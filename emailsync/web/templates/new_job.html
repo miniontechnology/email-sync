@@ -24,7 +24,7 @@
   {% for kind in ("mail", "contacts", "calendars", "settings") %}
   <section class="panel kind-panel">
     {% set kind_title = "Account settings" if kind == "settings" else kind|title %}
-    {% set kind_description = "Sieve filters, vacation replies and signatures" if kind == "settings" else ("Messages, folders and labels" if kind == "mail" else ("People and address books" if kind == "contacts" else "Events and calendars")) %}
+    {% set kind_description = "Gmail filters, Sieve rules, vacation replies and signatures" if kind == "settings" else ("Messages, folders and labels" if kind == "mail" else ("People and address books" if kind == "contacts" else "Events and calendars")) %}
     <div class="kind-title"><span class="kind-icon">{{ "✉" if kind == "mail" else ("♧" if kind == "contacts" else ("▦" if kind == "calendars" else "⚙")) }}</span><div><h2>{{ kind_title }}</h2><p>{{ kind_description }}</p></div></div>
     <div class="endpoint-grid">
       {% for side in ("source", "dest") %}
@@ -35,7 +35,7 @@
           <select name="{{ kind }}_{{ side }}_type" data-endpoint-type>
             <option value="none" {% if selected_type == "none" %}selected{% endif %}>Not configured</option>
             {% if kind == "settings" %}
-              <option value="managesieve" {% if selected_type == "managesieve" %}selected{% endif %}>ManageSieve (Sieve filters)</option><option value="jmap" {% if selected_type == "jmap" %}selected{% endif %}>JMAP (Stalwart)</option>
+              <option value="managesieve" {% if selected_type == "managesieve" %}selected{% endif %}>ManageSieve (Sieve filters)</option><option value="jmap" {% if selected_type == "jmap" %}selected{% endif %}>JMAP (Stalwart)</option><option value="gmail_api" {% if selected_type == "gmail_api" %}selected{% endif %}>Gmail (filters, vacation, signatures)</option>
             {% elif kind == "mail" %}
               {% if side == "source" %}<option value="gmail" {% if selected_type == "gmail" %}selected{% endif %}>Gmail (IMAP)</option><option value="imap" {% if selected_type == "imap" %}selected{% endif %}>Generic IMAP</option><option value="ews" {% if selected_type == "ews" %}selected{% endif %}>Exchange Web Services</option><option value="mbox" {% if selected_type == "mbox" %}selected{% endif %}>Google Takeout (mbox)</option>{% else %}<option value="jmap" {% if selected_type == "jmap" %}selected{% endif %}>JMAP</option><option value="imap" {% if selected_type == "imap" %}selected{% endif %}>Generic IMAP</option><option value="ews" {% if selected_type == "ews" %}selected{% endif %}>Exchange Web Services</option>{% endif %}
               {% elif kind == "contacts" %}
@@ -47,9 +47,11 @@
         </label>
         <label class="field"><span>Saved account</span>
           <select name="{{ kind }}_{{ side }}_account_id" data-saved-account>
-            <option value="">Manual connection details</option>
+            <option value="">{{ "Select a saved Google account" if selected_type == "gmail_api" else "Manual connection details" }}</option>
             {% for account in accounts %}
+            {% if kind != "settings" or selected_type != "gmail_api" or account.config.get('type') in ("google", "google_workspace") %}
             <option value="{{ account.id }}" data-account-type="{{ account.config.get('type','') }}" data-admin-mode="{{ account.config.get('admin_mode','') }}" {% if supports_act_as(account.config) %}data-act-as="1"{% endif %} {% if values.get(kind ~ '_' ~ side ~ '_account_id')|string == account.id|string %}selected{% endif %}>{{ account.name }}</option>
+            {% endif %}
             {% endfor %}
           </select>
         </label>
@@ -62,7 +64,7 @@
           {% if kind in ("contacts", "calendars") %}<button type="button" class="text-button" data-preset="dav" data-target="{{ kind }}_{{ side }}">Use Stalwart DAV</button>{% endif %}
           <button type="button" class="text-button test-endpoint" data-kind="{{ kind }}" data-side="{{ side }}">Test connection</button>
         </div>
-        <div class="endpoint-fields" data-endpoint-fields="{{ kind }}_{{ side }}">
+        <div class="endpoint-fields" data-endpoint-fields="{{ kind }}_{{ side }}" {% if kind == "settings" and selected_type == "gmail_api" %}hidden{% endif %}>
           <div class="imap-fields">
             <div class="field-row">
               <label class="field"><span>Host</span><input name="{{ kind }}_{{ side }}_host" value="{{ values.get(kind ~ '_' ~ side ~ '_host','') }}" placeholder="{{ 'sieve.example.com' if kind == 'settings' else 'imap.example.com' }}"></label>

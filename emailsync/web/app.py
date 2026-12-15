@@ -60,6 +60,7 @@ from emailsync.notify.settings import (
 from emailsync.oauth import OAuthService, TokenManager
 from emailsync.options import KINDS, Endpoint, JobConfig, Options, act_as_error
 from emailsync.providers import GOOGLE_WORKSPACE_ADMIN_SCOPES, PROVIDER_PRESETS
+from emailsync.settings.gmail import GmailSettingsClient
 from emailsync.settings.managesieve import ManageSieveClient
 from emailsync.web.auth import SESSION_COOKIE, SESSION_MAX_AGE_SECONDS, WebAuth, require_auth, safe_next
 
@@ -708,6 +709,7 @@ def _endpoint_from_form(
     account_id = int(account_id) if account_id and str(account_id).isdigit() else None
     files = list(dict.fromkeys(files))
     security_value = form.get(prefix + "security")
+    gmail_settings = kind == "settings" and endpoint_type == "gmail_api"
     if kind == "settings":
         security = str(security_value or ("starttls" if endpoint_type == "managesieve" else "ssl"))
     else:
@@ -715,14 +717,14 @@ def _endpoint_from_form(
     endpoint = Endpoint(
         type=endpoint_type,
         account_id=account_id,
-        host=str(form.get(prefix + "host") or "").strip(),
-        port=int(form.get(prefix + "port") or 0),
+        host="" if gmail_settings else str(form.get(prefix + "host") or "").strip(),
+        port=0 if gmail_settings else int(form.get(prefix + "port") or 0),
         security=security,
-        username=username,
-        password=password,
-        token=token,
-        url=url,
-        insecure_tls=bool(form.get(prefix + "insecure_tls")),
+        username="" if gmail_settings else username,
+        password="" if gmail_settings else password,
+        token="" if gmail_settings else token,
+        url="" if gmail_settings else url,
+        insecure_tls=False if gmail_settings else bool(form.get(prefix + "insecure_tls")),
         files=files,
         act_as=str(form.get(prefix + "act_as") or "").strip(),
         ews_auth=str(form.get(prefix + "ews_auth") or "ntlm").strip().lower(),
@@ -1539,6 +1541,10 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
             return None, options
         accounts = load_accounts(store, secretbox)
         _confine_request_files(endpoint, kind, side)
+        if kind == "settings" and endpoint.type == "gmail_api" and not endpoint.account_id:
+            raise ValueError(
+                "Gmail settings require a saved Google OAuth or Google Workspace service-account account."
+            )
         endpoints = {configured_kind: {"source": None, "dest": None} for configured_kind in KINDS}
         if kind not in endpoints or side not in ("source", "dest"):
             raise ValueError("Invalid migration endpoint.")
@@ -1598,8 +1604,20 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                         )
                 finally:
                     client.close()
+            elif kind == "settings" and endpoint.type == "gmail_api":
+                client = GmailSettingsClient(endpoint)
+                try:
+                    client.connect()
+                    filters = client.filters()
+                    send_as = client.send_as()
+                    detail = (
+                        "Connection successful; found "
+                        f"{len(filters)} Gmail filter(s) and {len(send_as)} sendAs address(es)."
+                    )
+                finally:
+                    client.close()
             elif kind == "settings":
-                raise ValueError("Account settings need a ManageSieve or JMAP endpoint.")
+                raise ValueError("Account settings need a ManageSieve, JMAP or Gmail settings endpoint.")
             elif endpoint.type in ("imap", "gmail") and side == "source":
                 source = make_source(endpoint, options)
                 try:

@@ -216,6 +216,7 @@ def test_settings_form_creates_settings_endpoints_and_options(tmp_path):
     for page in (new_page, bulk_page):
         assert '<option value="managesieve"' in page.text
         assert '<option value="jmap"' in page.text
+        assert '<option value="gmail_api"' in page.text
         assert 'name="settings_filters"' in page.text
     assert response.status_code == 303
     assert "ACCOUNT SETTINGS" in job_detail.text
@@ -240,6 +241,83 @@ def test_settings_form_creates_settings_endpoints_and_options(tmp_path):
     assert edited.options.settings_filters is True
     assert edited.options.settings_vacation is False
     assert edited.options.settings_signatures is True
+
+
+def test_gmail_settings_endpoint_is_preserved_by_edit_form(tmp_path):
+    settings, store, manager = make_manager(tmp_path)
+    account_id = store.create_account(
+        "Google account",
+        {
+            "type": "google",
+            "auth_method": "oauth",
+            "issuer_url": "https://accounts.google.com",
+            "scopes": "openid email",
+        },
+        manager.secretbox.encrypt({"token": "saved-token"}),
+    )
+    generic_account_id = store.create_account(
+        "Generic account",
+        {
+            "type": "imap",
+            "auth_method": "password",
+            "username": "generic@example.test",
+            "host": "imap.example.test",
+        },
+        manager.secretbox.encrypt({"password": "saved-password"}),
+    )
+    job_id = manager.create_job(
+        JobConfig(
+            "Gmail settings",
+            {
+                "settings": {
+                    "source": Endpoint("gmail_api", account_id=account_id),
+                    "dest": Endpoint("jmap", url="https://mail.example.test", username="bob"),
+                }
+            },
+            Options(),
+        )
+    )
+    store.update_job(job_id, status="completed")
+    form = {
+        "name": "Gmail settings",
+        "settings_source_type": "gmail_api",
+        "settings_source_account_id": str(account_id),
+        "settings_source_host": "ignored.example.test",
+        "settings_source_port": "14190",
+        "settings_source_security": "none",
+        "settings_source_username": "ignored-user",
+        "settings_source_password": "ignored-password",
+        "settings_source_token": "ignored-token",
+        "settings_source_url": "https://ignored.example.test",
+        "settings_source_insecure_tls": "on",
+        "settings_dest_type": "jmap",
+        "settings_dest_url": "https://mail.example.test",
+        "settings_dest_username": "bob",
+        "settings_options_present": "1",
+        "settings_filters": "on",
+        "settings_vacation": "on",
+        "settings_signatures": "on",
+    }
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        edit_page = client.get(f"/jobs/{job_id}/edit")
+        response = client.post(f"/jobs/{job_id}/edit", data=form, follow_redirects=False)
+
+    assert '<option value="gmail_api" selected>' in edit_page.text
+    assert f'<option value="{account_id}"' in edit_page.text
+    source_picker = edit_page.text.split('name="settings_source_account_id"', 1)[1].split("</select>", 1)[0]
+    assert f'value="{generic_account_id}"' not in source_picker
+    assert response.status_code == 303
+    saved = manager._load_config(store.get_job(job_id), resolve=False)
+    assert saved.endpoints["settings"]["source"].type == "gmail_api"
+    assert saved.endpoints["settings"]["source"].account_id == account_id
+    assert saved.endpoints["settings"]["source"].host == ""
+    assert saved.endpoints["settings"]["source"].port == 0
+    assert saved.endpoints["settings"]["source"].username == ""
+    assert saved.endpoints["settings"]["source"].password == ""
+    assert saved.endpoints["settings"]["source"].token == ""
+    assert saved.endpoints["settings"]["source"].url == ""
+    assert saved.endpoints["settings"]["source"].insecure_tls is False
 
 
 def test_bulk_settings_endpoints_apply_mailbox_substitution(tmp_path):
@@ -285,6 +363,53 @@ def test_bulk_settings_endpoints_apply_mailbox_substitution(tmp_path):
     destination = config.endpoints["settings"]["dest"]
     assert source.account_id == account_id
     assert source.act_as == "alice@example.test"
+    assert destination.account_id == account_id
+    assert destination.act_as == "bob@example.test"
+    assert config.options.dry_run is True
+
+
+def test_bulk_gmail_settings_endpoints_apply_workspace_mailbox_substitution(tmp_path):
+    settings, store, manager = make_manager(tmp_path)
+    manager._schedule_once = lambda: None
+    account_id = store.create_account(
+        "Workspace",
+        {
+            "type": "google_workspace",
+            "auth_method": "service_account",
+            "admin_mode": "google",
+            "account_email": "migration@example.test",
+            "scopes": "https://www.googleapis.com/auth/gmail.settings.basic",
+        },
+        manager.secretbox.encrypt({"service_account_key": "test-key"}),
+    )
+    form = {
+        "name": "Gmail settings",
+        "users": "alice@example.test -> bob@example.test",
+        "settings_source_type": "gmail_api",
+        "settings_source_account_id": str(account_id),
+        "settings_dest_type": "gmail_api",
+        "settings_dest_account_id": str(account_id),
+        "settings_options_present": "1",
+        "settings_filters": "on",
+        "settings_vacation": "on",
+        "settings_signatures": "on",
+    }
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        preview = client.post("/jobs/bulk", data=form)
+        created = client.post("/jobs/bulk", data={**form, "confirm": "1"}, follow_redirects=False)
+
+    assert preview.status_code == 200
+    assert created.status_code == 303
+    batch = created.headers["location"].rsplit("/", 1)[1]
+    [job] = [job for job in store.list_jobs() if job["config"]["options"]["bulk_batch"] == batch]
+    config = JobConfig.from_dict(job["config"])
+    source = config.endpoints["settings"]["source"]
+    destination = config.endpoints["settings"]["dest"]
+    assert source.type == "gmail_api"
+    assert source.account_id == account_id
+    assert source.act_as == "alice@example.test"
+    assert destination.type == "gmail_api"
     assert destination.account_id == account_id
     assert destination.act_as == "bob@example.test"
     assert config.options.dry_run is True
@@ -1127,6 +1252,71 @@ def test_api_test_jmap_settings_requires_sieve_capability(tmp_path, monkeypatch,
     assert calls[0] == ("connect", "urn:ietf:params:jmap:sieve")
     assert calls[1] == ("has_capability", "urn:ietf:params:jmap:sieve")
     assert calls[-1] == ("close",)
+
+
+def test_api_test_gmail_settings_reports_filter_and_send_as_counts(tmp_path, monkeypatch):
+    calls = []
+
+    class FakeGmailSettingsClient:
+        def __init__(self, endpoint):
+            self.endpoint = endpoint
+
+        def connect(self):
+            calls.append(("connect", self.endpoint.account_id))
+
+        def filters(self):
+            calls.append(("filters",))
+            return [{}, {}]
+
+        def send_as(self):
+            calls.append(("send_as",))
+            return [{}]
+
+        def close(self):
+            calls.append(("close",))
+
+    monkeypatch.setattr("emailsync.web.app.GmailSettingsClient", FakeGmailSettingsClient)
+    monkeypatch.setattr(
+        "emailsync.web.app.resolve_endpoint",
+        lambda endpoint, *_args, **_kwargs: endpoint,
+    )
+    settings, store, manager = make_manager(tmp_path)
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        response = client.post(
+            "/api/test",
+            json={
+                "kind": "settings",
+                "side": "source",
+                "endpoint": {"type": "gmail_api", "account_id": 42},
+            },
+        )
+
+    assert response.json() == {
+        "ok": True,
+        "detail": "Connection successful; found 2 Gmail filter(s) and 1 sendAs address(es).",
+        "folders": [],
+    }
+    assert calls == [("connect", 42), ("filters",), ("send_as",), ("close",)]
+
+
+def test_api_test_gmail_settings_requires_saved_account(tmp_path):
+    settings, store, manager = make_manager(tmp_path)
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        response = client.post(
+            "/api/test",
+            json={
+                "kind": "settings",
+                "side": "source",
+                "endpoint": {"type": "gmail_api"},
+            },
+        )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == (
+        "Gmail settings require a saved Google OAuth or Google Workspace service-account account."
+    )
 
 
 def test_api_test_lists_jmap_dav_destination_collections(tmp_path, monkeypatch):
