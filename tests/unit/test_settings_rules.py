@@ -254,8 +254,7 @@ def test_rules_to_sieve_uses_two_passes_variables_and_special_use_targets():
         '  if string :is "${email_sync_trashed}" "1" { stop; }\n'
         '  elsif not string :is "${email_sync_filed}" "" { fileinto "${email_sync_filed}"; }\n'
         '  else { fileinto :specialuse "\\\\Archive" "Archive"; }\n'
-        "}"
-        in script
+        "}" in script
     )
     assert 'fileinto :specialuse "\\\\Trash" "Trash";' in script
 

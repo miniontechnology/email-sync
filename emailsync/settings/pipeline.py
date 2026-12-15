@@ -457,6 +457,7 @@ class SettingsMigration:
             "SENT",
             "DRAFT",
         }
+        dropped_label = False
         for field in ("addLabelIds", "removeLabelIds"):
             mapped = []
             for raw_id in action.get(field, []) or []:
@@ -466,6 +467,7 @@ class SettingsMigration:
                     name = self._text(label.get("name"))
                     name = self.options.folder_map.get(name, name)
                     if not name:
+                        dropped_label = True
                         continue
                     if name.startswith("@"):
                         return None, "label maps to a special folder"
@@ -476,7 +478,7 @@ class SettingsMigration:
                     raise PermanentError(f"Gmail filter refers to unknown label {label_id!r}")
             if mapped:
                 mapped_action[field] = mapped
-        if not mapped_action:
+        if dropped_label and not mapped_action:
             return None, "folder mapping removed all Gmail filter actions"
         return {"criteria": dict(criteria or {}), "action": mapped_action}, None
 
@@ -537,10 +539,7 @@ class SettingsMigration:
                 stored_source_digest, stored_destination_digest = self._split_gmail_match_key(
                     row["match_key"]
                 )
-                if (
-                    stored_source_digest == desired_digest
-                    and current_digest == stored_destination_digest
-                ):
+                if stored_source_digest == desired_digest and current_digest == stored_destination_digest:
                     self._mark_already(
                         source_key,
                         owned=True,
@@ -1498,9 +1497,7 @@ class SettingsMigration:
         desired_digest = self._gmail_vacation_digest(source_values)
         destination_digest = self._gmail_vacation_digest(destination)
         if owned:
-            stored_source_digest, stored_destination_digest = self._split_gmail_match_key(
-                row["match_key"]
-            )
+            stored_source_digest, stored_destination_digest = self._split_gmail_match_key(row["match_key"])
             if stored_source_digest == desired_digest and destination_digest == stored_destination_digest:
                 self._mark_already(
                     _VACATION_KEY,
@@ -1513,9 +1510,7 @@ class SettingsMigration:
             self._mark_already(
                 _VACATION_KEY,
                 owned=owned,
-                match_key=(
-                    self._gmail_match_key(desired_digest, destination_digest) if owned else None
-                ),
+                match_key=(self._gmail_match_key(desired_digest, destination_digest) if owned else None),
                 dest_ref="singleton" if owned else None,
             )
             return

@@ -208,9 +208,7 @@ class FakeSettingsClient:
             raise failure
         self.state.gmail_vacation = deepcopy(values)
         if self.state.gmail_vacation_write_normalizer:
-            self.state.gmail_vacation = self.state.gmail_vacation_write_normalizer(
-                self.state.gmail_vacation
-            )
+            self.state.gmail_vacation = self.state.gmail_vacation_write_normalizer(self.state.gmail_vacation)
         self.state.operations.append("gmail-vacation:set")
         return True
 
@@ -1368,9 +1366,7 @@ def test_gmail_to_gmail_filters_map_labels_and_rerun_already(tmp_path):
 
 
 @pytest.mark.parametrize("destination_change", ["edited", "deleted"])
-def test_gmail_filter_skip_paths_do_not_create_labels(
-    tmp_path, destination_change
-):
+def test_gmail_filter_skip_paths_do_not_create_labels(tmp_path, destination_change):
     source = State(
         filters=[
             {
@@ -1494,9 +1490,7 @@ def test_gmail_vacation_uses_post_write_digest_after_html_normalization(tmp_path
     destination = State(
         gmail_vacation_write_normalizer=lambda values: {
             **values,
-            "responseBodyHtml": values["responseBodyHtml"]
-            .replace("<div>", "<p>")
-            .replace("</div>", "</p>"),
+            "responseBodyHtml": values["responseBodyHtml"].replace("<div>", "<p>").replace("</div>", "</p>"),
         }
     )
     h = Harness(
@@ -1535,9 +1529,7 @@ def test_gmail_signature_uses_patch_response_digest_after_server_normalization(t
                 "signature": "",
             }
         ],
-        gmail_signature_write_normalizer=lambda html: html.replace("<div>", "<p>").replace(
-            "</div>", "</p>"
-        ),
+        gmail_signature_write_normalizer=lambda html: html.replace("<div>", "<p>").replace("</div>", "</p>"),
     )
     h = Harness(
         tmp_path,
