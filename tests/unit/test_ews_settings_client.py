@@ -93,7 +93,7 @@ class FakeAccount:
         self._oof_settings = value
 
 
-def _client(monkeypatch, account):
+def _client(monkeypatch, account, log=None):
     endpoint = Endpoint(
         "ews_settings",
         url="https://ews.example.test/EWS/Exchange.asmx",
@@ -102,7 +102,7 @@ def _client(monkeypatch, account):
         ews_auth="basic",
     )
     monkeypatch.setattr(ews, "make_ews_account", lambda _endpoint: account)
-    return EwsSettingsClient(endpoint)
+    return EwsSettingsClient(endpoint, log=log)
 
 
 def _patch_rule_services(monkeypatch):
@@ -471,6 +471,54 @@ def test_set_automatic_replies_writes_and_rereads_oof(monkeypatch):
     assert account.oof_settings.external_audience == "Known"
     assert isinstance(account.oof_settings.start, EWSDateTime)
     assert saved == setting
+
+
+@pytest.mark.parametrize("status", ["alwaysEnabled", "scheduled"])
+@pytest.mark.parametrize(
+    ("internal_reply", "external_reply", "expected"),
+    [("", "external", ("external", "external")), ("internal", "", ("internal", "internal"))],
+)
+def test_enabled_automatic_replies_fill_missing_message(
+    monkeypatch, status, internal_reply, external_reply, expected
+):
+    account = FakeAccount()
+    client = _client(monkeypatch, account)
+    setting = {
+        "status": status,
+        "internalReplyMessage": internal_reply,
+        "externalReplyMessage": external_reply,
+    }
+    if status == "scheduled":
+        setting.update(
+            scheduledStartDateTime={"dateTime": "2025-05-01T09:00:00", "timeZone": "UTC"},
+            scheduledEndDateTime={"dateTime": "2025-05-08T17:00:00", "timeZone": "UTC"},
+        )
+
+    client.set_automatic_replies(setting)
+
+    assert (account.oof_settings.internal_reply, account.oof_settings.external_reply) == expected
+
+
+@pytest.mark.parametrize("status", ["alwaysEnabled", "scheduled"])
+def test_enabled_automatic_replies_use_and_log_default_when_both_messages_are_empty(monkeypatch, status):
+    account = FakeAccount()
+    logs = []
+    client = _client(monkeypatch, account, log=lambda level, message: logs.append((level, message)))
+    setting = {"status": status, "internalReplyMessage": "", "externalReplyMessage": ""}
+    if status == "scheduled":
+        setting.update(
+            scheduledStartDateTime={"dateTime": "2025-05-01T09:00:00", "timeZone": "UTC"},
+            scheduledEndDateTime={"dateTime": "2025-05-08T17:00:00", "timeZone": "UTC"},
+        )
+
+    client.set_automatic_replies(setting)
+
+    default = "I am away and will reply when I return."
+    assert (account.oof_settings.internal_reply, account.oof_settings.external_reply) == (
+        default,
+        default,
+    )
+    assert logs == [("info", "Both Exchange automatic-reply messages are empty; using default text.")]
 
 
 class FakeFolder:

@@ -1,5 +1,6 @@
 """Exchange Web Services settings client."""
 
+import logging
 from datetime import UTC, datetime
 
 from exchangelib import EWSDateTime, EWSTimeZone
@@ -421,11 +422,18 @@ def _rule_from_graph(rule, existing=None):
 
 
 class EwsSettingsClient:
-    def __init__(self, endpoint):
+    def __init__(self, endpoint, log=None):
         self.endpoint = endpoint
+        self.log = log
         self.account = None
         self._folder_maps = None
         self._folder_entries = []
+
+    def _log_info(self, message):
+        if self.log is not None:
+            self.log("info", message)
+        else:
+            logging.getLogger(__name__).info(message)
 
     def _account(self):
         if self.account is None:
@@ -551,11 +559,21 @@ class EwsSettingsClient:
         external_audience = _OOF_STATUS_TO_AUDIENCE.get(audience)
         if external_audience is None:
             raise PermanentError(f"Unsupported automatic-reply audience {setting.get('externalAudience')!r}.")
+        internal_reply = setting.get("internalReplyMessage") or ""
+        external_reply = setting.get("externalReplyMessage") or ""
+        if state != OofSettings.DISABLED:
+            if not internal_reply and not external_reply:
+                internal_reply = external_reply = "I am away and will reply when I return."
+                self._log_info("Both Exchange automatic-reply messages are empty; using default text.")
+            elif not internal_reply:
+                internal_reply = external_reply
+            elif not external_reply:
+                external_reply = internal_reply
         values = {
             "state": state,
             "external_audience": external_audience,
-            "internal_reply": setting.get("internalReplyMessage") or "",
-            "external_reply": setting.get("externalReplyMessage") or "",
+            "internal_reply": internal_reply,
+            "external_reply": external_reply,
         }
         if state == OofSettings.SCHEDULED:
             values["start"] = _date_from_graph(setting.get("scheduledStartDateTime"))

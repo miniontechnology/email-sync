@@ -187,8 +187,7 @@ class SettingsMigration:
     def _raise(error):
         raise error
 
-    @staticmethod
-    def _make_client(endpoint):
+    def _make_client(self, endpoint):
         if endpoint.type == "gmail_api":
             return GmailSettingsClient(endpoint)
         if endpoint.type == "jmap":
@@ -198,7 +197,7 @@ class SettingsMigration:
         if endpoint.type == "graph_settings":
             return GraphSettingsClient(endpoint)
         if endpoint.type == "ews_settings":
-            return EwsSettingsClient(endpoint)
+            return EwsSettingsClient(endpoint, log=self.log)
         raise ValueError(f"Unsupported account-settings endpoint {endpoint.type!r}")
 
     def _build_client(self, endpoint, factory):

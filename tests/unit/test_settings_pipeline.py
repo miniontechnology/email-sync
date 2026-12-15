@@ -2486,6 +2486,39 @@ def test_ews_only_direct_rules_are_retained_only_by_exchange_destinations(tmp_pa
     )
 
 
+def test_empty_enabled_ews_vacation_is_already_on_rerun(tmp_path):
+    source = State(
+        graph_vacation={
+            "status": "alwaysEnabled",
+            "externalAudience": "all",
+            "internalReplyMessage": "",
+            "externalReplyMessage": "",
+        }
+    )
+    destination = State(
+        graph_vacation_write_normalizer=lambda setting: {
+            **setting,
+            "internalReplyMessage": "I am away and will reply when I return.",
+            "externalReplyMessage": "I am away and will reply when I return.",
+        }
+    )
+    h = Harness(
+        tmp_path,
+        source_type="graph_settings",
+        dest_type="ews_settings",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_filters=False, settings_vacation=True, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    assert destination.operations.count("graph-vacation:set") == 1
+    assert h.run().status == "completed"
+    assert destination.operations.count("graph-vacation:set") == 1
+    assert h.task["already"] == 1
+    assert h.task["copied"] == 0
+
+
 @pytest.mark.parametrize(
     ("action", "reason"),
     [
