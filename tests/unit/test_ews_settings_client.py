@@ -364,6 +364,57 @@ def test_create_rule_does_not_match_an_existing_same_named_rule(monkeypatch):
     assert created["actions"] == {"moveToFolder": "folder-id"}
 
 
+def test_create_rule_accepts_server_added_address_names(monkeypatch):
+    class AddressNameAccount(FakeAccount):
+        def create_rule(self, rule):
+            super().create_rule(rule)
+            self._rules[-1].conditions.from_addresses[0].name = "Exchange name"
+
+    account = AddressNameAccount()
+    _patch_rule_services(monkeypatch)
+    client = _client(monkeypatch, account)
+
+    created = client.create_rule(
+        {
+            "displayName": "Named sender",
+            "conditions": {"fromAddresses": [{"emailAddress": {"address": _ADDRESS}}]},
+            "actions": {"markAsRead": True},
+        }
+    )
+
+    assert created["id"] == "rule-1"
+    assert created["conditions"]["fromAddresses"] == [
+        {"emailAddress": {"address": _ADDRESS, "name": "Exchange name"}}
+    ]
+
+
+def test_create_rule_disambiguates_new_same_named_rules_by_content(monkeypatch):
+    class DuplicateRuleAccount(FakeAccount):
+        def create_rule(self, rule):
+            super().create_rule(rule)
+            duplicate = deepcopy(self._rules[-1])
+            duplicate.id = "duplicate"
+            duplicate.conditions = Conditions(contains_subject_strings=["different"])
+            duplicate.actions = EwsActions(mark_as_read=True)
+            self._rules.append(duplicate)
+
+    account = DuplicateRuleAccount()
+    _patch_rule_services(monkeypatch)
+    client = _client(monkeypatch, account)
+
+    created = client.create_rule(
+        {
+            "displayName": "Same name",
+            "conditions": {"subjectContains": ["requested"]},
+            "actions": {"moveToFolder": "folder-id"},
+        }
+    )
+
+    assert created["id"] == "rule-1"
+    assert created["conditions"] == {"subjectContains": ["requested"]}
+    assert created["actions"] == {"moveToFolder": "folder-id"}
+
+
 def test_outlook_client_side_rule_error_is_mapped_to_permanent_error(monkeypatch):
     account = FakeAccount()
     client = _client(monkeypatch, account)

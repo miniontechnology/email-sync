@@ -487,19 +487,26 @@ class EwsSettingsClient:
         existing_ids = {str(item.id) for item in call_ews(lambda: account.rules) if item.id is not None}
         self._write_rule(EwsCreateInboxRule, rule)
         desired = _rule_to_graph(rule)
-        created = next(
-            (
+        candidates = [
+            item
+            for item in call_ews(lambda: account.rules)
+            if item.id is not None
+            and str(item.id) not in existing_ids
+            and item.display_name == desired["displayName"]
+        ]
+        if len(candidates) == 1:
+            created = candidates[0]
+        elif len(candidates) > 1:
+            matching = [
                 item
-                for item in call_ews(lambda: account.rules)
-                if item.id is not None
-                and str(item.id) not in existing_ids
-                and item.display_name == desired["displayName"]
-                and (stored := _rule_to_graph(item))["conditions"] == desired["conditions"]
+                for item in candidates
+                if (stored := _rule_to_graph(item))["conditions"] == desired["conditions"]
                 and stored["exceptions"] == desired["exceptions"]
                 and stored["actions"] == desired["actions"]
-            ),
-            None,
-        )
+            ]
+            created = matching[0] if len(matching) == 1 else None
+        else:
+            created = None
         if created is None:
             raise PermanentError("Exchange did not return the saved inbox rule ID.")
         return _rule_to_graph(created)
