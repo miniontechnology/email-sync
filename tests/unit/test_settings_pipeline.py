@@ -292,6 +292,37 @@ def test_unreadable_source_script_fails_without_blocking_remaining_scripts(tmp_p
     assert "corrupt script" in row["error"]
 
 
+def test_unreadable_source_script_preserves_ledger_destination_reference(tmp_path):
+    source = State(scripts=[{"name": "rules", "content": "keep;", "active": False}])
+    destination = State(scripts=[{"name": "rules", "content": "discard;", "active": False}])
+    h = Harness(
+        tmp_path,
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    source_key = "sieve:rules"
+    row = next(
+        row
+        for row in h.store.ledger_items(h.job_id, "settings", limit=None)
+        if row["source_key"] == source_key
+    )
+    assert row["dest_ref"] == "rules (migrated)"
+
+    source.read_errors["script:rules"] = PermanentError("source script unreadable")
+    assert h.run().status == "completed_with_errors"
+
+    row = next(
+        row
+        for row in h.store.ledger_items(h.job_id, "settings", limit=None)
+        if row["source_key"] == source_key
+    )
+    assert row["status"] == db.FAILED
+    assert row["dest_ref"] == "rules (migrated)"
+
+
 def test_manage_sieve_script_with_trailing_newline_is_already_on_rerun(tmp_path):
     source = State(scripts=[{"name": "rules", "content": "keep;\n", "active": False}])
     destination = State()

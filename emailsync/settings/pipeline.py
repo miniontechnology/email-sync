@@ -1049,7 +1049,7 @@ class SettingsMigration:
                     self._handle_item(
                         source_key,
                         lambda error=entry["error"]: self._raise(PermanentError(error)),
-                        entry["name"],
+                        self._ledger_rows.get(source_key, {}).get("dest_ref") or entry["name"],
                     )
                     continue
                 script = entry["script"]
