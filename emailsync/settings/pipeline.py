@@ -648,9 +648,10 @@ class SettingsMigration:
         require_line = "require [" + ", ".join(cls._quote_sieve(name) for name in sorted(requirements)) + "];"
         use_mime, body = cls._vacation_mime(vacation)
         body_argument = (":mime " if use_mime else "") + cls._sieve_literal(body)
+        subject_argument = f" :subject {cls._quote_sieve(vacation.subject)}" if vacation.subject else ""
         action = (
-            "vacation :subject "
-            + cls._quote_sieve(vacation.subject or "")
+            "vacation"
+            + subject_argument
             + " :days 7 "
             + body_argument
             + ";"
@@ -752,6 +753,19 @@ class SettingsMigration:
             self.progress.update("skipped")
             return
 
+        if not vacation.text_body and not vacation.html_body:
+            self.log(
+                "info",
+                "Using default text for vacation reply because both source bodies are empty.",
+            )
+            vacation = Vacation(
+                enabled=vacation.enabled,
+                subject=vacation.subject,
+                text_body="I am away and will reply when I return.",
+                html_body=vacation.html_body,
+                from_date=vacation.from_date,
+                to_date=vacation.to_date,
+            )
         content = self._generate_vacation_script(vacation)
         self._upsert_script(
             _VACATION_KEY,

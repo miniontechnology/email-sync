@@ -794,6 +794,33 @@ def test_managesieve_vacation_uses_mime_and_date_window_guards(tmp_path):
     assert "\r\n.\r\n;" in script["content"]
 
 
+def test_managesieve_vacation_omits_empty_subject_and_defaults_empty_body(tmp_path):
+    source = State(
+        capabilities={VACATIONRESPONSE},
+        vacation={"isEnabled": True, "subject": "", "textBody": "", "htmlBody": ""},
+    )
+    destination = State(capabilities={"vacation"})
+    h = Harness(
+        tmp_path,
+        source_type="jmap",
+        dest_type="managesieve",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_filters=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    script = destination.scripts[0]["content"]
+    assert "vacation :days 7" in script
+    assert ":subject" not in script
+    assert "I am away and will reply when I return." in script
+    assert any(
+        "Using default text for vacation reply" in message
+        for level, message in h.logs
+        if level == "info"
+    )
+
+
 @pytest.mark.parametrize(
     ("from_date", "to_date", "expected"),
     [
