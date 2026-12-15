@@ -13,13 +13,15 @@ import zipfile
 from contextlib import asynccontextmanager, nullcontext
 from copy import deepcopy
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
+from cryptography import x509
 from cryptography.exceptions import UnsupportedAlgorithm
-from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import NameOID
 from fastapi import Depends, FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -399,7 +401,93 @@ ACCOUNT_SECRET_FIELDS = (
     "resource_tokens",
     "service_account_key",
     "app_client_secret",
+    "app_certificate_key",
 )
+
+
+def _microsoft_certificate_record(certificate, private_key):
+    expires = certificate.not_valid_after_utc.replace(microsecond=0)
+    return {
+        "pem": certificate.public_bytes(serialization.Encoding.PEM).decode(),
+        "key": private_key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        ).decode(),
+        "thumbprint": certificate.fingerprint(hashes.SHA1()).hex().upper(),
+        "expires": expires.isoformat().replace("+00:00", "Z"),
+    }
+
+
+def _validate_microsoft_certificate(cert_pem, key_pem):
+    if not str(cert_pem or "").strip() or not str(key_pem or "").strip():
+        raise ValueError("Paste both the certificate PEM and its private key PEM.")
+    try:
+        certificate = x509.load_pem_x509_certificate(str(cert_pem).encode())
+    except (TypeError, ValueError, UnsupportedAlgorithm):
+        raise ValueError("Enter a valid certificate PEM.") from None
+    try:
+        private_key = serialization.load_pem_private_key(str(key_pem).encode(), password=None)
+    except (TypeError, ValueError, UnsupportedAlgorithm):
+        raise ValueError("Enter a valid unencrypted private key PEM.") from None
+    if not isinstance(private_key, rsa.RSAPrivateKey) or private_key.key_size < 2048:
+        raise ValueError("The certificate private key must be RSA with at least 2048 bits.")
+    try:
+        public_key = certificate.public_key()
+    except UnsupportedAlgorithm:
+        raise ValueError("The certificate public key algorithm is unsupported.") from None
+    if not isinstance(public_key, rsa.RSAPublicKey) or (
+        public_key.public_numbers() != private_key.public_key().public_numbers()
+    ):
+        raise ValueError("The certificate does not match the private key.")
+    now = datetime.now(UTC)
+    if certificate.not_valid_after_utc <= now:
+        raise ValueError("The certificate has expired.")
+    if certificate.not_valid_before_utc > now:
+        raise ValueError("The certificate is not valid yet.")
+    return _microsoft_certificate_record(certificate, private_key)
+
+
+def _generate_microsoft_certificate(account_name, validity_years):
+    try:
+        years = int(validity_years)
+    except (TypeError, ValueError):
+        raise ValueError("Choose a certificate validity of 1 or 2 years.") from None
+    if years not in (1, 2):
+        raise ValueError("Choose a certificate validity of 1 or 2 years.")
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    now = datetime.now(UTC)
+    common_name = f"email-sync {account_name}".encode()[:64].decode("utf-8", "ignore").rstrip()
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, common_name)])
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(subject)
+        .public_key(private_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now.replace(tzinfo=None))
+        .not_valid_after((now + timedelta(days=365 * years)).replace(tzinfo=None))
+        .sign(private_key, hashes.SHA256())
+    )
+    return _microsoft_certificate_record(certificate, private_key)
+
+
+def _certificate_badge(config, now=None):
+    expires = str(config.get("app_certificate_expires") or "")
+    try:
+        expires_at = datetime.fromisoformat(expires.replace("Z", "+00:00"))
+    except ValueError:
+        return "", "queued"
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=UTC)
+    now = now or datetime.now(UTC)
+    if expires_at <= now:
+        status = "failed"
+    elif expires_at <= now + timedelta(days=30):
+        status = "paused"
+    else:
+        status = "completed"
+    return expires_at.date().isoformat(), status
 
 
 def _validate_service_account_key(value):
@@ -1850,10 +1938,11 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
         if not account:
             return None
         secrets = secretbox.decrypt(account.get("secrets_enc"))
+        config = account["config"]
         return {
             "id": account["id"],
             "name": account["name"],
-            "config": account["config"],
+            "config": config,
             "has_password": bool(secrets.get("password")),
             "has_token": bool(secrets.get("token")),
             "has_client_secret": bool(secrets.get("client_secret")),
@@ -1872,15 +1961,20 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
         accounts = []
         for account in store.list_accounts():
             secrets = secretbox.decrypt(account.get("secrets_enc"))
+            config = account["config"]
+            certificate_expires_date, certificate_badge = _certificate_badge(config)
             accounts.append(
                 {
                     "id": account["id"],
                     "name": account["name"],
-                    "type": account["config"].get("type", ""),
-                    "username": account["config"].get("username", ""),
-                    "url": account["config"].get("url", ""),
-                    "tenant": account["config"].get("tenant", ""),
-                    "auth_method": account["config"].get("auth_method", "password"),
+                    "type": config.get("type", ""),
+                    "username": config.get("username", ""),
+                    "url": config.get("url", ""),
+                    "tenant": config.get("tenant", ""),
+                    "auth_method": config.get("auth_method", "password"),
+                    "app_credential": config.get("app_credential", "secret"),
+                    "app_certificate_expires_date": certificate_expires_date,
+                    "app_certificate_badge": certificate_badge,
                     "has_service_account_key": bool(secrets.get("service_account_key")),
                     "has_app_client_secret": bool(secrets.get("app_client_secret")),
                     "signed_in": bool(
@@ -1909,6 +2003,25 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
             },
         )
 
+    @app.get("/accounts/{account_id}/certificate.cer")
+    async def account_certificate(account_id: int):
+        account = store.get_account(account_id)
+        certificate = (
+            (account.get("config") or {}).get("app_certificate_pem")
+            if account and (account.get("config") or {}).get("app_credential") == "certificate"
+            else None
+        )
+        if not certificate:
+            return HTMLResponse("Certificate not found", status_code=404)
+        return Response(
+            content=certificate,
+            media_type="application/x-pem-file",
+            headers={
+                "Content-Disposition": f'attachment; filename="email-sync-certificate-{account_id}.cer"',
+                "Cache-Control": "no-store",
+            },
+        )
+
     def _save_account(form, account_id=None):
         name = str(form.get("name") or "").strip()
         account_type = str(form.get("type") or "jmap")
@@ -1918,6 +2031,10 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
         if account_type == "google_workspace" and service_account_key_text.strip():
             service_account_key_info = _validate_service_account_key(service_account_key_text)
         app_client_secret_text = str(form.get("app_client_secret") or "")
+        app_credential = str(form.get("app_credential") or "secret").strip()
+        app_certificate_action = str(form.get("app_certificate_action") or "").strip()
+        app_certificate_pem_text = str(form.get("app_certificate_pem") or "")
+        app_certificate_key_text = str(form.get("app_certificate_key_pem") or "")
         config = {
             "type": account_type,
             "url": str(form.get("url") or "").strip(),
@@ -1956,6 +2073,10 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                 }
             )
         elif account_type == "microsoft_app":
+            if app_credential not in ("secret", "certificate"):
+                raise ValueError("Choose a client secret or certificate credential.")
+            if app_certificate_action not in ("", "generate", "upload"):
+                raise ValueError("Choose whether to generate or upload a certificate.")
             tenant = str(form.get("tenant") or "").strip()
             if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,99}", tenant) or tenant.lower() in {
                 "common",
@@ -1985,6 +2106,7 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                     "admin_mode": "microsoft",
                     "master_separator": "",
                     "app_client_id": app_client_id,
+                    "app_credential": app_credential,
                 }
             )
         else:
@@ -2066,7 +2188,7 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                     or old_config.get("app_client_id") != config["app_client_id"]
                 )
             )
-            if app_identity_changed and not app_client_secret_text:
+            if app_identity_changed and app_credential == "secret" and not app_client_secret_text:
                 raise ValueError(
                     "Enter a new client secret because the tenant or application client ID changed."
                 )
@@ -2107,10 +2229,51 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                 if not secrets.get("service_account_key"):
                     raise ValueError("Paste the service account's JSON key.")
             if account_type == "microsoft_app":
-                if app_client_secret_text:
-                    secrets["app_client_secret"] = app_client_secret_text
-                if not secrets.get("app_client_secret"):
-                    raise ValueError("Enter the Microsoft app's client secret.")
+                if app_credential == "secret":
+                    secrets.pop("app_certificate_key", None)
+                    if app_client_secret_text:
+                        secrets["app_client_secret"] = app_client_secret_text
+                    if not secrets.get("app_client_secret"):
+                        raise ValueError("Enter the Microsoft app's client secret.")
+                else:
+                    secrets.pop("app_client_secret", None)
+                    certificate_record = None
+                    if app_certificate_action == "generate":
+                        certificate_record = _generate_microsoft_certificate(
+                            name,
+                            form.get("app_certificate_years") or "1",
+                        )
+                    elif app_certificate_action == "upload":
+                        certificate_record = _validate_microsoft_certificate(
+                            app_certificate_pem_text,
+                            app_certificate_key_text,
+                        )
+                    elif (
+                        current
+                        and old_config.get("type") == "microsoft_app"
+                        and old_config.get("app_credential", "secret") == "certificate"
+                        and old_config.get("app_certificate_pem")
+                        and secrets.get("app_certificate_key")
+                    ):
+                        certificate_record = {
+                            "pem": old_config["app_certificate_pem"],
+                            "key": secrets["app_certificate_key"],
+                            "thumbprint": old_config.get("app_certificate_thumbprint", ""),
+                            "expires": old_config.get("app_certificate_expires", ""),
+                        }
+                    if not certificate_record:
+                        raise ValueError("Generate or upload a certificate for this Microsoft app.")
+                    config.update(
+                        {
+                            "app_certificate_pem": certificate_record["pem"],
+                            "app_certificate_thumbprint": certificate_record["thumbprint"],
+                            "app_certificate_expires": certificate_record["expires"],
+                        }
+                    )
+                    secrets["app_certificate_key"] = certificate_record["key"]
+            elif account_type != "microsoft_app":
+                secrets.pop("app_certificate_key", None)
+                secrets.pop("app_client_secret", None)
             if (
                 issuer_changed
                 and old_config.get("client_registered")

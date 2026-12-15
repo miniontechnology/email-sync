@@ -8,9 +8,11 @@ import os
 import secrets
 import threading
 import time
+import uuid
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
 import httpx
+from cryptography import x509
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
@@ -65,6 +67,57 @@ def _service_account_assertion(key_info, subject, scope, now):
     signature = private_key.sign(
         signing_input.encode(),
         padding.PKCS1v15(),
+        hashes.SHA256(),
+    )
+    return f"{signing_input}.{_base64url(signature)}"
+
+
+def microsoft_client_assertion(tenant, client_id, cert_pem, key_pem, now=None):
+    try:
+        certificate_data = cert_pem.encode() if isinstance(cert_pem, str) else bytes(cert_pem)
+        private_key_data = key_pem.encode() if isinstance(key_pem, str) else bytes(key_pem)
+        certificate = x509.load_pem_x509_certificate(certificate_data)
+        private_key = serialization.load_pem_private_key(private_key_data, password=None)
+    except (TypeError, ValueError, UnsupportedAlgorithm):
+        raise PermanentError("Saved Microsoft app certificate or private key is invalid.") from None
+    if not isinstance(private_key, rsa.RSAPrivateKey) or private_key.key_size < 2048:
+        raise PermanentError("Saved Microsoft app private key must be RSA with at least 2048 bits.")
+    try:
+        public_key = certificate.public_key()
+    except UnsupportedAlgorithm:
+        raise PermanentError("Saved Microsoft app certificate public key algorithm is unsupported.") from None
+    if not isinstance(public_key, rsa.RSAPublicKey) or (
+        public_key.public_numbers() != private_key.public_key().public_numbers()
+    ):
+        raise PermanentError("Saved Microsoft app certificate does not match its private key.")
+
+    if now is None:
+        issued_at = int(time.time())
+    elif hasattr(now, "timestamp"):
+        issued_at = int(now.timestamp())
+    else:
+        issued_at = int(now)
+    token_url = MICROSOFT_APP_TOKEN_URL.format(tenant=tenant)
+    header = {
+        "alg": "PS256",
+        "typ": "JWT",
+        "x5t#S256": _base64url(certificate.fingerprint(hashes.SHA256())),
+    }
+    claims = {
+        "aud": token_url,
+        "iss": client_id,
+        "sub": client_id,
+        "jti": str(uuid.uuid4()),
+        "nbf": issued_at,
+        "iat": issued_at,
+        "exp": issued_at + 600,
+    }
+    encoded_header = _base64url(json.dumps(header, separators=(",", ":")).encode())
+    encoded_claims = _base64url(json.dumps(claims, separators=(",", ":")).encode())
+    signing_input = f"{encoded_header}.{encoded_claims}"
+    signature = private_key.sign(
+        signing_input.encode(),
+        padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=32),
         hashes.SHA256(),
     )
     return f"{signing_input}.{_base64url(signature)}"
@@ -538,20 +591,33 @@ class TokenManager:
             config = account.get("config") or {}
             secret = self.secretbox.decrypt(account.get("secrets_enc"))
             client_secret = secret.get("app_client_secret") or ""
+            app_credential = config.get("app_credential") or "secret"
+            certificate_pem = config.get("app_certificate_pem") or ""
+            certificate_key = secret.get("app_certificate_key") or ""
+            credential_ready = (
+                bool(certificate_pem and certificate_key)
+                if app_credential == "certificate"
+                else bool(client_secret)
+            )
             if (
                 config.get("type") != "microsoft_app"
                 or config.get("admin_mode") != "microsoft"
                 or config.get("auth_method") != "client_credentials"
                 or not config.get("tenant")
                 or not config.get("app_client_id")
-                or not client_secret
+                or app_credential not in ("secret", "certificate")
+                or not credential_ready
             ):
                 raise AuthError(f"Saved account {account_id} has no valid Microsoft app credentials.")
 
             fingerprint = (
                 str(config["tenant"]),
                 str(config["app_client_id"]),
-                hashlib.sha256(client_secret.encode()).hexdigest(),
+                app_credential,
+                hashlib.sha256(
+                    certificate_key.encode() if app_credential == "certificate" else client_secret.encode()
+                ).hexdigest(),
+                hashlib.sha256(certificate_pem.encode()).hexdigest() if certificate_pem else "",
             )
             cached = self._app_tokens.get(cache_key)
             now = time.time()
@@ -562,17 +628,30 @@ class TokenManager:
                     return cached["access_token"]
 
             token_url = MICROSOFT_APP_TOKEN_URL.format(tenant=config["tenant"])
+            token_data = {
+                "grant_type": "client_credentials",
+                "client_id": config["app_client_id"],
+                "scope": scope,
+            }
+            client_assertion = ""
+            if app_credential == "certificate":
+                client_assertion = microsoft_client_assertion(
+                    config["tenant"],
+                    config["app_client_id"],
+                    certificate_pem,
+                    certificate_key,
+                )
+                token_data.update(
+                    {
+                        "client_assertion_type": ("urn:ietf:params:oauth:client-assertion-type:jwt-bearer"),
+                        "client_assertion": client_assertion,
+                    }
+                )
+            else:
+                token_data["client_secret"] = client_secret
             try:
                 with httpx.Client(transport=self.transport, timeout=30) as client:
-                    response = client.post(
-                        token_url,
-                        data={
-                            "grant_type": "client_credentials",
-                            "client_id": config["app_client_id"],
-                            "client_secret": client_secret,
-                            "scope": scope,
-                        },
-                    )
+                    response = client.post(token_url, data=token_data)
             except httpx.TransportError:
                 raise TransientError("Microsoft app token request failed.") from None
 
@@ -590,7 +669,30 @@ class TokenManager:
             description = (lines[0] if lines else "")[:300]
             if client_secret:
                 description = description.replace(client_secret, "[redacted]")
+            if client_assertion:
+                description = description.replace(client_assertion, "[redacted]")
+            certificate_error = f"{error or ''} {description}".casefold()
+            if app_credential == "certificate" and (
+                "aadsts700027" in certificate_error
+                or "aadsts700024" in certificate_error
+                or (
+                    "aadsts" in certificate_error
+                    and any(word in certificate_error for word in ("certificate", "assertion"))
+                    and any(
+                        word in certificate_error for word in ("invalid", "expired", "not valid", "rejected")
+                    )
+                )
+            ):
+                raise AuthError(
+                    "Certificate rejected or expired: upload this account's certificate to the Entra "
+                    "app (Certificates & secrets), or generate a new one."
+                )
             if error == "invalid_client":
+                if app_credential == "certificate":
+                    raise AuthError(
+                        f"Microsoft rejected the app's client ID or certificate for tenant "
+                        f"{config['tenant']}. Check the client ID and certificate registration."
+                    )
                 raise AuthError(
                     f"Microsoft rejected the app's client ID or secret for tenant {config['tenant']}. "
                     "Check the client ID, or create a new client secret (secrets expire)."

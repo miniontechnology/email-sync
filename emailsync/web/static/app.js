@@ -26,6 +26,8 @@ document.addEventListener("DOMContentLoaded", () => {
 
   const accountType = document.querySelector('form.form-stack select[name="type"]');
   if (accountType) {
+    const appCredential = accountType.form.querySelector('[name="app_credential"]');
+    const certificateAction = accountType.form.querySelector('[name="app_certificate_action"]');
     const updateAccountForm = () => {
       const isWorkspace = accountType.value === "google_workspace";
       const isMicrosoftApp = accountType.value === "microsoft_app";
@@ -41,7 +43,26 @@ document.addEventListener("DOMContentLoaded", () => {
       const appClientId = accountType.form.querySelector('[name="app_client_id"]');
       const appClientSecret = accountType.form.querySelector('[name="app_client_secret"]');
       if (appClientId) appClientId.closest(".field").hidden = !isMicrosoftApp;
-      if (appClientSecret) appClientSecret.closest(".field").hidden = !isMicrosoftApp;
+      const certificateMode = appCredential?.value === "certificate";
+      if (appClientSecret) {
+        appClientSecret.closest(".field").hidden = !isMicrosoftApp || certificateMode;
+      }
+      const credentialField = accountType.form.querySelector("[data-microsoft-app-field] select[name='app_credential']")
+        ?.closest(".field");
+      if (credentialField) credentialField.hidden = !isMicrosoftApp;
+      const certificateActionField = accountType.form.querySelector("[data-app-certificate-action-field]");
+      if (certificateActionField) certificateActionField.hidden = !isMicrosoftApp || !certificateMode;
+      const certificateYearsField = accountType.form.querySelector("[data-app-certificate-years-field]");
+      if (certificateYearsField) {
+        certificateYearsField.hidden = !isMicrosoftApp || !certificateMode || certificateAction?.value !== "generate";
+      }
+      for (const field of accountType.form.querySelectorAll("[data-app-certificate-upload-field]")) {
+        field.hidden = !isMicrosoftApp || !certificateMode || certificateAction?.value !== "upload";
+      }
+      const secretHelp = accountType.form.querySelector("[data-app-secret-help]");
+      if (secretHelp) secretHelp.hidden = certificateMode;
+      const certificateHelp = accountType.form.querySelector("[data-app-certificate-help]");
+      if (certificateHelp) certificateHelp.hidden = !certificateMode;
       const keyField = accountType.form.querySelector("[data-service-account-key-field]");
       if (keyField) keyField.hidden = !isWorkspace;
       for (const selector of ["[data-admin-help]", "[data-google-oauth-help]"]) {
@@ -56,6 +77,8 @@ document.addEventListener("DOMContentLoaded", () => {
       if (oauthPanel) oauthPanel.hidden = isWorkspace || isMicrosoftApp;
     };
     accountType.addEventListener("change", updateAccountForm);
+    appCredential?.addEventListener("change", updateAccountForm);
+    certificateAction?.addEventListener("change", updateAccountForm);
     updateAccountForm();
   }
 
