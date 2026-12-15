@@ -171,14 +171,26 @@ class ManageSieveClient:
         for name in names:
             try:
                 content = self.client.getscript(name)
+            except (AuthError, TransientError):
+                raise
             except Exception as exc:
                 if self._is_network_error(exc):
                     raise TransientError(f"ManageSieve GETSCRIPT failed for {name!r}: {exc}") from exc
-                raise PermanentError(f"ManageSieve GETSCRIPT failed for {name!r}: {exc}") from exc
-            if content is None:
-                raise PermanentError(
-                    f"ManageSieve GETSCRIPT failed for {name!r}: {self._server_message(self.client)}"
+                scripts.append(
+                    {"name": name, "error": f"ManageSieve GETSCRIPT failed for {name!r}: {exc}"}
                 )
+                continue
+            if content is None:
+                scripts.append(
+                    {
+                        "name": name,
+                        "error": (
+                            f"ManageSieve GETSCRIPT failed for {name!r}: "
+                            f"{self._server_message(self.client)}"
+                        ),
+                    }
+                )
+                continue
             scripts.append({"name": name, "content": content, "active": name == active})
         return scripts
 

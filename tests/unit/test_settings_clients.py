@@ -26,6 +26,7 @@ class FakeSieveClient:
     errmsg = b""
     put_result = True
     set_active_result = True
+    getscript_errors = {}
 
     def __init__(self, host, **kwargs):
         self.host = host
@@ -38,6 +39,7 @@ class FakeSieveClient:
         self.connect_error = type(self).connect_error
         self.put_result = type(self).put_result
         self.set_active_result = type(self).set_active_result
+        self.getscript_errors = dict(type(self).getscript_errors)
         self.active = "active"
         self.names = ["inactive"]
         self.logout_called = False
@@ -56,6 +58,8 @@ class FakeSieveClient:
         return self.active, self.names
 
     def getscript(self, name):
+        if name in self.getscript_errors:
+            raise self.getscript_errors[name]
         return f"# {name}\n"
 
     def putscript(self, _name, _content):
@@ -77,6 +81,7 @@ def reset_fake_sieve_client():
     FakeSieveClient.errmsg = b""
     FakeSieveClient.put_result = True
     FakeSieveClient.set_active_result = True
+    FakeSieveClient.getscript_errors = {}
 
 
 @pytest.mark.parametrize(
@@ -175,6 +180,38 @@ def test_managesieve_maps_auth_network_and_server_rejection_errors(monkeypatch):
     client.client.set_active_result = False
     with pytest.raises(PermanentError, match="unsupported extension"):
         client.set_active("bad")
+
+
+def test_managesieve_script_read_failure_isolated_per_name(monkeypatch):
+    FakeSieveClient.instances = []
+    monkeypatch.setattr(managesieve, "_VerifiedTLSClient", FakeSieveClient)
+    client = ManageSieveClient(
+        Endpoint("managesieve", host="sieve.example.test", username="alice", password="secret")
+    ).connect()
+    client.client.active = "unreadable"
+    client.client.names = ["unreadable", "readable"]
+    client.client.getscript_errors = {"unreadable": PermanentError("corrupt script")}
+
+    assert client.scripts() == [
+        {
+            "name": "unreadable",
+            "error": "ManageSieve GETSCRIPT failed for 'unreadable': corrupt script",
+        },
+        {"name": "readable", "content": "# readable\n", "active": False},
+    ]
+
+
+def test_managesieve_transient_script_read_failure_still_raises(monkeypatch):
+    FakeSieveClient.instances = []
+    monkeypatch.setattr(managesieve, "_VerifiedTLSClient", FakeSieveClient)
+    client = ManageSieveClient(
+        Endpoint("managesieve", host="sieve.example.test", username="alice", password="secret")
+    ).connect()
+    client.client.names = ["temporary", "readable"]
+    client.client.getscript_errors = {"temporary": TransientError("temporary failure")}
+
+    with pytest.raises(TransientError, match="temporary failure"):
+        client.scripts()
 
 
 def test_managesieve_tls_verification_is_enabled_unless_insecure(monkeypatch):

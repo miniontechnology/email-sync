@@ -55,18 +55,23 @@ class FakeSettingsClient:
     def scripts(self):
         if error := self.state.read_errors.get("scripts"):
             raise error
-        return [
-            {
-                "name": script["name"],
-                "content": (
-                    "\n".join(script["content"].splitlines())
-                    if self.endpoint.type == "managesieve"
-                    else script["content"]
-                ),
-                "active": bool(script.get("active")),
-            }
-            for script in self.state.scripts
-        ]
+        records = []
+        for script in self.state.scripts:
+            if error := self.state.read_errors.get(f"script:{script['name']}"):
+                records.append({"name": script["name"], "error": str(error)})
+                continue
+            records.append(
+                {
+                    "name": script["name"],
+                    "content": (
+                        "\n".join(script["content"].splitlines())
+                        if self.endpoint.type == "managesieve"
+                        else script["content"]
+                    ),
+                    "active": bool(script.get("active")),
+                }
+            )
+        return records
 
     def sieve_scripts(self):
         if error := self.state.read_errors.get("scripts"):
@@ -256,6 +261,29 @@ def test_scripts_copy_inactive_first_activate_last_and_rerun_already(tmp_path):
     assert h.run().status == "completed"
     assert h.task["copied"] == 0
     assert h.task["already"] == 2
+
+
+def test_unreadable_source_script_fails_without_blocking_remaining_scripts(tmp_path):
+    source = State(
+        scripts=[
+            {"name": "unreadable", "content": "broken;", "active": False},
+            {"name": "readable", "content": "keep;", "active": False},
+        ],
+        read_errors={"script:unreadable": PermanentError("corrupt script")},
+    )
+    destination = State()
+    h = Harness(
+        tmp_path,
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed_with_errors"
+    assert [script["name"] for script in destination.scripts] == ["readable"]
+    assert h.task["failed"] == 1
+    assert h.task["copied"] == 1
+    assert any("corrupt script" in message for _, message in h.logs)
 
 
 def test_manage_sieve_script_with_trailing_newline_is_already_on_rerun(tmp_path):

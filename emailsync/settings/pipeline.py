@@ -215,6 +215,10 @@ class SettingsMigration:
         scripts = []
         for record in records:
             name = self._text(self._value(record, "name", ""))
+            error = self._value(record, "error")
+            if error:
+                scripts.append({"name": name, "error": self._text(error)})
+                continue
             content = self._text(self._value(record, "content", ""))
             scripts.append(
                 {
@@ -337,7 +341,10 @@ class SettingsMigration:
         )
 
     def _active_script(self, scripts):
-        return next((item for item in scripts if item["script"].active), None)
+        return next(
+            (item for item in scripts if item.get("script") and item["script"].active),
+            None,
+        )
 
     def _is_owned_script(self, item):
         script = item["script"]
@@ -371,6 +378,13 @@ class SettingsMigration:
             return
         current = self._active_script(scripts)
         if current and current["script"].name == target["script"].name:
+            return
+        if any(item.get("error") for item in scripts):
+            self.log(
+                "warning",
+                f"Unable to verify the active Sieve script; leaving "
+                f"{target['script'].name!r} inactive.",
+            )
             return
         if current and not self._is_owned_script(current):
             self.log(
@@ -425,7 +439,16 @@ class SettingsMigration:
         if jmap_managed_reserved and prior_name == "managed":
             prior_name = None
         target_name = prior_name or desired_name
-        by_name = {item["script"].name: item for item in scripts}
+        unreadable = {item["name"]: item["error"] for item in scripts if item.get("error")}
+        if target_name in unreadable:
+            raise PermanentError(
+                f"Unable to read destination Sieve script {target_name!r}: {unreadable[target_name]}"
+            )
+        by_name = {
+            item["script"].name: item
+            for item in scripts
+            if item.get("script")
+        }
         current = by_name.get(target_name)
         normalized_content = self._normalize_script(content)
         digest = self._digest(normalized_content)
@@ -639,7 +662,16 @@ class SettingsMigration:
 
     def _deactivate_owned_vacation_script(self, row, scripts, client):
         name = row.get("dest_ref")
-        current = next((item for item in scripts if item["script"].name == name), None)
+        unreadable = next(
+            (item for item in scripts if item.get("name") == name and item.get("error")),
+            None,
+        )
+        if unreadable:
+            raise PermanentError(f"Unable to read destination Sieve script {name!r}: {unreadable['error']}")
+        current = next(
+            (item for item in scripts if item.get("script") and item["script"].name == name),
+            None,
+        )
         if not name or not row.get("match_key") or not current:
             return None
         if self._digest(self._normalize_script(current["script"].content)) != row["match_key"]:
@@ -1005,7 +1037,18 @@ class SettingsMigration:
                     lambda: self._raise(source_script_error),
                 )
 
-            for entry in sorted(source_scripts, key=lambda item: item["script"].active):
+            for entry in sorted(
+                source_scripts,
+                key=lambda item: bool(item.get("script") and item["script"].active),
+            ):
+                if entry.get("error"):
+                    source_key = f"sieve:{entry['name']}"
+                    self._handle_item(
+                        source_key,
+                        lambda error=entry["error"]: self._raise(PermanentError(error)),
+                        entry["name"],
+                    )
+                    continue
                 script = entry["script"]
                 source_key = f"sieve:{script.name}"
                 if (
