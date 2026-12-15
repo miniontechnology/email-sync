@@ -488,6 +488,11 @@ class SettingsMigration:
                     f"copying this script as {migrated_name!r}.",
                 )
                 target_name = migrated_name
+                if target_name in unreadable:
+                    raise PermanentError(
+                        f"Unable to read destination Sieve script {target_name!r}: "
+                        f"{unreadable[target_name]}"
+                    )
                 current = by_name.get(target_name)
                 row = self._ledger_rows.get(source_key, {})
                 owned = bool(row.get("dest_ref") == target_name and row.get("match_key"))

@@ -377,6 +377,29 @@ def test_unowned_script_collision_uses_migrated_suffix(tmp_path):
     assert any("copying this script as 'rules (migrated)'" in message for _level, message in h.logs)
 
 
+def test_unreadable_migrated_fallback_is_not_overwritten(tmp_path):
+    source = State(scripts=[{"name": "rules", "content": "keep;", "active": False}])
+    destination = State(
+        scripts=[
+            {"name": "rules", "content": "discard;", "active": False},
+            {"name": "rules (migrated)", "content": "existing;", "active": False},
+        ],
+        read_errors={"script:rules (migrated)": PermanentError("corrupt fallback")},
+    )
+    h = Harness(
+        tmp_path,
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed_with_errors"
+    assert destination.scripts[1]["content"] == "existing;"
+    assert destination.operations.count("put:rules (migrated)") == 0
+    assert h.task["failed"] == 1
+    assert any("rules (migrated)" in message for _, message in h.logs)
+
+
 def test_jmap_vacation_destination_never_receives_managed_script_name(tmp_path):
     source = State(scripts=[{"name": "managed", "content": "keep;", "active": False}])
     destination = State(capabilities={VACATIONRESPONSE})
