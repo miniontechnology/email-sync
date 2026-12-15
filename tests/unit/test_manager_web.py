@@ -17,7 +17,7 @@ from emailsync.jobs.control import TaskResult
 from emailsync.jobs.manager import JobManager, ResetConfirmationRequired, merge_saved_settings
 from emailsync.mail.folders import Folder
 from emailsync.options import Endpoint, JobConfig, Options
-from emailsync.web.app import _config_to_values, create_app
+from emailsync.web.app import _config_to_values, _safe_form_values, create_app
 
 
 class CompletedMigration:
@@ -97,6 +97,8 @@ def edit_form_data(**overrides):
 def test_options_default_state_sync_enabled_and_stale_removal_disabled():
     options = Options.from_dict({})
 
+    assert options.graph_contact_photos is True
+    assert options.graph_event_attachments is True
     assert options.sync_flags_labels is True
     assert options.remove_stale_labels is False
     assert options.update_changed_items is True
@@ -108,6 +110,29 @@ def test_options_default_state_sync_enabled_and_stale_removal_disabled():
     assert options.max_deletions == 50
     assert options.max_deletion_percent == 10
     assert options.full_check_hours == 24
+
+
+def test_graph_contact_photos_option_persists_in_edit_values():
+    config = config_with_contacts()
+    config.options.graph_contact_photos = False
+    public, _secrets = config.split()
+
+    loaded = JobConfig.from_dict(public)
+
+    assert loaded.options.graph_contact_photos is False
+    assert _config_to_values(public)["graph_contact_photos"] == ""
+
+
+def test_graph_event_attachments_option_persists_in_edit_values():
+    config = config_with_contacts()
+    config.options.graph_event_attachments = False
+    public, _secrets = config.split()
+
+    loaded = JobConfig.from_dict(public)
+
+    assert loaded.options.graph_event_attachments is False
+    assert _config_to_values(public)["graph_event_attachments"] == ""
+    assert _safe_form_values({"graph_event_attachments": ""})["graph_event_attachments"] == ""
 
 
 def test_two_way_option_validation_and_edit_values(tmp_path):
@@ -676,6 +701,11 @@ def test_web_dashboard_detail_validation_and_secret_redaction(tmp_path):
         )
         assert 'name="remove_stale_labels" checked' not in form.text
         assert 'name="two_way" checked' not in form.text
+        assert "data-graph-contact-photos hidden" in form.text
+        assert 'name="graph_contact_photos" checked' in form.text
+        assert "data-graph-event-attachments hidden" in form.text
+        assert 'name="graph_event_attachments" checked' in form.text
+        assert "downloads on event writes" in form.text
         assert "CardDAV/CalDAV" in form.text
         contacts_dest = form.text.split('name="contacts_dest_type"', 1)[1].split("</select>", 1)[0]
         assert '<option value="graph"' in contacts_dest

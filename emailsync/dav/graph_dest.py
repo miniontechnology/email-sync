@@ -1,9 +1,13 @@
 """Microsoft Graph contacts and calendar destinations."""
 
+import base64
 import datetime as dt
 import logging
 import re
+from io import BytesIO
 from urllib.parse import quote
+
+from PIL import Image
 
 from emailsync.connectors.graph import (
     GraphBadRequestError,
@@ -18,6 +22,7 @@ from emailsync.dav.graph_convert import (
     contact_to_vcard,
     event_to_ics,
     ics_to_graph_event,
+    vcard_photo,
     vcard_to_graph_contact,
 )
 from emailsync.dav.graph_folders import contact_folder_entries
@@ -31,6 +36,10 @@ PENDING_PROPERTY_ID = "String {6f0f4b7e-2f6b-4a8e-9d3c-5b1e7c2a9f41} Name EmailS
 EVENT_EXPAND = (
     f"singleValueExtendedProperties($filter=id eq '{UID_PROPERTY_ID}' or id eq '{PENDING_PROPERTY_ID}')"
 )
+MAX_CONTACT_PHOTO_BYTES = 4 * 1024 * 1024
+SMALL_ATTACHMENT_BYTES = 3 * 1024 * 1024
+MAX_DEST_ATTACHMENT_BYTES = 150 * 1024 * 1024
+UPLOAD_CHUNK_BYTES = 4 * 1024 * 1024
 logger = logging.getLogger(__name__)
 
 
@@ -252,7 +261,41 @@ class GraphContactsDestination(GraphDestinationBase):
         ref = str(response.get("id") or "")
         if not ref:
             raise PermanentError("Microsoft Graph did not return an ID for the created contact.")
+        self._upload_photo(ref, data)
         return ref
+
+    def _upload_photo(self, ref, data):
+        photo = vcard_photo(data)
+        if photo is None:
+            return
+        photo_bytes, content_type = photo
+        if str(content_type or "").casefold() != "image/jpeg":
+            try:
+                with Image.open(BytesIO(photo_bytes)) as image:
+                    if image.mode in ("RGBA", "LA") or "transparency" in image.info:
+                        rgba = image.convert("RGBA")
+                        rgb = Image.new("RGB", rgba.size, (255, 255, 255))
+                        rgb.paste(rgba, mask=rgba.getchannel("A"))
+                    else:
+                        rgb = image.convert("RGB")
+                    output = BytesIO()
+                    rgb.save(output, format="JPEG", quality=90)
+                    photo_bytes = output.getvalue()
+            except Exception as exc:
+                logger.warning(
+                    "Graph contact photo could not be converted to JPEG for contact %s: %s",
+                    ref,
+                    exc,
+                )
+                return
+        if len(photo_bytes) > MAX_CONTACT_PHOTO_BYTES:
+            logger.warning("Skipping Graph contact photo over 4 MB for contact %s.", ref)
+            return
+        path = f"{self.user_path}/contacts/{quote(str(ref), safe='')}/photo/$value"
+        try:
+            self.client.put_bytes(path, photo_bytes, "image/jpeg")
+        except Exception as exc:
+            logger.warning("Graph contact photo upload failed for contact %s: %s", ref, exc)
 
     def update(self, collection, ref, etag, data):
         path = f"{self.user_path}/contacts/{quote(str(ref), safe='')}"
@@ -262,6 +305,7 @@ class GraphContactsDestination(GraphDestinationBase):
             self.client.patch(path, body, headers=headers)
         except (GraphNotFoundError, GraphPreconditionFailedError):
             return False
+        self._upload_photo(ref, data)
         return True
 
     def delete(self, ref, etag):
@@ -531,6 +575,48 @@ class GraphCalendarsDestination(GraphDestinationBase):
                 pass
         self._pending.pop(uid, None)
 
+    def _upload_attachments(self, event_ref, event, attachments):
+        for name, content_type, content in attachments:
+            size = len(content)
+            if size > MAX_DEST_ATTACHMENT_BYTES:
+                logger.warning(
+                    "Skipping attachment %s for event %s (%s): file exceeds 150 MB.",
+                    name,
+                    event.get("subject") or "Untitled event",
+                    event_ref,
+                )
+                continue
+            attachment_path = f"{self._event_path(event_ref)}/attachments"
+            if size < SMALL_ATTACHMENT_BYTES:
+                self.client.post(
+                    attachment_path,
+                    {
+                        "@odata.type": "#microsoft.graph.fileAttachment",
+                        "name": name,
+                        "contentType": content_type or "application/octet-stream",
+                        "contentBytes": base64.b64encode(content).decode("ascii"),
+                    },
+                )
+                continue
+
+            session = self.client.post(
+                f"{attachment_path}/createUploadSession",
+                {
+                    "AttachmentItem": {
+                        "attachmentType": "file",
+                        "name": name,
+                        "size": size,
+                        "contentType": content_type or "application/octet-stream",
+                    }
+                },
+            )
+            upload_url = session.get("uploadUrl")
+            if not upload_url:
+                raise PermanentError("Microsoft Graph did not return an attachment upload URL.")
+            for start in range(0, size, UPLOAD_CHUNK_BYTES):
+                chunk = content[start : start + UPLOAD_CHUNK_BYTES]
+                self.client.upload_session_put(upload_url, chunk, start, size)
+
     def _apply_series_exceptions(self, series_id, uid, body, overrides, exdates):
         all_day = bool(body.get("isAllDay"))
         for recurrence_id in exdates:
@@ -556,11 +642,11 @@ class GraphCalendarsDestination(GraphDestinationBase):
             self.client.patch(self._event_path(instance["id"]), patch)
 
     def _create(self, collection, data, final_pending):
-        body, overrides, exdates = ics_to_graph_event(data)
+        body, overrides, exdates, attachments = ics_to_graph_event(data)
         uid = self._put_uid(data)
         self._clear_pending_for_uid(uid)
         recurring = "recurrence" in body
-        if not recurring and final_pending == "0":
+        if not recurring and final_pending == "0" and not attachments:
             body["singleValueExtendedProperties"] = [{"id": UID_PROPERTY_ID, "value": uid}]
             response = self.client.post(collection["href"], body)
             ref = str(response.get("id") or "")
@@ -580,6 +666,7 @@ class GraphCalendarsDestination(GraphDestinationBase):
         try:
             if recurring:
                 self._apply_series_exceptions(created_ref, uid, body, overrides, exdates)
+            self._upload_attachments(created_ref, body, attachments)
             self.client.patch(
                 self._event_path(created_ref),
                 {"singleValueExtendedProperties": [{"id": PENDING_PROPERTY_ID, "value": final_pending}]},
@@ -597,8 +684,8 @@ class GraphCalendarsDestination(GraphDestinationBase):
         return self._create(collection, data, final_pending="0")
 
     def update(self, collection, ref, etag, data):
-        body, overrides, exdates = ics_to_graph_event(data)
-        if "recurrence" not in body and not overrides and not exdates:
+        body, overrides, exdates, attachments = ics_to_graph_event(data)
+        if "recurrence" not in body and not overrides and not exdates and not attachments:
             if self._event_types.get(str(ref)) == "singleInstance":
                 headers = {"If-Match": str(etag)} if etag else None
                 try:

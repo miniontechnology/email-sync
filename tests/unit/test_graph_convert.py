@@ -3,7 +3,15 @@ import datetime as dt
 import pytest
 from icalendar import Calendar
 
-from emailsync.dav.graph_convert import contact_to_vcard, event_to_ics, ics_to_graph_event
+from emailsync.dav.graph_convert import (
+    GRAPH_ATTACHMENT_PREFIX,
+    _event_body,
+    contact_to_vcard,
+    event_to_ics,
+    graph_attachment_placeholders,
+    ics_to_graph_event,
+    replace_graph_attachment_placeholders,
+)
 from emailsync.dav.source import _decode_objects
 from emailsync.errors import PermanentError
 
@@ -591,7 +599,7 @@ def test_event_is_deterministic_and_decodes_once_with_graph_uid():
     ],
 )
 def test_ics_to_graph_event_maps_timed_timezones(lines, expected_start, expected_end, expected_timezone):
-    body, overrides, exdates = ics_to_graph_event(_ics_event(*lines))
+    body, overrides, exdates, _ = ics_to_graph_event(_ics_event(*lines))
 
     assert body["start"] == {"dateTime": expected_start, "timeZone": expected_timezone}
     assert body["end"] == {"dateTime": expected_end, "timeZone": expected_timezone}
@@ -601,7 +609,7 @@ def test_ics_to_graph_event_maps_timed_timezones(lines, expected_start, expected
 
 
 def test_ics_to_graph_event_keeps_fall_back_fold_one_end_in_utc():
-    body, _, _ = ics_to_graph_event(
+    body, _, _, _ = ics_to_graph_event(
         _ics_event(
             "DTSTART;TZID=America/New_York:20261101T003000",
             "DTEND:20261101T063000Z",
@@ -613,7 +621,7 @@ def test_ics_to_graph_event_keeps_fall_back_fold_one_end_in_utc():
 
 
 def test_ics_to_graph_event_uses_utc_for_unmapped_timezone():
-    body, _, _ = ics_to_graph_event(
+    body, _, _, _ = ics_to_graph_event(
         _ics_event(
             "DTSTART;TZID=Etc/GMT+5:20240701T090000",
             "DTEND;TZID=Etc/GMT+5:20240701T100000",
@@ -625,12 +633,12 @@ def test_ics_to_graph_event_uses_utc_for_unmapped_timezone():
 
 
 def test_ics_to_graph_event_maps_all_day_and_duration():
-    implicit_end, _, _ = ics_to_graph_event(_ics_event("DTSTART;VALUE=DATE:20241001"))
-    explicit_end, _, _ = ics_to_graph_event(
+    implicit_end, _, _, _ = ics_to_graph_event(_ics_event("DTSTART;VALUE=DATE:20241001"))
+    explicit_end, _, _, _ = ics_to_graph_event(
         _ics_event("DTSTART;VALUE=DATE:20241001", "DTEND;VALUE=DATE:20241004")
     )
-    duration_end, _, _ = ics_to_graph_event(_ics_event("DTSTART;VALUE=DATE:20241001", "DURATION:P2D"))
-    timed_duration, _, _ = ics_to_graph_event(
+    duration_end, _, _, _ = ics_to_graph_event(_ics_event("DTSTART;VALUE=DATE:20241001", "DURATION:P2D"))
+    timed_duration, _, _, _ = ics_to_graph_event(
         _ics_event(
             "DTSTART;TZID=America/New_York:20241001T090000",
             "DURATION:PT45M",
@@ -649,7 +657,7 @@ def test_ics_to_graph_event_maps_all_day_and_duration():
 
 
 def test_ics_to_graph_event_maps_cancelled_details_and_reminders():
-    body, _, _ = ics_to_graph_event(
+    body, _, _, _ = ics_to_graph_event(
         _ics_event(
             "DTSTART:20240701T160000Z",
             "DTEND:20240701T170000Z",
@@ -839,7 +847,7 @@ def test_ics_to_graph_event_maps_cancelled_details_and_reminders():
     ],
 )
 def test_ics_to_graph_event_maps_supported_recurrences(start, rrule, expected_pattern, expected_range):
-    body, _, _ = ics_to_graph_event(_ics_event(start, rrule))
+    body, _, _, _ = ics_to_graph_event(_ics_event(start, rrule))
 
     assert body["recurrence"] == {"pattern": expected_pattern, "range": expected_range}
 
@@ -849,7 +857,7 @@ def test_ics_to_graph_event_maps_supported_recurrences(start, rrule, expected_pa
     (("20270105T140000Z", "2027-01-04"), ("20270105T160000Z", "2027-01-05")),
 )
 def test_ics_to_graph_event_adjusts_timed_until_to_occurrence_start(until, expected_end):
-    body, _, _ = ics_to_graph_event(
+    body, _, _, _ = ics_to_graph_event(
         _ics_event(
             "DTSTART;TZID=America/New_York:20270104T100000",
             f"RRULE:FREQ=DAILY;UNTIL={until}",
@@ -866,7 +874,7 @@ def test_ics_to_graph_event_rejects_yearly_constraints_without_by_month(rrule):
 
 
 def test_ics_to_graph_event_unconstrained_yearly_uses_dtstart_month_and_day():
-    body, _, _ = ics_to_graph_event(_ics_event("DTSTART:20240512T090000Z", "RRULE:FREQ=YEARLY"))
+    body, _, _, _ = ics_to_graph_event(_ics_event("DTSTART:20240512T090000Z", "RRULE:FREQ=YEARLY"))
 
     assert body["recurrence"]["pattern"] == {
         "type": "absoluteYearly",
@@ -886,7 +894,7 @@ def test_ics_to_graph_event_unconstrained_yearly_uses_dtstart_month_and_day():
 @pytest.mark.parametrize("day", (29, 30, 31))
 def test_ics_to_graph_event_accepts_clamped_month_end_rules(frequency, month_clause, start, month, day):
     monthdays = ",".join(str(value) for value in range(28, day + 1))
-    body, _, _ = ics_to_graph_event(
+    body, _, _, _ = ics_to_graph_event(
         _ics_event(start, f"RRULE:FREQ={frequency}{month_clause};BYMONTHDAY={monthdays};BYSETPOS=-1")
     )
     pattern = {
@@ -917,7 +925,7 @@ def test_ics_to_graph_event_warns_when_short_month_rule_moves_later(
     day,
 ):
     with caplog.at_level("WARNING"):
-        body, _, _ = ics_to_graph_event(
+        body, _, _, _ = ics_to_graph_event(
             _ics_event(start, f"RRULE:FREQ={frequency}{month_clause};BYMONTHDAY={day}")
         )
     pattern = {
@@ -1063,9 +1071,88 @@ def test_ics_to_graph_event_rejects_tasks_and_journals():
 def test_graph_recurrence_round_trips_through_ics(recurrence):
     original = _event(recurrence=recurrence)
 
-    body, _, _ = ics_to_graph_event(event_to_ics(original))
+    body, _, _, _ = ics_to_graph_event(event_to_ics(original))
 
     assert body["recurrence"] == recurrence
+
+
+def test_graph_event_binary_attachments_round_trip():
+    original = _event()
+    attachment = ("agenda.pdf", "application/pdf", b"pdf bytes")
+
+    data = event_to_ics(original, attachments=[attachment])
+    body, overrides, exdates, attachments = ics_to_graph_event(data)
+
+    assert body["subject"] == original["subject"]
+    assert overrides == []
+    assert exdates == []
+    assert attachments == [attachment]
+
+
+@pytest.mark.parametrize(
+    ("parameters", "expected_name", "expected_type"),
+    [
+        ("X-FILENAME=first.pdf;FILENAME=second.pdf;FMTTYPE=application/pdf", "first.pdf", "application/pdf"),
+        ("FILENAME=second.pdf;FMTTYPE=application/pdf", "second.pdf", "application/pdf"),
+        ("", "attachment", "application/octet-stream"),
+    ],
+)
+def test_ics_event_attachment_name_and_content_type_fallback(parameters, expected_name, expected_type):
+    parameter_text = f";{parameters}" if parameters else ""
+    _body, _overrides, _exdates, attachments = ics_to_graph_event(
+        _ics_event(
+            "DTSTART:20240701T160000Z",
+            f"ATTACH;VALUE=BINARY;ENCODING=BASE64{parameter_text}:cGRm",
+        )
+    )
+
+    assert attachments == [(expected_name, expected_type, b"pdf")]
+
+
+def test_ics_uri_attachments_are_preserved_in_event_body():
+    body, _overrides, _exdates, attachments = ics_to_graph_event(
+        _ics_event(
+            "DTSTART:20240701T160000Z",
+            "ATTACH:https://example.test/agenda.ics",
+        )
+    )
+
+    assert body["body"]["content"] == "Attachments:\nhttps://example.test/agenda.ics"
+    assert attachments == []
+
+
+def test_graph_attachment_placeholders_are_not_uploaded_or_listed_in_event_body():
+    placeholder = "emailsync-graph-attachment:event/attachment"
+    data = _ics_event(
+        "DTSTART:20240701T160000Z",
+        f"ATTACH;VALUE=URI;FMTTYPE=application/pdf;X-FILENAME=agenda.pdf;X-EMAILSYNC-SIZE=3:{placeholder}",
+    )
+    event = Calendar.from_ical(data).walk("VEVENT")[0]
+
+    body = _event_body(event)[0]
+    assert placeholder not in body["body"]["content"]
+    with pytest.raises(PermanentError, match="placeholders must be downloaded"):
+        ics_to_graph_event(data)
+
+
+def test_folded_graph_attachment_placeholder_is_detected_and_replaced():
+    name = "n" * 56 + ".pdf"
+    content_type = "application/" + "x" * 68
+    uri = f"{GRAPH_ATTACHMENT_PREFIX}event/attachment"
+    data = event_to_ics(
+        _event(),
+        attachment_placeholders=[(name, content_type, 3, uri)],
+    )
+
+    assert GRAPH_ATTACHMENT_PREFIX.encode("ascii") not in data
+    assert graph_attachment_placeholders(data) == [(uri, name, content_type, 3)]
+
+    materialized = replace_graph_attachment_placeholders(
+        data,
+        {uri: (name, content_type, b"abc")},
+    )
+    assert not graph_attachment_placeholders(materialized)
+    assert ics_to_graph_event(materialized)[3] == [(name, content_type, b"abc")]
 
 
 @pytest.mark.parametrize(
@@ -1073,7 +1160,7 @@ def test_graph_recurrence_round_trips_through_ics(recurrence):
     ((1, "first"), (2, "second"), (3, "third"), (4, "fourth"), (-1, "last")),
 )
 def test_ics_to_graph_accepts_each_relative_monthly_ordinal(ordinal, expected):
-    body, _, _ = ics_to_graph_event(
+    body, _, _, _ = ics_to_graph_event(
         _ics_event(
             "DTSTART:20240701T090000Z",
             f"RRULE:FREQ=MONTHLY;BYDAY={ordinal}MO",
@@ -1091,7 +1178,7 @@ def test_ics_to_graph_accepts_each_relative_monthly_ordinal(ordinal, expected):
     ((1, "first"), (2, "second"), (3, "third"), (4, "fourth"), (-1, "last")),
 )
 def test_ics_to_graph_accepts_each_weekday_set_position(position, expected):
-    body, _, _ = ics_to_graph_event(
+    body, _, _, _ = ics_to_graph_event(
         _ics_event(
             "DTSTART:20240701T090000Z",
             f"RRULE:FREQ=MONTHLY;BYDAY=MO,WE;BYSETPOS={position}",
@@ -1125,7 +1212,7 @@ def test_ics_to_graph_normalizes_cancelled_override_and_exdate():
         b"END:VCALENDAR\r\n"
     )
 
-    _, overrides, exdates = ics_to_graph_event(data)
+    _, overrides, exdates, _ = ics_to_graph_event(data)
 
     assert overrides == []
     assert exdates == [

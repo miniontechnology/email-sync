@@ -1,17 +1,20 @@
 """Deterministic Microsoft Graph contacts and event conversion."""
 
+import base64
+import binascii
 import datetime as dt
 import logging
 import re
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from icalendar import Alarm, Calendar, Event, vCalAddress
+from icalendar import Alarm, Calendar, Event, vCalAddress, vUri
 from icalendar.timezone.windows_to_olson import WINDOWS_TO_OLSON
 
 from emailsync.errors import PermanentError
 
 logger = logging.getLogger(__name__)
 
+GRAPH_ATTACHMENT_PREFIX = "emailsync-graph-attachment:"
 DAY_CODES = {
     "sunday": "SU",
     "monday": "MO",
@@ -244,6 +247,41 @@ def _vcard_properties(data):
             else:
                 parameters[key] = _unescape_vcard(raw_value)
         yield name, parameters, value
+
+
+def vcard_photo(data):
+    for name, parameters, raw_value in _vcard_properties(data):
+        if name != "PHOTO":
+            continue
+        value = raw_value.strip()
+        if value.casefold().startswith("data:"):
+            header, separator, payload = value.partition(",")
+            if not separator or ";base64" not in header.casefold():
+                logger.warning("Ignoring undecodable vCard PHOTO data URI.")
+                return None
+            content_type = header[5:].split(";", 1)[0].strip().lower()
+        else:
+            encoding = parameters.get("ENCODING", "")
+            if isinstance(encoding, list):
+                encoding = ",".join(encoding)
+            if str(encoding).casefold() not in ("b", "base64"):
+                return None
+            payload = value
+            photo_type = next(iter(parameters.get("TYPE", [])), "JPEG")
+            photo_type = str(photo_type).strip().lower()
+            content_type = photo_type if photo_type.startswith("image/") else f"image/{photo_type}"
+
+        try:
+            image = base64.b64decode("".join(payload.split()), validate=True)
+        except (binascii.Error, ValueError):
+            logger.warning("Ignoring undecodable vCard PHOTO value.")
+            return None
+
+        content_type = content_type.split(";", 1)[0].strip().lower()
+        if content_type not in ("image/jpeg", "image/png", "image/gif"):
+            content_type = "image/jpeg"
+        return image, content_type
+    return None
 
 
 def _empty_graph_address():
@@ -683,7 +721,26 @@ def _exception_recurrence_id(exception, all_day, master, master_start_zone):
     return original
 
 
-def event_to_ics(master: dict, exceptions=(), cancelled=()) -> bytes:
+def _add_binary_attachment(event, name, content_type, content):
+    event.add(
+        "attach",
+        vUri(base64.b64encode(bytes(content)).decode("ascii")),
+        parameters={
+            "value": "BINARY",
+            "encoding": "BASE64",
+            "fmttype": content_type or "application/octet-stream",
+            "x-filename": name or "attachment",
+        },
+    )
+
+
+def event_to_ics(
+    master: dict,
+    exceptions=(),
+    cancelled=(),
+    attachments=(),
+    attachment_placeholders=(),
+) -> bytes:
     calendar = Calendar()
     calendar.add("version", "2.0")
     calendar.add("prodid", "-//email-sync//Microsoft Graph//EN")
@@ -704,6 +761,24 @@ def event_to_ics(master: dict, exceptions=(), cancelled=()) -> bytes:
             detached.append((recurrence_id, exception))
     for value in sorted(exdates):
         main_event.add("exdate", value)
+    for name, content_type, content in attachments or ():
+        _add_binary_attachment(
+            main_event,
+            name,
+            content_type,
+            content,
+        )
+    for name, content_type, size, uri in attachment_placeholders or ():
+        main_event.add(
+            "attach",
+            vUri(uri),
+            parameters={
+                "value": "URI",
+                "fmttype": content_type or "application/octet-stream",
+                "x-filename": name or "attachment",
+                "x-emailsync-size": str(size or 0),
+            },
+        )
     calendar.add_component(main_event)
 
     for recurrence_id, exception in sorted(detached, key=lambda pair: pair[0]):
@@ -716,6 +791,52 @@ def event_to_ics(master: dict, exceptions=(), cancelled=()) -> bytes:
 
 def _component_values(component, name):
     return [value for key, value in component.property_items() if key.upper() == name.upper()]
+
+
+def graph_attachment_placeholders(data):
+    if GRAPH_ATTACHMENT_PREFIX.encode("ascii") not in re.sub(rb"\r?\n[ \t]", b"", data):
+        return []
+    calendar = Calendar.from_ical(data)
+    placeholders = []
+    for event in calendar.walk("VEVENT"):
+        for value in _component_values(event, "attach"):
+            uri = _text(value).strip()
+            if not uri.startswith(GRAPH_ATTACHMENT_PREFIX):
+                continue
+            parameters = _attachment_parameters(value)
+            try:
+                size = int(parameters.get("X-EMAILSYNC-SIZE"))
+            except (TypeError, ValueError):
+                size = 0
+            placeholders.append(
+                (
+                    uri,
+                    _text(parameters.get("X-FILENAME")).strip() or "attachment",
+                    _text(parameters.get("FMTTYPE")).strip() or "application/octet-stream",
+                    size,
+                )
+            )
+    return placeholders
+
+
+def replace_graph_attachment_placeholders(data, replacements):
+    if GRAPH_ATTACHMENT_PREFIX.encode("ascii") not in re.sub(rb"\r?\n[ \t]", b"", data):
+        return data
+    calendar = Calendar.from_ical(data)
+    for event in calendar.walk("VEVENT"):
+        values = _component_values(event, "attach")
+        if not any(_text(value).strip().startswith(GRAPH_ATTACHMENT_PREFIX) for value in values):
+            continue
+        event.pop("attach", None)
+        for value in values:
+            uri = _text(value).strip()
+            if uri.startswith(GRAPH_ATTACHMENT_PREFIX):
+                replacement = replacements.get(uri)
+                if replacement is not None:
+                    _add_binary_attachment(event, *replacement)
+            else:
+                event.add("attach", value)
+    return calendar.to_ical()
 
 
 def _property_text(component, name):
@@ -843,6 +964,53 @@ def _event_categories(event):
     return categories
 
 
+def _attachment_parameters(value):
+    return {str(key).upper(): item for key, item in getattr(value, "params", {}).items()}
+
+
+def _is_binary_attachment(value):
+    parameters = _attachment_parameters(value)
+    return _text(parameters.get("VALUE")).casefold() == "binary" or _text(
+        parameters.get("ENCODING")
+    ).casefold() in ("b", "base64")
+
+
+def _event_binary_attachments(event):
+    attachments = []
+    for value in _component_values(event, "attach"):
+        encoded = _text(value).strip()
+        if encoded.startswith(GRAPH_ATTACHMENT_PREFIX):
+            raise PermanentError("Graph attachment placeholders must be downloaded before upload.")
+        if not _is_binary_attachment(value):
+            continue
+        parameters = _attachment_parameters(value)
+        try:
+            content = (
+                bytes(value)
+                if isinstance(value, (bytes, bytearray, memoryview))
+                else base64.b64decode("".join(encoded.split()), validate=True)
+            )
+        except (binascii.Error, ValueError) as exc:
+            raise PermanentError("Outlook can't import an undecodable calendar attachment.") from exc
+        name = (
+            _text(parameters.get("X-FILENAME")).strip()
+            or _text(parameters.get("FILENAME")).strip()
+            or "attachment"
+        )
+        content_type = _text(parameters.get("FMTTYPE")).strip() or "application/octet-stream"
+        attachments.append((name, content_type, content))
+    return attachments
+
+
+def _reject_graph_attachment_placeholders(events):
+    if any(
+        _text(value).strip().startswith(GRAPH_ATTACHMENT_PREFIX)
+        for event in events
+        for value in _component_values(event, "attach")
+    ):
+        raise PermanentError("Graph attachment placeholders must be downloaded before upload.")
+
+
 def _event_reminder(event):
     for alarm in event.subcomponents:
         if getattr(alarm, "name", "") != "VALARM":
@@ -876,6 +1044,15 @@ def _event_body(event):
         details.append(f"Organizer: {organizer_text}")
     if attendee_rows:
         details.append(f"Attendees: {', '.join(attendee_rows)}")
+    attachment_uris = [
+        _text(value).strip()
+        for value in _component_values(event, "attach")
+        if not _is_binary_attachment(value)
+        and _text(value).strip()
+        and not _text(value).strip().startswith(GRAPH_ATTACHMENT_PREFIX)
+    ]
+    if attachment_uris:
+        details.append("Attachments:\n" + "\n".join(attachment_uris))
     if details:
         block = "\n".join(details)
         description = f"{description.rstrip()}\n\n{block}" if description.strip() else block
@@ -1163,7 +1340,9 @@ def _event_exdates(event):
     return values
 
 
-def ics_to_graph_event(data: bytes) -> tuple[dict, list[tuple[dt.datetime | dt.date, dict]], list]:
+def ics_to_graph_event(
+    data: bytes,
+) -> tuple[dict, list[tuple[dt.datetime | dt.date, dict]], list, list[tuple[str, str, bytes]]]:
     calendar = Calendar.from_ical(data)
     events = calendar.walk("VEVENT")
     if not events:
@@ -1171,11 +1350,13 @@ def ics_to_graph_event(data: bytes) -> tuple[dict, list[tuple[dt.datetime | dt.d
             raise PermanentError("Outlook calendars can't store tasks or journal entries.")
         raise PermanentError("Outlook calendars need at least one VEVENT.")
 
+    _reject_graph_attachment_placeholders(events)
     master = next((event for event in events if event.get("recurrence-id") is None), events[0])
     body, start_date, timezone_name, timezone = _event_body(master)
     recurrence = _graph_recurrence(master, start_date, timezone_name, timezone)
     if recurrence:
         body["recurrence"] = recurrence
+    attachments = _event_binary_attachments(master)
 
     overrides = []
     exdates = _event_exdates(master)
@@ -1191,4 +1372,4 @@ def ics_to_graph_event(data: bytes) -> tuple[dict, list[tuple[dt.datetime | dt.d
     if not recurrence and (overrides or exdates):
         _unsupported_rrule("RECURRENCE-ID/EXDATE")
 
-    return body, overrides, sorted(exdates)
+    return body, overrides, sorted(exdates), attachments

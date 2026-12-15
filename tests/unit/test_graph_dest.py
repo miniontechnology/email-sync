@@ -1,8 +1,11 @@
+import base64
 import json
+from io import BytesIO
 from urllib.parse import parse_qs
 
 import httpx
 import pytest
+from PIL import Image
 
 from emailsync.connectors.graph import (
     GraphBadRequestError,
@@ -12,6 +15,9 @@ from emailsync.connectors.graph import (
 from emailsync.dav.graph_convert import (
     UID_PROPERTY_ID,
     contact_to_vcard,
+    event_to_ics,
+    ics_to_graph_event,
+    vcard_photo,
     vcard_to_graph_contact,
 )
 from emailsync.dav.graph_dest import (
@@ -33,6 +39,12 @@ from emailsync.options import Endpoint, JobConfig, Options
 class TokenStub:
     def token(self):
         return "graph-token"
+
+
+def _image_bytes(format, mode, color):
+    output = BytesIO()
+    Image.new(mode, (2, 2), color).save(output, format=format)
+    return output.getvalue()
 
 
 class NoWaitControl:
@@ -106,6 +118,20 @@ def _replacement_ics(summary="Recreated"):
             f"SUMMARY:{summary}",
         )
     )
+
+
+def _event_with_attachment(content, name="agenda.txt", content_type="text/plain", uid="source-uid"):
+    event = {
+        "iCalUId": uid,
+        "subject": "Meeting",
+        "body": {"content": "Agenda"},
+        "start": {"dateTime": "2024-07-01T16:00:00", "timeZone": "UTC"},
+        "end": {"dateTime": "2024-07-01T17:00:00", "timeZone": "UTC"},
+        "originalStartTimeZone": "UTC",
+        "originalEndTimeZone": "UTC",
+        "isAllDay": False,
+    }
+    return event_to_ics(event, attachments=[(name, content_type, content)])
 
 
 def _graph_event(
@@ -349,6 +375,24 @@ def test_vcard_overflow_and_yearless_birthday_are_preserved_in_notes():
     assert "BDAY: --0102" in notes
 
 
+def test_vcard_photo_decodes_v3_and_v4_and_ignores_uris(caplog):
+    assert vcard_photo(b"BEGIN:VCARD\nVERSION:3.0\nPHOTO;ENCODING=b;TYPE=GIF,ZIPPED:Z2lm\nEND:VCARD\n") == (
+        b"gif",
+        "image/gif",
+    )
+    assert vcard_photo(b"BEGIN:VCARD\nVERSION:4.0\nPHOTO:data:image/png;base64,cG5n\nEND:VCARD\n") == (
+        b"png",
+        "image/png",
+    )
+    assert vcard_photo(b"BEGIN:VCARD\nVERSION:4.0\nPHOTO:https://example.test/photo.jpg\nEND:VCARD\n") is None
+    with caplog.at_level("WARNING"):
+        assert (
+            vcard_photo(b"BEGIN:VCARD\nVERSION:3.0\nPHOTO;ENCODING=BASE64;TYPE=JPEG:invalid!\nEND:VCARD\n")
+            is None
+        )
+    assert "undecodable vCard PHOTO" in caplog.text
+
+
 def test_quotes_in_vcard_values_do_not_change_component_splitting():
     data = (
         b"BEGIN:VCARD\n"
@@ -455,6 +499,159 @@ def test_graph_contact_vcard_round_trip_preserves_mapped_fields():
         "imAddresses",
     ):
         assert converted[field] == original.get(field, "" if isinstance(converted[field], str) else [])
+
+
+def test_graph_contacts_destination_listing_and_readback_skip_photo_downloads():
+    requests = []
+    contact = {
+        "id": "contact-1",
+        "displayName": "One",
+        "singleValueExtendedProperties": [{"id": UID_PROPERTY_ID, "value": "source-uid"}],
+    }
+
+    def handler(request):
+        requests.append(request)
+        path = request.url.path
+        if request.method == "GET" and path == "/v1.0/me/contactFolders":
+            return _response(request, {"value": []})
+        if request.method == "GET" and path == "/v1.0/me/contacts":
+            return _response(request, {"value": [contact]})
+        if request.method == "GET" and path == "/v1.0/me/contacts/contact-1":
+            return _response(request, contact)
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    destination = _destination(handler).connect()
+    try:
+        [item] = destination.items(destination.collections[0])
+        assert item.uid == "source-uid"
+        assert b"PHOTO" not in item.data
+        _, data = destination.get("contact-1")
+        assert b"PHOTO" not in data
+        assert not any("/photo" in request.url.path for request in requests)
+    finally:
+        destination.close()
+
+
+def test_graph_contact_photo_uploads_vcard3_and_vcard4_after_create_and_update():
+    uploads = []
+
+    def handler(request):
+        if request.method == "GET" and request.url.path.endswith("/contactFolders"):
+            return _response(request, {"value": []})
+        if request.method == "POST" and request.url.path.endswith("/contacts"):
+            return _response(request, {"id": "created"})
+        if request.method == "PATCH" and request.url.path.endswith("/contacts/updated"):
+            return _response(request, {}, status=204)
+        if request.method == "PUT" and request.url.path.endswith("/photo/$value"):
+            uploads.append((request.url.path, request.content, request.headers["Content-Type"]))
+            return _response(request, {}, status=204)
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    destination = _destination(handler).connect()
+    try:
+        jpeg = _image_bytes("JPEG", "RGB", (24, 48, 72))
+        transparent_png = _image_bytes("PNG", "RGBA", (200, 0, 0, 0))
+        v3 = (
+            b"BEGIN:VCARD\r\nVERSION:3.0\r\nUID:one\r\nFN:One\r\n"
+            + b"PHOTO;ENCODING=b;TYPE=JPEG:"
+            + base64.b64encode(jpeg)
+            + b"\r\nEND:VCARD\r\n"
+        )
+        v4 = (
+            b"BEGIN:VCARD\nVERSION:4.0\nUID:two\nFN:Two\nPHOTO:data:image/png;base64,"
+            + base64.b64encode(transparent_png)
+            + b"\nEND:VCARD\n"
+        )
+
+        assert destination.put(destination.collections[0], "one.vcf", v3) == "created"
+        assert destination.update(destination.collections[0], "updated", None, v4) is True
+        assert [upload[0] for upload in uploads] == [
+            "/v1.0/me/contacts/created/photo/$value",
+            "/v1.0/me/contacts/updated/photo/$value",
+        ]
+        assert uploads[0][1:] == (jpeg, "image/jpeg")
+        assert uploads[1][2] == "image/jpeg"
+        with Image.open(BytesIO(uploads[1][1])) as image:
+            assert image.format == "JPEG"
+            assert image.convert("RGB").getpixel((0, 0)) == (255, 255, 255)
+    finally:
+        destination.close()
+
+
+def test_graph_contact_photo_uri_is_not_uploaded():
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        if request.method == "GET" and request.url.path.endswith("/contactFolders"):
+            return _response(request, {"value": []})
+        if request.method == "POST":
+            return _response(request, {"id": "created"})
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    destination = _destination(handler).connect()
+    try:
+        data = b"BEGIN:VCARD\nVERSION:4.0\nUID:one\nFN:One\nPHOTO:https://example.test/photo.jpg\nEND:VCARD\n"
+        assert destination.put(destination.collections[0], "one.vcf", data) == "created"
+        assert not any(request.method == "PUT" for request in requests)
+    finally:
+        destination.close()
+
+
+def test_graph_contact_photo_failures_and_oversize_are_nonfatal(monkeypatch, caplog):
+    photo_puts = 0
+
+    def handler(request):
+        nonlocal photo_puts
+        if request.method == "GET" and request.url.path.endswith("/contactFolders"):
+            return _response(request, {"value": []})
+        if request.method == "POST":
+            return _response(request, {"id": "created"})
+        if request.method == "PUT":
+            photo_puts += 1
+            return _response(request, {"error": {"message": "Photo refused"}}, status=503)
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    destination = _destination(handler).connect()
+    try:
+        valid_png = _image_bytes("PNG", "RGBA", (0, 0, 0, 128))
+        photo = (
+            b"BEGIN:VCARD\nVERSION:3.0\nUID:one\nFN:One\nPHOTO;ENCODING=BASE64;TYPE=PNG:"
+            + base64.b64encode(valid_png)
+            + b"\nEND:VCARD\n"
+        )
+        with caplog.at_level("WARNING"):
+            assert destination.put(destination.collections[0], "one.vcf", photo) == "created"
+        assert "photo upload failed" in caplog.text
+        assert photo_puts == 1
+
+        invalid_photo = (
+            b"BEGIN:VCARD\nVERSION:3.0\nUID:invalid\nFN:Invalid\nPHOTO;ENCODING=BASE64;TYPE=PNG:"
+            + base64.b64encode(b"not an image")
+            + b"\nEND:VCARD\n"
+        )
+        with caplog.at_level("WARNING"):
+            assert destination.put(destination.collections[0], "invalid.vcf", invalid_photo) == "created"
+        assert "could not be converted to JPEG" in caplog.text
+        assert photo_puts == 1
+
+        monkeypatch.setattr(
+            "emailsync.dav.graph_dest.vcard_photo",
+            lambda _data: (b"x" * (4 * 1024 * 1024 + 1), "image/jpeg"),
+        )
+        with caplog.at_level("WARNING"):
+            assert (
+                destination.put(
+                    destination.collections[0],
+                    "two.vcf",
+                    b"BEGIN:VCARD\nVERSION:3.0\nUID:two\nFN:Two\nEND:VCARD\n",
+                )
+                == "created"
+            )
+        assert "over 4 MB" in caplog.text
+        assert photo_puts == 1
+    finally:
+        destination.close()
 
 
 @pytest.mark.parametrize("status", (429, 503))
@@ -716,6 +913,8 @@ def test_graph_destination_items_use_extended_uid():
     def handler(request):
         requests.append(request)
         path = request.url.path
+        if path.endswith("/photo/$value"):
+            return _response(request, {"error": {"message": "missing"}}, status=404)
         if path.endswith("/contactFolders"):
             return _response(request, {"value": []})
         if path == "/v1.0/me/contacts":
@@ -758,6 +957,8 @@ def test_graph_destination_falls_back_to_graph_ids_on_expand_400_once(caplog):
     def handler(request):
         requests.append(request)
         path = request.url.path
+        if path.endswith("/photo/$value"):
+            return _response(request, {"error": {"message": "missing"}}, status=404)
         if path.endswith("/contactFolders"):
             return _response(request, {"value": []})
         if path == "/v1.0/me/contacts":
@@ -892,6 +1093,8 @@ def test_graph_destination_updates_use_odata_etag_and_omit_if_match_when_missing
 
     def handler(request):
         requests.append(request)
+        if request.method == "GET" and request.url.path.endswith("/photo/$value"):
+            return _response(request, {"error": {"message": "missing"}}, status=404)
         if request.method == "PATCH":
             return _response(request, {}, status=204)
         if request.url.path.endswith("/contactFolders"):
@@ -954,6 +1157,8 @@ def test_graph_destination_get_returns_etag_and_vcard_bytes():
                     "singleValueExtendedProperties": [{"id": UID_PROPERTY_ID, "value": "abc\\,def"}],
                 },
             )
+        if request.url.path.endswith("/photo/$value"):
+            return _response(request, {"error": {"message": "missing"}}, status=404)
         raise AssertionError(f"Unexpected request: {request.method} {request.url}")
 
     destination = _destination(handler).connect()
@@ -1871,6 +2076,249 @@ def test_graph_calendar_replace_keeps_both_copies_when_existence_check_fails():
         destination.close()
 
 
+def test_graph_calendar_attachment_create_uploads_while_pending_then_promotes():
+    requests = []
+    content = bytes(range(256)) * 4
+
+    def handler(request):
+        requests.append(request)
+        path = request.url.path
+        if request.method == "GET" and path == "/v1.0/me/calendars":
+            return _response(request, {"value": [{"id": "calendar-1", "name": "Personal"}]})
+        if request.method == "POST" and path == "/v1.0/me/calendars/calendar-1/events":
+            body = json.loads(request.content)
+            properties = {prop["id"]: prop["value"] for prop in body["singleValueExtendedProperties"]}
+            assert properties[PENDING_PROPERTY_ID] == "1"
+            assert properties[UID_PROPERTY_ID] == "source-uid"
+            return _response(request, {"id": "event-1"}, status=201)
+        if request.method == "POST" and path == "/v1.0/me/events/event-1/attachments":
+            assert json.loads(request.content) == {
+                "@odata.type": "#microsoft.graph.fileAttachment",
+                "name": "agenda.txt",
+                "contentType": "text/plain",
+                "contentBytes": base64.b64encode(content).decode("ascii"),
+            }
+            return _response(request, {"id": "attachment-1"}, status=201)
+        if request.method == "PATCH" and path == "/v1.0/me/events/event-1":
+            body = json.loads(request.content)
+            assert body["singleValueExtendedProperties"] == [{"id": PENDING_PROPERTY_ID, "value": "0"}]
+            return _response(request, {}, status=204)
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    destination = _calendar_destination(handler).connect()
+    try:
+        ref = destination.put(
+            destination.collections[0],
+            "event.ics",
+            _event_with_attachment(content),
+        )
+        assert ref == "event-1"
+        operations = [
+            (request.method, request.url.path) for request in requests if request.method in ("POST", "PATCH")
+        ]
+        assert operations == [
+            ("POST", "/v1.0/me/calendars/calendar-1/events"),
+            ("POST", "/v1.0/me/events/event-1/attachments"),
+            ("PATCH", "/v1.0/me/events/event-1"),
+        ]
+    finally:
+        destination.close()
+
+
+def test_graph_calendar_attachment_upload_session_sends_two_unauthenticated_chunks():
+    requests = []
+    content = b"x" * (5 * 1024 * 1024)
+
+    def handler(request):
+        requests.append(request)
+        path = request.url.path
+        if request.method == "GET" and path == "/v1.0/me/calendars":
+            return _response(request, {"value": [{"id": "calendar-1", "name": "Personal"}]})
+        if request.method == "POST" and path == "/v1.0/me/calendars/calendar-1/events":
+            return _response(request, {"id": "event-1"}, status=201)
+        if request.method == "POST" and path == "/v1.0/me/events/event-1/attachments/createUploadSession":
+            body = json.loads(request.content)
+            assert body["AttachmentItem"] == {
+                "attachmentType": "file",
+                "name": "agenda.txt",
+                "size": len(content),
+                "contentType": "text/plain",
+            }
+            return _response(request, {"uploadUrl": "https://upload.example/session"}, status=201)
+        if request.url.host == "upload.example":
+            return httpx.Response(202, request=request)
+        if request.method == "PATCH" and path == "/v1.0/me/events/event-1":
+            return _response(request, {}, status=204)
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    destination = _calendar_destination(handler).connect()
+    try:
+        destination.put(
+            destination.collections[0],
+            "event.ics",
+            _event_with_attachment(content),
+        )
+        chunks = [request for request in requests if request.url.host == "upload.example"]
+        assert len(chunks) == 2
+        assert [request.headers["Content-Range"] for request in chunks] == [
+            f"bytes 0-{4 * 1024 * 1024 - 1}/{len(content)}",
+            f"bytes {4 * 1024 * 1024}-{len(content) - 1}/{len(content)}",
+        ]
+        assert [len(request.content) for request in chunks] == [4 * 1024 * 1024, 1024 * 1024]
+        assert all("authorization" not in request.headers for request in chunks)
+    finally:
+        destination.close()
+
+
+def test_graph_calendar_attachment_failure_rolls_back_created_event():
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        path = request.url.path
+        if request.method == "GET" and path == "/v1.0/me/calendars":
+            return _response(request, {"value": [{"id": "calendar-1", "name": "Personal"}]})
+        if request.method == "POST" and path == "/v1.0/me/calendars/calendar-1/events":
+            return _response(request, {"id": "event-1"}, status=201)
+        if request.method == "POST" and path == "/v1.0/me/events/event-1/attachments":
+            return _response(request, {"error": {"message": "upload failed"}}, status=500)
+        if request.method == "DELETE" and path == "/v1.0/me/events/event-1":
+            return _response(request, {}, status=204)
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    destination = _calendar_destination(handler).connect()
+    try:
+        with pytest.raises(PermanentError, match="POST outcome is unknown"):
+            destination.put(
+                destination.collections[0],
+                "event.ics",
+                _event_with_attachment(b"small file"),
+            )
+        assert any(
+            request.method == "DELETE" and request.url.path == "/v1.0/me/events/event-1"
+            for request in requests
+        )
+    finally:
+        destination.close()
+
+
+def test_graph_calendar_uri_attachment_is_preserved_in_body_not_uploaded():
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        path = request.url.path
+        if request.method == "GET" and path == "/v1.0/me/calendars":
+            return _response(request, {"value": [{"id": "calendar-1", "name": "Personal"}]})
+        if request.method == "POST" and path == "/v1.0/me/calendars/calendar-1/events":
+            body = json.loads(request.content)
+            assert "Attachments:\nhttps://example.test/agenda.ics" in body["body"]["content"]
+            return _response(request, {"id": "event-1"}, status=201)
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    data = _calendar_ics(
+        _event_block(
+            "source-uid",
+            "DTSTART:20240701T160000Z",
+            "DTEND:20240701T170000Z",
+            "ATTACH:https://example.test/agenda.ics",
+        )
+    )
+    destination = _calendar_destination(handler).connect()
+    try:
+        assert destination.put(destination.collections[0], "event.ics", data) == "event-1"
+        assert not any("/attachments" in request.url.path for request in requests)
+    finally:
+        destination.close()
+
+
+def test_graph_calendar_attachment_update_recreates_before_replacing_old_event():
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        path = request.url.path
+        if request.method == "GET" and path == "/v1.0/me/calendars":
+            return _response(request, {"value": [{"id": "calendar-1", "name": "Personal"}]})
+        if request.method == "GET" and path == "/v1.0/me/calendars/calendar-1/events":
+            return _response(request, {"value": [_graph_event(ref="old-event")]})
+        if request.method == "POST" and path == "/v1.0/me/calendars/calendar-1/events":
+            body = json.loads(request.content)
+            properties = {prop["id"]: prop["value"] for prop in body["singleValueExtendedProperties"]}
+            assert properties[PENDING_PROPERTY_ID] == "1"
+            return _response(request, {"id": "new-event"}, status=201)
+        if request.method == "POST" and path == "/v1.0/me/events/new-event/attachments":
+            return _response(request, {"id": "attachment-1"}, status=201)
+        if request.method == "PATCH" and path == "/v1.0/me/events/new-event":
+            return _response(request, {}, status=204)
+        if request.method == "DELETE" and path == "/v1.0/me/events/old-event":
+            return _response(request, {}, status=204)
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    destination = _calendar_destination(handler).connect()
+    try:
+        collection = destination.collections[0]
+        [old_item] = destination.items(collection)
+        assert destination.update(
+            collection,
+            old_item.ref,
+            old_item.etag,
+            _event_with_attachment(b"replacement"),
+        )
+        operations = [
+            (request.method, request.url.path)
+            for request in requests
+            if request.method in ("POST", "PATCH", "DELETE")
+        ]
+        assert operations == [
+            ("POST", "/v1.0/me/calendars/calendar-1/events"),
+            ("POST", "/v1.0/me/events/new-event/attachments"),
+            ("PATCH", "/v1.0/me/events/new-event"),
+            ("DELETE", "/v1.0/me/events/old-event"),
+            ("PATCH", "/v1.0/me/events/new-event"),
+        ]
+        patches = [
+            json.loads(request.content)
+            for request in requests
+            if request.method == "PATCH" and request.url.path == "/v1.0/me/events/new-event"
+        ]
+        assert [patch["singleValueExtendedProperties"][0]["value"] for patch in patches] == ["2", "0"]
+    finally:
+        destination.close()
+
+
+def test_graph_calendar_listing_and_readback_skip_attachment_downloads():
+    requests = []
+    event = {**_graph_event(ref="event-1"), "hasAttachments": True}
+
+    def handler(request):
+        requests.append(request)
+        path = request.url.path
+        if request.method == "GET" and path == "/v1.0/me/calendars":
+            return _response(request, {"value": [{"id": "calendar-1", "name": "Personal"}]})
+        if request.method == "GET" and path == "/v1.0/me/calendars/calendar-1/events":
+            return _response(request, {"value": [event]})
+        if request.method == "GET" and path == "/v1.0/me/events/event-1":
+            return _response(
+                request,
+                {
+                    **event,
+                    "singleValueExtendedProperties": [{"id": UID_PROPERTY_ID, "value": "event-uid"}],
+                },
+            )
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    destination = _calendar_destination(handler).connect()
+    try:
+        [item] = destination.items(destination.collections[0])
+        assert ics_to_graph_event(item.data)[3] == []
+        _, data = destination.get("event-1")
+        assert ics_to_graph_event(data)[3] == []
+        assert not any("/attachments" in request.url.path for request in requests)
+    finally:
+        destination.close()
+
+
 def test_graph_calendar_destination_get_preserves_extended_uid_and_etag():
     def handler(request):
         if request.url.path == "/v1.0/me/calendars":
@@ -2005,6 +2453,9 @@ def test_file_source_graph_destination_creates_resumes_and_patches(tmp_path, mon
         def iter_values(self, path, _params=None):
             if path.endswith("/contacts"):
                 yield from (dict(contact) for contact in state["contacts"].values())
+
+        def get_bytes(self, _path):
+            return None
 
         def post(self, path, body):
             assert path == "/me/contacts"

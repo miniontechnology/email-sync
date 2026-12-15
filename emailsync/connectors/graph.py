@@ -64,9 +64,11 @@ class GraphClient:
             raise AuthError("Sign in to the Microsoft 365 / Outlook account first.")
         self.auth = OAuthBearerAuth(endpoint.token_provider)
         self.http = httpx.Client(timeout=60, follow_redirects=False, transport=transport)
+        self.upload_http = httpx.Client(timeout=60, follow_redirects=False, transport=transport)
 
     def close(self):
         self.http.close()
+        self.upload_http.close()
 
     def _url(self, path_or_url):
         parts = urlsplit(path_or_url)
@@ -76,7 +78,7 @@ class GraphClient:
             return path_or_url
         return urljoin(f"{self.base}/", path_or_url.lstrip("/"))
 
-    def _request(self, method, path_or_url, params=None, json_body=None, headers=None) -> dict:
+    def _send_request(self, method, path_or_url, params=None, json_body=None, content=None, headers=None):
         url = self._url(path_or_url)
         try:
             response = self.http.request(
@@ -84,6 +86,7 @@ class GraphClient:
                 url,
                 params=params,
                 json=json_body,
+                content=content,
                 headers=headers,
                 auth=self.auth,
             )
@@ -95,6 +98,9 @@ class GraphClient:
                 ) from exc
             raise wrapped from exc
 
+        return response
+
+    def _raise_for_status(self, response, method):
         status = response.status_code
         message = _response_message(response)
         if status == 401:
@@ -128,6 +134,17 @@ class GraphClient:
             raise TransientError(f"Microsoft Graph returned HTTP {status}: {message}")
         if status >= 400:
             raise PermanentError(f"Microsoft Graph returned HTTP {status}: {message}")
+
+    def _request(self, method, path_or_url, params=None, json_body=None, headers=None) -> dict:
+        response = self._send_request(
+            method,
+            path_or_url,
+            params=params,
+            json_body=json_body,
+            headers=headers,
+        )
+        self._raise_for_status(response, method)
+        status = response.status_code
         if status == 204 or (method != "GET" and not response.content):
             return {}
         try:
@@ -153,6 +170,51 @@ class GraphClient:
 
     def delete(self, path) -> dict:
         return self._request("DELETE", path)
+
+    def get_bytes(self, path_or_url) -> tuple[bytes, str] | None:
+        try:
+            response = self._send_request("GET", path_or_url)
+            self._raise_for_status(response, "GET")
+        except GraphNotFoundError:
+            return None
+        return response.content, response.headers.get("Content-Type", "application/octet-stream")
+
+    def put_bytes(self, path, data, content_type) -> dict:
+        response = self._send_request(
+            "PUT",
+            path,
+            content=data,
+            headers={"Content-Type": content_type},
+        )
+        self._raise_for_status(response, "PUT")
+        return {}
+
+    def upload_session_put(self, url, chunk, start, total):
+        headers = {
+            "Content-Range": f"bytes {start}-{start + len(chunk) - 1}/{total}",
+            "Content-Length": str(len(chunk)),
+            "Content-Type": "application/octet-stream",
+        }
+        for attempt in range(3):
+            try:
+                response = self.upload_http.put(url, content=chunk, headers=headers)
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                if attempt == 2:
+                    raise wrap(exc) from exc
+                continue
+            if 500 <= response.status_code < 600:
+                if attempt == 2:
+                    raise TransientError(
+                        f"Microsoft Graph upload session returned HTTP {response.status_code}: "
+                        f"{_response_message(response)}"
+                    )
+                continue
+            if response.status_code >= 400:
+                raise PermanentError(
+                    f"Microsoft Graph upload session returned HTTP {response.status_code}: "
+                    f"{_response_message(response)}"
+                )
+            return {}
 
     def iter_values(self, path, params=None, headers=None):
         url = path

@@ -1,19 +1,35 @@
 """Read-only Microsoft Graph contacts and calendar sources."""
 
-from urllib.parse import quote
+import logging
+from base64 import b64encode
+from urllib.parse import quote, unquote
 
 from emailsync.connectors.graph import GraphClient, GraphForbiddenError, GraphNotFoundError
-from emailsync.dav.graph_convert import contact_to_vcard, event_to_ics
+from emailsync.dav.graph_attachments import (
+    download_event_attachment,
+    list_event_attachment_metadata,
+)
+from emailsync.dav.graph_convert import (
+    GRAPH_ATTACHMENT_PREFIX,
+    _fold_line,
+    contact_to_vcard,
+    event_to_ics,
+    graph_attachment_placeholders,
+    replace_graph_attachment_placeholders,
+)
 from emailsync.dav.graph_folders import contact_folder_entries
 from emailsync.dav.source import DavScope, _decode_objects
 from emailsync.errors import PermanentError
 
+logger = logging.getLogger(__name__)
+
 EVENT_FIELDS = (
     "id,iCalUId,subject,body,start,end,originalStartTimeZone,originalEndTimeZone,isAllDay,"
     "location,attendees,organizer,recurrence,type,seriesMasterId,isCancelled,showAs,sensitivity,"
-    "categories,isReminderOn,reminderMinutesBeforeStart,createdDateTime,lastModifiedDateTime,"
-    "originalStart,occurrenceId,onlineMeeting,changeKey"
+    "categories,hasAttachments,isReminderOn,reminderMinutesBeforeStart,createdDateTime,"
+    "lastModifiedDateTime,originalStart,occurrenceId,onlineMeeting,changeKey"
 )
+MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
 EVENT_HEADERS = {"Prefer": 'outlook.body-content-type="text"'}
 READ_ONLY = "Microsoft 365 / Outlook contacts and calendars are read-only in Email Sync."
 
@@ -32,12 +48,16 @@ def _unique_scopes(entries):
 
 
 class GraphSource:
-    def __init__(self, endpoint, kind, transport=None):
+    def __init__(
+        self, endpoint, kind, transport=None, graph_contact_photos=True, graph_event_attachments=True
+    ):
         if kind not in ("contacts", "calendars"):
             raise ValueError("kind must be contacts or calendars")
         self.endpoint = endpoint
         self.kind = kind
         self.transport = transport
+        self.graph_contact_photos = graph_contact_photos
+        self.graph_event_attachments = graph_event_attachments
         self.client = None
         self.user_path = f"/users/{quote(endpoint.act_as, safe='@')}" if endpoint.act_as else "/me"
 
@@ -124,7 +144,32 @@ class GraphSource:
         if self.kind == "contacts":
             items = []
             for contact in self.client.iter_values(scope.collection["href"], {"$top": 100}):
-                decoded = list(_decode_objects(contact_to_vcard(contact), "contacts"))
+                vcard = contact_to_vcard(contact)
+                if self.graph_contact_photos and contact.get("id"):
+                    photo = self.client.get_bytes(
+                        f"{self.user_path}/contacts/{quote(str(contact['id']), safe='')}/photo/$value"
+                    )
+                    if photo is not None:
+                        photo_bytes, content_type = photo
+                        media_type = str(content_type or "image/jpeg").split(";", 1)[0].strip().lower()
+                        if (
+                            not media_type
+                            or media_type.startswith("image/")
+                            or media_type == "application/octet-stream"
+                        ):
+                            photo_type = (
+                                media_type.split("/", 1)[-1].upper()
+                                if media_type.startswith("image/")
+                                else "JPEG"
+                            )
+                            photo_line = (
+                                f"PHOTO;ENCODING=b;TYPE={photo_type}:{b64encode(photo_bytes).decode('ascii')}"
+                            )
+                            vcard = vcard.replace(
+                                "END:VCARD\r\n",
+                                f"{_fold_line(photo_line)}\r\nEND:VCARD\r\n",
+                            )
+                decoded = list(_decode_objects(vcard, "contacts"))
                 for item in decoded:
                     item.ref = str(contact.get("id") or "")
                     item.etag = contact.get("changeKey")
@@ -153,7 +198,33 @@ class GraphSource:
                 master = detail
                 exceptions = detail.get("exceptionOccurrences") or ()
                 cancelled = detail.get("cancelledOccurrences") or ()
-            data = event_to_ics(master, exceptions=exceptions, cancelled=cancelled)
+            attachment_placeholders = []
+            if self.graph_event_attachments:
+                attachments = list_event_attachment_metadata(
+                    self.client,
+                    self.user_path,
+                    master,
+                    MAX_ATTACHMENT_BYTES,
+                )
+                event_id = str(master.get("id") or "")
+                attachment_placeholders = [
+                    (
+                        attachment["name"],
+                        attachment["content_type"],
+                        attachment["size"],
+                        GRAPH_ATTACHMENT_PREFIX
+                        + quote(event_id, safe="")
+                        + "/"
+                        + quote(attachment["id"], safe=""),
+                    )
+                    for attachment in attachments
+                ]
+            data = event_to_ics(
+                master,
+                exceptions=exceptions,
+                cancelled=cancelled,
+                attachment_placeholders=attachment_placeholders,
+            )
             decoded = list(_decode_objects(data, "calendars"))
             if len(decoded) != 1:
                 raise PermanentError("Microsoft Graph event conversion did not produce exactly one event.")
@@ -162,6 +233,39 @@ class GraphSource:
             item.etag = master.get("changeKey")
             items.append(item)
         return items
+
+    def materialize(self, data: bytes) -> bytes:
+        if self.kind != "calendars":
+            return data
+        placeholders = graph_attachment_placeholders(data)
+        if not placeholders:
+            return data
+        if self.client is None:
+            raise RuntimeError("Microsoft Graph source is not connected")
+
+        replacements = {}
+        for uri, name, content_type, size in placeholders:
+            encoded_ids = uri[len(GRAPH_ATTACHMENT_PREFIX) :]
+            encoded_event_id, separator, encoded_attachment_id = encoded_ids.partition("/")
+            if not separator:
+                logger.warning("Skipping malformed Graph attachment placeholder %s.", uri)
+                replacements[uri] = None
+                continue
+            event_id = unquote(encoded_event_id)
+            metadata = {
+                "id": unquote(encoded_attachment_id),
+                "name": name,
+                "content_type": content_type,
+                "size": size,
+            }
+            replacements[uri] = download_event_attachment(
+                self.client,
+                self.user_path,
+                {"id": event_id},
+                metadata,
+                MAX_ATTACHMENT_BYTES,
+            )
+        return replace_graph_attachment_placeholders(data, replacements)
 
     def put(self, *_args, **_kwargs):
         raise PermanentError(READ_ONLY)
