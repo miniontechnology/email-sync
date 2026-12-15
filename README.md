@@ -9,7 +9,7 @@ Supported sources and destinations:
 - Mail: generic IMAP, Gmail over IMAP, Microsoft 365 / Outlook.com over IMAP with OAuth, EWS for on-premises Exchange and Stalwart Exchange mode, Google Takeout mbox files, and JMAP destinations. EWS mail is supported as a one-way source or destination.
 - Contacts: CardDAV, Microsoft 365 / Outlook through Microsoft Graph, and Exchange Web Services as sources and destinations; JMAP destinations and vCard files.
 - Calendars: CalDAV, Microsoft 365 / Outlook through Microsoft Graph, and Exchange Web Services as sources and destinations; JMAP destinations and iCalendar files.
-- Account settings: ManageSieve and JMAP (including Stalwart) for Sieve filters, vacation replies, and signatures.
+- Account settings: Gmail, ManageSieve, and JMAP (including Stalwart) for filters, vacation replies, and signatures.
 - Takeout `.zip` archives containing `.vcf` or `.ics` files are supported.
 
 Mail migrations use incremental checks on repeat runs. The per-job **Full check every N hours**
@@ -77,6 +77,7 @@ The Google preset uses an OAuth client that you create in your own Google Cloud 
    CardDAV API**.
 2. Configure the OAuth consent screen as **External**, add yourself as a test user, and add these
    scopes: `openid`, `email`, `https://mail.google.com/`,
+   `https://www.googleapis.com/auth/gmail.settings.basic`,
    `https://www.googleapis.com/auth/carddav`, and
    `https://www.googleapis.com/auth/calendar`.
 3. Create credentials as **OAuth client ID → Desktop app**.
@@ -102,12 +103,12 @@ account with domain-wide delegation (DWD):
    comma-separated scopes:
 
    ```text
-   https://www.googleapis.com/auth/gmail.imap_admin,https://www.googleapis.com/auth/carddav,https://www.googleapis.com/auth/calendar
+   https://www.googleapis.com/auth/gmail.imap_admin,https://www.googleapis.com/auth/gmail.settings.basic,https://www.googleapis.com/auth/gmail.labels,https://www.googleapis.com/auth/carddav,https://www.googleapis.com/auth/calendar
    ```
 
 4. In Email Sync, add an account of type **Google Workspace (service account)** and paste the JSON
-   key. Select it for a Gmail/IMAP, CardDAV, or CalDAV endpoint, then enter the user's address in
-   **Act as mailbox**. For many users, use **Bulk create** with the Workspace account on the
+   key. Select it for a Gmail/IMAP, Gmail settings, CardDAV, or CalDAV endpoint, then enter the user's
+   address in **Act as mailbox**. For many users, use **Bulk create** with the Workspace account on the
    appropriate endpoints.
 
 The `gmail.imap_admin` scope is DWD-only; it exposes all mailbox labels, including hidden labels,
@@ -374,11 +375,31 @@ only the batch jobs that completed successfully without errors.
 
 ## Account settings
 
-Account settings migrations copy Sieve filters, vacation replies, and signatures per server. This
-PR supports ManageSieve and JMAP endpoints. JMAP copies Sieve scripts, VacationResponse settings,
-and signatures on existing identities; ManageSieve copies Sieve scripts and can receive a JMAP
-vacation reply as an `email-sync vacation` script. ManageSieve cannot store signatures, and
-unmatched JMAP identities are skipped rather than created.
+Account settings migrations support Gmail API, ManageSieve, and JMAP endpoints. Gmail filters copy
+directly between Gmail accounts; between Gmail and Sieve, supported filters are translated rather
+than copied verbatim. Gmail criteria include `from`, `to` (which also matches Cc), `cc`-only,
+`subject`, `list`, body phrases, attachment and size tests, quoted phrases, negation, and OR groups.
+Sieve translation supports `header`/`address` contains tests (and exact address tests), `list-id`,
+body contains, size, `allof`, `anyof`, and `not`. Unsupported criteria and actions are reported and
+skipped as whole rules; forwarding is never copied. Only active Sieve scripts are translated to
+Gmail filters.
+
+Gmail filters are immutable: when a filter owned by this job changes, Email Sync creates its
+replacement before deleting the old copy. It only replaces a prior copy that still matches the
+recorded content; destination edits are never overwritten. A changed or deleted destination copy
+that is no longer safe to replace is left alone.
+
+Sieve scripts are copied between ManageSieve and JMAP as scripts. Inactive scripts are not
+translated to Gmail. Flags are applied in a first pass and folder actions in a second pass so
+matching Gmail filters retain their additive behavior. When the Sieve server advertises
+`variables`, label and important copies are recorded and the final archive logic files into an
+already-filed mailbox when possible, avoiding a duplicate copy; trash suppresses the archive
+fileinto. Without `variables`, an archived rule with labels uses its first label as the primary
+fileinto and copies any remaining labels, while archive-only rules are skipped. Email Sync's
+generated archive logic is not translated back into rules because Sieve `set` actions remain
+unsupported. ManageSieve and JMAP copy scripts and vacation responses, while signatures can only
+be written to existing JMAP identities; unmatched identities are skipped rather than created.
+ManageSieve cannot store signatures.
 
 Stalwart exposes its generated vacation script as `managed`. When a JMAP source advertises
 VacationResponse support, Email Sync skips that generated script and copies the vacation response
@@ -392,9 +413,15 @@ When a destination name is already used by different content that this job does 
 uses a ` (migrated)` suffix. A destination script previously copied by the job is updated only if
 its content still matches the recorded copy; user edits are never overwritten.
 
-Vacation replies can be copied between JMAP and ManageSieve, but Sieve filters are copied as scripts
-without cross-format translation. Gmail, Microsoft, and EWS account settings are not supported yet;
-they are planned for later migration work.
+Gmail vacations that restrict replies to contacts or a domain are skipped for non-Gmail
+destinations, because copying them would reply to more senders than the source does. Gmail OAuth
+accounts must sign in again on the account page to grant the `gmail.settings.basic` scope before
+writing settings; existing OAuth tokens remain usable as read-only sources. Google Workspace
+service accounts need the `gmail.settings.basic` and `gmail.labels` domain-wide delegation scopes.
+
+On a destination with one active Sieve script, the generated filters script and vacation reply
+cannot both be active. Email Sync never lets a vacation displace an active filter: it skips the
+vacation with a warning. Microsoft 365 and EWS account settings are not supported yet.
 
 ## Resume and duplicate handling
 

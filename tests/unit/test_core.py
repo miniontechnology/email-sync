@@ -71,6 +71,7 @@ def test_error_classification_and_backoff():
     assert classify(RuntimeError("mailbox full")) is FatalError
     assert classify(RuntimeError("bad message")) is PermanentError
     assert classify(RuntimeError("rate limit")) is ThrottledError
+    assert isinstance(ThrottledError("rate limited"), TransientError)
     assert [backoff(i) for i in range(1, 5)] == [2, 4, 8, 16]
 
 
@@ -131,6 +132,29 @@ def test_settings_endpoints_validate_without_participating_in_two_way():
     assert config.options.settings_signatures is True
 
 
+def test_gmail_settings_endpoints_require_saved_accounts_and_stay_one_way():
+    config = JobConfig(
+        "Gmail settings",
+        {
+            "settings": {
+                "source": Endpoint("gmail_api", account_id=101),
+                "dest": Endpoint("gmail_api", account_id=202),
+            }
+        },
+        Options(two_way=True, sync_interval_minutes=15),
+    )
+    assert config.enabled_kinds() == ["settings"]
+    assert config.two_way_kinds() == []
+    assert config.validate() == [
+        "Two-way sync needs mail, or contacts/calendars over CardDAV/CalDAV on both sides."
+    ]
+    config.endpoints["settings"]["source"].account_id = None
+    assert (
+        "Settings source: Gmail settings require a saved Google OAuth or Google Workspace "
+        "service-account account."
+    ) in config.validate()
+
+
 def test_settings_endpoint_validation_requires_host_and_manage_sieve_port_is_independent_of_security():
     config = JobConfig(
         "Account settings",
@@ -148,6 +172,9 @@ def test_settings_endpoint_validation_requires_host_and_manage_sieve_port_is_ind
     assert Endpoint("managesieve", security="none").effective_port() == 4190
     assert Endpoint("managesieve", port=4191).effective_port() == 4191
     assert Endpoint("managesieve", host="sieve.example").describe() == ("ManageSieve @sieve.example:4190")
+    assert Endpoint("gmail_api", username="alice@example.test").describe() == (
+        "Gmail settings alice@example.test"
+    )
 
 
 def test_db_ledger_transitions_count_attempts(tmp_path):

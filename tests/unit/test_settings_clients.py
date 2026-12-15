@@ -264,6 +264,28 @@ def jmap_client():
     return client
 
 
+def test_jmap_sieve_extensions_are_read_from_selected_account_capabilities():
+    client = jmap_client()
+    client.account_id = "mail-account"
+    client.session["accountCapabilities"] = {
+        "mail-account": {SIEVE: {"sieveExtensions": ["mail-account-extension"]}},
+        "sieve-account": {
+            SIEVE: {"sieveExtensions": ["fileinto", "variables", None, 7]},
+        },
+    }
+
+    assert client.sieve_extensions() == ["fileinto", "variables"]
+
+
+def test_jmap_sieve_extensions_fall_back_to_session_capability():
+    client = jmap_client()
+    client.account_id = "mail-account"
+    client.session["accountCapabilities"] = {"sieve-account": {SIEVE: {}}}
+    client.session["capabilities"][SIEVE] = {"sieveExtensions": ["fileinto", "variables"]}
+
+    assert client.sieve_extensions() == ["fileinto", "variables"]
+
+
 def test_jmap_sieve_get_downloads_content_and_uses_sieve_capability(monkeypatch):
     client = jmap_client()
     requests = []

@@ -139,8 +139,22 @@ document.addEventListener("DOMContentLoaded", () => {
     const accountField = account?.closest(".field");
     if (type === "mbox" && account) account.value = "";
     if (accountField) accountField.hidden = type === "mbox";
+    if (account) {
+      const manualOption = account.querySelector('option[value=""]');
+      if (manualOption) {
+        manualOption.textContent = type === "gmail_api"
+          ? "Select a saved Google account"
+          : "Manual connection details";
+      }
+      for (const option of account.options) {
+        if (!option.value) continue;
+        option.hidden = type === "gmail_api"
+          && !["google", "google_workspace"].includes(option.dataset.accountType);
+      }
+      if (account.selectedOptions[0]?.hidden) account.value = "";
+    }
     const saved = account?.value;
-    fields.hidden = Boolean(saved) && !settingsEndpoint;
+    fields.hidden = type === "gmail_api" || (Boolean(saved) && !settingsEndpoint);
     fields.querySelector(".imap-fields").hidden = !["imap", "gmail", "managesieve"].includes(type);
     fields.querySelector(".url-fields").hidden = !["jmap", "carddav", "caldav", "ews"].includes(type);
     const ewsAuth = fields.querySelector("[data-ews-auth]");
@@ -317,20 +331,26 @@ document.addEventListener("DOMContentLoaded", () => {
   const endpointFromForm = (form, prefix) => {
     const type = value(`${prefix}_type`);
     if (!type || type === "none") return null;
+    const gmailSettings = prefix.startsWith("settings_") && type === "gmail_api";
     let actAs = value(`${prefix}_act_as`);
     if (form.dataset.bulk === "true" && !actAs.trim()) {
       const mailboxes = bulkUserMailboxes(form);
       actAs = prefix.endsWith("_source") ? mailboxes.source : mailboxes.dest;
     }
-    return {type, host: value(`${prefix}_host`),
+    return {type, host: gmailSettings ? "" : value(`${prefix}_host`),
       account_id: Number(value(`${prefix}_account_id`) || 0) || null,
-      port: Number(value(`${prefix}_port`) || 0),
-      security: value(`${prefix}_security`) || (type === "managesieve" ? "starttls" : "ssl"),
-      username: value(`${prefix}_username`), password: value(`${prefix}_password`),
+      port: gmailSettings ? 0 : Number(value(`${prefix}_port`) || 0),
+      security: gmailSettings
+        ? "ssl"
+        : value(`${prefix}_security`) || (type === "managesieve" ? "starttls" : "ssl"),
+      username: gmailSettings ? "" : value(`${prefix}_username`),
+      password: gmailSettings ? "" : value(`${prefix}_password`),
       act_as: actAs,
-      token: value(`${prefix}_token`), url: value(`${prefix}_url`),
+      token: gmailSettings ? "" : value(`${prefix}_token`),
+      url: gmailSettings ? "" : value(`${prefix}_url`),
       ews_auth: value(`${prefix}_ews_auth`),
-      insecure_tls: Boolean(form.querySelector(`[name="${prefix}_insecure_tls"]`)?.checked),
+      insecure_tls: !gmailSettings
+        && Boolean(form.querySelector(`[name="${prefix}_insecure_tls"]`)?.checked),
       files: [...form.querySelectorAll(`[name="${prefix}_import_files"]:checked`)].map(input => input.value)};
   };
 

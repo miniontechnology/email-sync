@@ -16,6 +16,8 @@ class Vacation:
     html_body: str | None = None
     from_date: str | None = None
     to_date: str | None = None
+    restrict_to_contacts: bool = False
+    restrict_to_domain: bool = False
 
 
 @dataclass(frozen=True)

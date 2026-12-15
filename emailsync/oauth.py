@@ -329,6 +329,12 @@ class OAuthService:
             oidc_only=bool(preset and preset.get("oidc_discovery")),
         )
         scopes = str(config.get("scopes") or "").split()
+        if preset:
+            scope_set = set(scopes)
+            if any(scope_set == set(legacy.split()) for legacy in preset.get("legacy_scopes", [])):
+                scopes = preset["scopes"].split()
+                config["scopes"] = " ".join(scopes)
+                changed = True
         if not scopes:
             scopes = preset["scopes"].split() if preset else default_scopes(metadata)
             config["scopes"] = " ".join(scopes)

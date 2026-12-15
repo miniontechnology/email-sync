@@ -717,15 +717,17 @@ class Store:
         error: str | None = None,
         info: str | None = None,
         count_attempt: bool = False,
+        clear_ownership: bool = False,
     ) -> None:
         with self.write() as conn:
             conn.execute(
                 "INSERT INTO ledger(job_id, kind, source_key, match_key, targets, status, dest_ref, attempts,"
                 " error, info, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)"
                 " ON CONFLICT(job_id, kind, source_key) DO UPDATE SET"
-                " match_key=COALESCE(excluded.match_key, match_key),"
+                " match_key=CASE WHEN ? THEN NULL ELSE COALESCE(excluded.match_key, match_key) END,"
                 " targets=COALESCE(excluded.targets, targets), status=excluded.status,"
-                " dest_ref=COALESCE(excluded.dest_ref, dest_ref), attempts=attempts+excluded.attempts,"
+                " dest_ref=CASE WHEN ? THEN NULL ELSE COALESCE(excluded.dest_ref, dest_ref) END,"
+                " attempts=attempts+excluded.attempts,"
                 " error=excluded.error, info=COALESCE(excluded.info, info), updated_at=excluded.updated_at",
                 (
                     job_id,
@@ -739,6 +741,8 @@ class Store:
                     error,
                     info,
                     time.time(),
+                    clear_ownership,
+                    clear_ownership,
                 ),
             )
 

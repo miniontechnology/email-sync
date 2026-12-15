@@ -351,7 +351,7 @@ def test_google_workspace_endpoint_resolution_uses_dwd_scopes_and_targets(tmp_pa
             calls.append(args)
             return object()
 
-    for endpoint_type in ("gmail", "imap", "carddav", "caldav"):
+    for endpoint_type in ("gmail", "imap", "gmail_api", "carddav", "caldav"):
         endpoint = resolve_endpoint(
             Endpoint(endpoint_type, account_id=account_id, act_as="User@Example.com"),
             accounts,
@@ -364,6 +364,7 @@ def test_google_workspace_endpoint_resolution_uses_dwd_scopes_and_targets(tmp_pa
         assert endpoint.insecure_tls is False
         assert endpoint.password == endpoint.token == ""
         assert endpoint.login_username == endpoint.authzid == ""
+        assert endpoint.google_workspace is True
         assert endpoint.token_provider is not None
         assert calls[-1] == (
             account_id,

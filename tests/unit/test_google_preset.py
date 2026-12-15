@@ -17,7 +17,13 @@ from emailsync.errors import PermanentError
 from emailsync.jobs.manager import JobManager
 from emailsync.oauth import OAuthService, TokenManager
 from emailsync.options import Endpoint, JobConfig, Options
-from emailsync.providers import GOOGLE_CLIENT_REQUIRED, GOOGLE_IMAP, PROVIDER_PRESETS
+from emailsync.providers import (
+    GOOGLE_CLIENT_REQUIRED,
+    GOOGLE_IMAP,
+    GOOGLE_WORKSPACE_ADMIN_SCOPES,
+    GOOGLE_WORKSPACE_SCOPES,
+    PROVIDER_PRESETS,
+)
 from emailsync.web.app import create_app
 
 
@@ -133,7 +139,10 @@ def test_google_oauth_discovery_pkce_authorization_and_completion(tmp_path):
     account_id = _google_account(
         store,
         secretbox,
-        config=_google_config(scopes="", username="old-user@example.com"),
+        config=_google_config(
+            scopes=PROVIDER_PRESETS["google"]["legacy_scopes"][0],
+            username="old-user@example.com",
+        ),
         secrets={"client_secret": "desktop-secret"},
     )
     seen = []
@@ -178,6 +187,7 @@ def test_google_oauth_discovery_pkce_authorization_and_completion(tmp_path):
     assert query["access_type"] == ["offline"]
     assert query["prompt"] == ["consent"]
     assert query["scope"] == [PROVIDER_PRESETS["google"]["scopes"]]
+    assert "https://www.googleapis.com/auth/gmail.settings.basic" in query["scope"][0].split()
     assert query["code_challenge_method"] == ["S256"]
     assert query["code_challenge"][0]
     assert store.get_account(account_id)["config"]["scopes"] == PROVIDER_PRESETS["google"]["scopes"]
@@ -193,6 +203,43 @@ def test_google_oauth_discovery_pkce_authorization_and_completion(tmp_path):
     assert saved["config"]["username"] == "alice@gmail.com"
     assert secrets["access_token"] == "google-access"
     assert secrets["refresh_token"] == "google-refresh"
+
+
+@pytest.mark.parametrize(
+    ("saved_scopes", "expected_scopes"),
+    [
+        ("openid email https://mail.google.com/", "openid email https://mail.google.com/"),
+        (PROVIDER_PRESETS["google"]["scopes"], PROVIDER_PRESETS["google"]["scopes"]),
+    ],
+    ids=["custom-mail-only", "current-preset"],
+)
+def test_google_oauth_preserves_custom_and_current_scopes(tmp_path, saved_scopes, expected_scopes):
+    _settings, store, secretbox = _store(tmp_path)
+    account_id = _google_account(
+        store,
+        secretbox,
+        config=_google_config(scopes=saved_scopes),
+        secrets={"client_secret": "desktop-secret"},
+    )
+
+    def handler(request):
+        if request.url.path.endswith("oauth-authorization-server"):
+            return httpx.Response(404)
+        if request.url.path.endswith("openid-configuration"):
+            return httpx.Response(200, json=_google_metadata())
+        return httpx.Response(404)
+
+    service = OAuthService(
+        store,
+        secretbox,
+        redirect_uri="http://127.0.0.1:8080/oauth/callback",
+        transport=httpx.MockTransport(handler),
+    )
+    authorization_url = service.start(account_id)
+    query = parse_qs(urlsplit(authorization_url).query)
+
+    assert query["scope"] == [expected_scopes]
+    assert store.get_account(account_id)["config"]["scopes"] == saved_scopes
 
 
 def test_google_oauth_without_client_id_raises_actionable_error(tmp_path):
@@ -266,6 +313,14 @@ def test_google_endpoint_resolution_and_jmap_job_rejection(tmp_path):
         resolve_endpoint(Endpoint("caldav", account_id=account_id), accounts, TokenManagerStub()).url
         == "https://apidata.googleusercontent.com/caldav/v2/"
     )
+    gmail_settings = resolve_endpoint(
+        Endpoint("gmail_api", account_id=account_id), accounts, TokenManagerStub(), kind="settings"
+    )
+    assert gmail_settings.url == "https://gmail.googleapis.com"
+    assert gmail_settings.token_provider is not None
+    assert (
+        check_account_compat(Endpoint("gmail_api", account_id=account_id), account, kind="settings") is None
+    )
 
     jmap = Endpoint("jmap", account_id=account_id)
     message = "Account 'Google' is a Google account and can't be used for JMAP"
@@ -284,6 +339,26 @@ def test_google_endpoint_resolution_and_jmap_job_rejection(tmp_path):
     )
     with pytest.raises(ValueError, match="can't be used for JMAP"):
         JobManager(store, secretbox, settings).create_job(config)
+
+
+def test_google_settings_endpoint_rejects_non_google_account():
+    account = {"name": "Generic", "config": {"type": "generic", "auth_method": "password"}}
+    error = check_account_compat(Endpoint("gmail_api", account_id=12), account, kind="settings")
+    assert error == (
+        "Account 'Generic' is not compatible with Gmail settings; use a Google OAuth "
+        "or Google Workspace service-account account."
+    )
+
+
+def test_google_settings_scopes_and_workspace_admin_scope_list_are_distinct():
+    assert "https://www.googleapis.com/auth/gmail.settings.basic" in PROVIDER_PRESETS["google"]["scopes"]
+    assert PROVIDER_PRESETS["google"]["endpoints"]["gmail_api"] == {"url": "https://gmail.googleapis.com"}
+    assert GOOGLE_WORKSPACE_SCOPES["gmail_api"].split() == [
+        "https://www.googleapis.com/auth/gmail.settings.basic",
+        "https://www.googleapis.com/auth/gmail.labels",
+    ]
+    assert len(GOOGLE_WORKSPACE_ADMIN_SCOPES) == len(set(GOOGLE_WORKSPACE_ADMIN_SCOPES))
+    assert all(" " not in scope for scope in GOOGLE_WORKSPACE_ADMIN_SCOPES)
 
 
 def _dav_multistatus(entries):

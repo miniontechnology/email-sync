@@ -16,6 +16,8 @@ from emailsync.settings.pipeline import SettingsMigration
 class State:
     capabilities: set[str] = field(default_factory=set)
     scripts: list[dict] = field(default_factory=list)
+    filters: list[dict] = field(default_factory=list)
+    labels: list[dict] = field(default_factory=list)
     vacation: dict = field(
         default_factory=lambda: {
             "isEnabled": False,
@@ -26,12 +28,30 @@ class State:
             "toDate": None,
         }
     )
+    gmail_vacation: dict = field(
+        default_factory=lambda: {
+            "enableAutoReply": False,
+            "responseSubject": "",
+            "responseBodyPlainText": "",
+            "responseBodyHtml": "",
+            "startTime": None,
+            "endTime": None,
+            "restrictToContacts": False,
+            "restrictToDomain": False,
+        }
+    )
     identities: list[dict] = field(default_factory=list)
+    send_as: list[dict] = field(default_factory=list)
     operations: list[str] = field(default_factory=list)
     failures: dict = field(default_factory=dict)
     read_errors: dict = field(default_factory=dict)
     next_id: int = 1
+    next_filter_id: int = 1
+    next_label_id: int = 1
     on_put: object = None
+    filter_write_normalizer: object = None
+    gmail_vacation_write_normalizer: object = None
+    gmail_signature_write_normalizer: object = None
 
 
 class FakeSettingsClient:
@@ -51,6 +71,13 @@ class FakeSettingsClient:
 
     def has_capability(self, capability):
         return capability.lower() in {value.lower() for value in self.state.capabilities}
+
+    @property
+    def sieve_capabilities(self):
+        return set(self.state.capabilities)
+
+    def sieve_extensions(self):
+        return list(self.state.capabilities)
 
     def scripts(self):
         if error := self.state.read_errors.get("scripts"):
@@ -133,6 +160,75 @@ class FakeSettingsClient:
     def deactivate_sieve_script(self):
         self.set_active("")
 
+    def filters(self):
+        if error := self.state.read_errors.get("filters"):
+            raise error
+        return deepcopy(self.state.filters)
+
+    def create_filter(self, criteria, action):
+        if failure := self.state.failures.get("filter:create"):
+            raise failure
+        filter_id = f"filter-{self.state.next_filter_id}"
+        self.state.next_filter_id += 1
+        created = {"id": filter_id, "criteria": deepcopy(criteria), "action": deepcopy(action)}
+        if self.state.filter_write_normalizer:
+            created = self.state.filter_write_normalizer(created)
+        self.state.filters.append(deepcopy(created))
+        self.state.operations.append(f"filter:create:{filter_id}")
+        return deepcopy(created)
+
+    def delete_filter(self, filter_id):
+        if failure := self.state.failures.get(f"filter:delete:{filter_id}"):
+            raise failure
+        self.state.filters = [item for item in self.state.filters if str(item.get("id")) != str(filter_id)]
+        self.state.operations.append(f"filter:delete:{filter_id}")
+        return True
+
+    def labels(self):
+        if error := self.state.read_errors.get("labels"):
+            raise error
+        return deepcopy(self.state.labels)
+
+    def create_label(self, name):
+        if failure := self.state.failures.get("label:create"):
+            raise failure
+        label_id = f"Label_{self.state.next_label_id}"
+        self.state.next_label_id += 1
+        self.state.labels.append({"id": label_id, "name": name, "type": "user"})
+        self.state.operations.append(f"label:create:{name}")
+        return label_id
+
+    def vacation(self):
+        if error := self.state.read_errors.get("vacation"):
+            raise error
+        return deepcopy(self.state.gmail_vacation)
+
+    def set_vacation(self, values):
+        if failure := self.state.failures.get("gmail-vacation"):
+            raise failure
+        self.state.gmail_vacation = deepcopy(values)
+        if self.state.gmail_vacation_write_normalizer:
+            self.state.gmail_vacation = self.state.gmail_vacation_write_normalizer(self.state.gmail_vacation)
+        self.state.operations.append("gmail-vacation:set")
+        return True
+
+    def send_as(self):
+        if error := self.state.read_errors.get("send_as"):
+            raise error
+        return deepcopy(self.state.send_as)
+
+    def set_signature(self, send_as_email, html):
+        if failure := self.state.failures.get(f"signature:{send_as_email}"):
+            raise failure
+        item = next(entry for entry in self.state.send_as if entry["sendAsEmail"] == send_as_email)
+        item["signature"] = (
+            self.state.gmail_signature_write_normalizer(html)
+            if self.state.gmail_signature_write_normalizer
+            else html
+        )
+        self.state.operations.append(f"gmail-signature:{send_as_email}")
+        return deepcopy(item)
+
     def vacation_response(self):
         if error := self.state.read_errors.get("vacation"):
             raise error
@@ -159,6 +255,8 @@ class FakeSettingsClient:
 
 
 def endpoint(endpoint_type, username):
+    if endpoint_type == "gmail_api":
+        return Endpoint("gmail_api", account_id=1, username=username)
     if endpoint_type == "jmap":
         return Endpoint(
             "jmap",
@@ -382,12 +480,20 @@ def test_equal_preexisting_script_is_already_without_claiming_ownership(tmp_path
         dest_state=destination,
         options=Options(verify=False, settings_vacation=False, settings_signatures=False),
     )
+    h.store.ledger_mark(
+        h.job_id,
+        "settings",
+        "sieve:rules",
+        db.SKIPPED,
+        dest_ref="existing-script-reference",
+    )
 
     assert h.run().status == "completed"
     row = h.store.ledger_items(h.job_id, "settings", limit=None)[0]
     assert h.task["already"] == 1
     assert row["status"] == db.SKIPPED
     assert row["match_key"] is None
+    assert row["dest_ref"] == "existing-script-reference"
     assert destination.operations.count("put:rules") == 0
 
 
@@ -1226,3 +1332,709 @@ def test_signature_failure_does_not_stop_remaining_signatures(tmp_path):
     assert destination.identities[1]["textSignature"] == "Two"
     assert h.task["failed"] == 1
     assert h.task["copied"] == 1
+
+
+def test_gmail_to_gmail_filters_map_labels_and_rerun_already(tmp_path):
+    source = State(
+        filters=[
+            {
+                "id": "source-filter",
+                "criteria": {"from": "alice@example.org"},
+                "action": {"addLabelIds": ["Label_1", "STARRED"]},
+            }
+        ],
+        labels=[{"id": "Label_1", "name": "Projects", "type": "user"}],
+    )
+    destination = State()
+    h = Harness(
+        tmp_path,
+        source_type="gmail_api",
+        dest_type="gmail_api",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    assert destination.labels == [{"id": "Label_1", "name": "Projects", "type": "user"}]
+    assert destination.filters == [
+        {
+            "id": "filter-1",
+            "criteria": {"from": "alice@example.org"},
+            "action": {"addLabelIds": ["Label_1", "STARRED"]},
+        }
+    ]
+    assert h.task["copied"] == 1
+
+    assert h.run().status == "completed"
+    assert h.task["copied"] == 0
+    assert h.task["already"] == 1
+    assert len(destination.filters) == 1
+    assert destination.operations.count("label:create:Projects") == 1
+
+
+def test_gmail_to_gmail_filter_with_multiple_user_labels_is_skipped(tmp_path):
+    source = State(
+        filters=[
+            {
+                "id": "source-filter",
+                "criteria": {"from": "alice@example.org"},
+                "action": {"addLabelIds": ["Label_1", "Label_2"]},
+            }
+        ],
+        labels=[
+            {"id": "Label_1", "name": "Projects", "type": "user"},
+            {"id": "Label_2", "name": "Invoices", "type": "user"},
+        ],
+    )
+    destination = State()
+    h = Harness(
+        tmp_path,
+        source_type="gmail_api",
+        dest_type="gmail_api",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    assert h.task["skipped"] == 1
+    assert h.task["copied"] == 0
+    assert destination.filters == []
+    assert destination.labels == []
+    assert any("Gmail filters can apply only one user label" in message for _level, message in h.logs)
+
+
+@pytest.mark.parametrize("destination_change", ["edited", "deleted"])
+def test_gmail_filter_skip_paths_do_not_create_labels(tmp_path, destination_change):
+    source = State(
+        filters=[
+            {
+                "id": "source-filter",
+                "criteria": {"from": "alice@example.org"},
+                "action": {"addLabelIds": ["Label_1"]},
+            }
+        ],
+        labels=[{"id": "Label_1", "name": "Projects", "type": "user"}],
+    )
+    destination = State()
+    h = Harness(
+        tmp_path,
+        source_type="gmail_api",
+        dest_type="gmail_api",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+    assert h.run().status == "completed"
+    label_creates = sum(operation.startswith("label:create:") for operation in destination.operations)
+
+    source.labels.append({"id": "Label_2", "name": "New Projects", "type": "user"})
+    source.filters[0]["action"]["addLabelIds"] = ["Label_2"]
+    if destination_change == "edited":
+        destination.filters[0]["criteria"]["from"] = "user@example.org"
+    else:
+        destination.filters.clear()
+    h.logs.clear()
+
+    assert h.run().status == "completed"
+    assert h.task["skipped"] == 1
+    assert sum(operation.startswith("label:create:") for operation in destination.operations) == label_creates
+    assert not any(label["name"] == "New Projects" for label in destination.labels)
+
+
+@pytest.mark.parametrize(
+    ("mapped_name", "reason"),
+    [
+        ("", "folder mapping removed all Gmail filter actions"),
+        ("@archive", "label maps to a special folder"),
+    ],
+)
+def test_gmail_filter_folder_map_can_drop_or_skip_labels(tmp_path, mapped_name, reason):
+    source = State(
+        filters=[
+            {
+                "id": "source-filter",
+                "criteria": {"from": "alice@example.org"},
+                "action": {"addLabelIds": ["Label_1"]},
+            }
+        ],
+        labels=[{"id": "Label_1", "name": "Projects", "type": "user"}],
+    )
+    destination = State()
+    h = Harness(
+        tmp_path,
+        source_type="gmail_api",
+        dest_type="gmail_api",
+        source_state=source,
+        dest_state=destination,
+        options=Options(
+            verify=False,
+            settings_vacation=False,
+            settings_signatures=False,
+            folder_map={"Projects": mapped_name},
+        ),
+    )
+
+    assert h.run().status == "completed"
+    assert h.task["skipped"] == 1
+    assert destination.filters == []
+    assert destination.labels == []
+    assert any(reason in message for _level, message in h.logs)
+
+
+def test_gmail_filter_uses_create_response_digest_after_server_normalization(tmp_path):
+    source = State(
+        filters=[
+            {
+                "id": "source-filter",
+                "criteria": {"query": "from:alice@example.org "},
+                "action": {"addLabelIds": ["STARRED"]},
+            }
+        ]
+    )
+    destination = State(
+        filter_write_normalizer=lambda item: {
+            **item,
+            "criteria": {**item["criteria"], "query": item["criteria"]["query"].strip()},
+        }
+    )
+    h = Harness(
+        tmp_path,
+        source_type="gmail_api",
+        dest_type="gmail_api",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    assert destination.filters[0]["criteria"]["query"] == "from:alice@example.org"
+    h.logs.clear()
+
+    assert h.run().status == "completed"
+    assert h.task["copied"] == 0
+    assert h.task["already"] == 1
+    assert destination.operations.count("filter:create:filter-1") == 1
+    assert not any("was edited" in message for _level, message in h.logs)
+
+
+def test_gmail_vacation_uses_post_write_digest_after_html_normalization(tmp_path):
+    source = State(
+        gmail_vacation={
+            "enableAutoReply": True,
+            "responseSubject": "Away",
+            "responseBodyHtml": "<div>Back soon</div>",
+        }
+    )
+    destination = State(
+        gmail_vacation_write_normalizer=lambda values: {
+            **values,
+            "responseBodyHtml": values["responseBodyHtml"].replace("<div>", "<p>").replace("</div>", "</p>"),
+        }
+    )
+    h = Harness(
+        tmp_path,
+        source_type="gmail_api",
+        dest_type="gmail_api",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_filters=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    assert destination.gmail_vacation["responseBodyHtml"] == "<p>Back soon</p>"
+    h.logs.clear()
+
+    assert h.run().status == "completed"
+    assert h.task["copied"] == 0
+    assert h.task["already"] == 1
+    assert destination.operations.count("gmail-vacation:set") == 1
+    assert not any("was edited" in message for _level, message in h.logs)
+
+
+def test_gmail_signature_uses_patch_response_digest_after_server_normalization(tmp_path):
+    source = State(
+        send_as=[
+            {
+                "sendAsEmail": "alice@example.org",
+                "signature": "<div>Regards</div>",
+            }
+        ]
+    )
+    destination = State(
+        send_as=[
+            {
+                "sendAsEmail": "alice@example.org",
+                "signature": "",
+            }
+        ],
+        gmail_signature_write_normalizer=lambda html: html.replace("<div>", "<p>").replace("</div>", "</p>"),
+    )
+    h = Harness(
+        tmp_path,
+        source_type="gmail_api",
+        dest_type="gmail_api",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_filters=False, settings_vacation=False),
+    )
+
+    assert h.run().status == "completed"
+    assert destination.send_as[0]["signature"] == "<p>Regards</p>"
+    h.logs.clear()
+
+    assert h.run().status == "completed"
+    assert h.task["copied"] == 0
+    assert h.task["already"] == 1
+    assert destination.operations.count("gmail-signature:alice@example.org") == 1
+    assert not any("edited" in message.casefold() for _level, message in h.logs)
+
+
+def test_gmail_filter_replacement_creates_before_deleting_owned_filter(tmp_path):
+    source = State(
+        filters=[
+            {
+                "id": "source-filter",
+                "criteria": {"from": "old@example.org"},
+                "action": {},
+            }
+        ]
+    )
+    destination = State()
+    h = Harness(
+        tmp_path,
+        source_type="gmail_api",
+        dest_type="gmail_api",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+    assert h.run().status == "completed"
+    old_id = destination.filters[0]["id"]
+    source.filters[0]["criteria"]["from"] = "new@example.org"
+
+    assert h.run().status == "completed"
+    assert len(destination.filters) == 1
+    assert destination.filters[0]["criteria"] == {"from": "new@example.org"}
+    operations = destination.operations
+    create_new = operations.index("filter:create:filter-2")
+    delete_old = operations.index(f"filter:delete:{old_id}")
+    assert create_new < delete_old
+
+
+@pytest.mark.parametrize("selected_is_owned", [False, True])
+def test_gmail_filter_deletes_unchanged_owned_copy_when_equal_filter_exists(tmp_path, selected_is_owned):
+    source = State(filters=[{"id": "source-filter", "criteria": {"from": "old@example.org"}, "action": {}}])
+    destination = State()
+    h = Harness(
+        tmp_path,
+        source_type="gmail_api",
+        dest_type="gmail_api",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    old_id = destination.filters[0]["id"]
+    source.filters[0]["criteria"]["from"] = "new@example.org"
+    selected = {"id": "selected-filter", "criteria": {"from": "new@example.org"}, "action": {}}
+    destination.filters.append(selected)
+    selected_digest = SettingsMigration._gmail_filter_digest(selected, {})
+    if selected_is_owned:
+        h.store.ledger_mark(
+            h.job_id,
+            "settings",
+            "gmail-filter:other",
+            db.DONE,
+            match_key=f"{selected_digest}:{selected_digest}",
+            dest_ref=selected["id"],
+        )
+
+    assert h.run().status == "completed"
+
+    assert destination.filters == [selected]
+    assert destination.operations.count(f"filter:delete:{old_id}") == 1
+    assert h.task["already"] == 1
+    row = next(
+        row
+        for row in h.store.ledger_items(h.job_id, "settings", limit=None)
+        if row["source_key"] == "gmail-filter:source-filter"
+    )
+    if selected_is_owned:
+        selected_owner = next(
+            row
+            for row in h.store.ledger_items(h.job_id, "settings", limit=None)
+            if row["source_key"] == "gmail-filter:other"
+        )
+        assert selected_owner["dest_ref"] == selected["id"]
+        assert selected_owner["match_key"] == f"{selected_digest}:{selected_digest}"
+    assert row["dest_ref"] is None
+    assert row["match_key"] is None
+
+
+def test_identical_source_gmail_filters_do_not_share_destination_ownership(tmp_path):
+    source = State(
+        filters=[
+            {"id": "filter-a", "criteria": {"from": "same@example.org"}, "action": {}},
+            {"id": "filter-b", "criteria": {"from": "same@example.org"}, "action": {}},
+        ]
+    )
+    destination = State()
+    h = Harness(
+        tmp_path,
+        source_type="gmail_api",
+        dest_type="gmail_api",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    assert len(destination.filters) == 1
+    rows = {row["source_key"]: row for row in h.store.ledger_items(h.job_id, "settings", limit=None)}
+    assert rows["gmail-filter:filter-a"]["dest_ref"] == destination.filters[0]["id"]
+    assert rows["gmail-filter:filter-b"]["dest_ref"] is None
+
+    source.filters[0]["criteria"]["from"] = "changed@example.org"
+    assert h.run().status == "completed"
+
+    rows = {row["source_key"]: row for row in h.store.ledger_items(h.job_id, "settings", limit=None)}
+    assert len(destination.filters) == 2
+    assert rows["gmail-filter:filter-a"]["dest_ref"] != rows["gmail-filter:filter-b"]["dest_ref"]
+    assert {row["dest_ref"] for key, row in rows.items() if key.startswith("gmail-filter:")} == {
+        item["id"] for item in destination.filters
+    }
+
+
+def test_gmail_filter_dry_run_logs_deletion_when_equal_filter_exists(tmp_path):
+    source = State(filters=[{"id": "source-filter", "criteria": {"from": "old@example.org"}, "action": {}}])
+    destination = State()
+    h = Harness(
+        tmp_path,
+        source_type="gmail_api",
+        dest_type="gmail_api",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    old_id = destination.filters[0]["id"]
+    destination.operations.clear()
+    source.filters[0]["criteria"]["from"] = "new@example.org"
+    selected = {"id": "selected-filter", "criteria": {"from": "new@example.org"}, "action": {}}
+    destination.filters.append(selected)
+    h.options.dry_run = True
+
+    assert h.run().status == "completed"
+
+    assert {item["id"] for item in destination.filters} == {old_id, selected["id"]}
+    assert not any(operation.startswith("filter:delete:") for operation in destination.operations)
+    assert any("Would delete" in message for _level, message in h.logs)
+
+
+@pytest.mark.parametrize("destination_change", ["edited", "deleted"])
+def test_gmail_filter_does_not_recreate_deleted_or_overwrite_edited_owned_filter(
+    tmp_path, destination_change
+):
+    source = State(filters=[{"id": "source-filter", "criteria": {"from": "old@example.org"}, "action": {}}])
+    destination = State()
+    h = Harness(
+        tmp_path,
+        source_type="gmail_api",
+        dest_type="gmail_api",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+    assert h.run().status == "completed"
+    if destination_change == "edited":
+        destination.filters[0]["criteria"]["from"] = "user@example.org"
+    else:
+        destination.filters.clear()
+    source.filters[0]["criteria"]["from"] = "new@example.org"
+
+    assert h.run().status == "completed"
+    assert h.task["skipped"] == 1
+    if destination_change == "edited":
+        assert destination.filters[0]["criteria"] == {"from": "user@example.org"}
+    else:
+        assert destination.filters == []
+
+
+def test_gmail_filters_translate_to_one_sieve_script_and_count_each_filter(tmp_path):
+    source = State(
+        filters=[
+            {
+                "id": "valid",
+                "criteria": {"from": "alice@example.org"},
+                "action": {"addLabelIds": ["Label_1"]},
+            },
+            {
+                "id": "forward",
+                "criteria": {"from": "bob@example.org"},
+                "action": {"forward": "other@example.org"},
+            },
+        ],
+        labels=[{"id": "Label_1", "name": "Projects", "type": "user"}],
+    )
+    destination = State(capabilities={"copy", "fileinto"})
+    h = Harness(
+        tmp_path,
+        source_type="gmail_api",
+        dest_type="managesieve",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    assert [script["name"] for script in destination.scripts] == ["email-sync gmail filters"]
+    assert "Projects" in destination.scripts[0]["content"]
+    assert h.task["total"] == 2
+    assert h.task["copied"] == 1
+    assert h.task["skipped"] == 1
+
+
+def test_sieve_rules_translate_to_gmail_and_create_label(tmp_path):
+    source = State(
+        scripts=[
+            {
+                "name": "rules",
+                "content": (
+                    'require ["fileinto"];\n'
+                    'if header :contains "from" "alice@example.org" {\n'
+                    '  fileinto "Projects";\n'
+                    "}\n"
+                ),
+                "active": True,
+            }
+        ]
+    )
+    destination = State()
+    h = Harness(
+        tmp_path,
+        source_type="managesieve",
+        dest_type="gmail_api",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    assert destination.labels == [{"id": "Label_1", "name": "Projects", "type": "user"}]
+    assert len(destination.filters) == 1
+    assert "alice@example.org" in destination.filters[0]["criteria"]["query"]
+    assert destination.filters[0]["action"] == {
+        "addLabelIds": ["Label_1"],
+        "removeLabelIds": ["INBOX"],
+    }
+    assert h.task["copied"] == 1
+
+
+def test_gmail_vacation_round_trips_restrictions_and_epoch_milliseconds(tmp_path):
+    source = State(
+        gmail_vacation={
+            "enableAutoReply": True,
+            "responseSubject": "Away",
+            "responseBodyPlainText": "Back soon",
+            "responseBodyHtml": "",
+            "startTime": "1738368000123",
+            "endTime": "1738454400000",
+            "restrictToContacts": True,
+            "restrictToDomain": False,
+        }
+    )
+    destination = State()
+    h = Harness(
+        tmp_path,
+        source_type="gmail_api",
+        dest_type="gmail_api",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_filters=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    assert destination.gmail_vacation == source.gmail_vacation
+    assert h.task["copied"] == 1
+    assert h.run().status == "completed"
+    assert h.task["already"] == 1
+
+
+def test_gmail_vacation_dates_convert_to_jmap_and_active_filter_is_preserved(tmp_path):
+    source = State(
+        gmail_vacation={
+            "enableAutoReply": True,
+            "responseSubject": "Away",
+            "responseBodyPlainText": "Back soon",
+            "startTime": "1738368000000",
+            "endTime": "1738454400000",
+        }
+    )
+    destination = State(
+        capabilities={SIEVE, VACATIONRESPONSE},
+        scripts=[{"name": "active-filter", "content": "keep;", "active": True}],
+    )
+    h = Harness(
+        tmp_path,
+        source_type="gmail_api",
+        dest_type="jmap",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_filters=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    assert destination.vacation["isEnabled"] is False
+    assert destination.operations.count("vacation:set") == 0
+    assert h.task["skipped"] == 1
+    assert any("active-filter" in message for _, message in h.logs)
+
+
+def test_restricted_gmail_vacation_is_skipped_on_non_gmail_destination(tmp_path):
+    source = State(
+        gmail_vacation={
+            "enableAutoReply": True,
+            "responseSubject": "Away",
+            "responseBodyPlainText": "Back soon",
+            "restrictToContacts": True,
+        }
+    )
+    destination = State(capabilities={"vacation"})
+    h = Harness(
+        tmp_path,
+        source_type="gmail_api",
+        dest_type="managesieve",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_filters=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    assert destination.scripts == []
+    assert h.task["skipped"] == 1
+    assert any("sender restrictions" in message for _, message in h.logs)
+
+
+def test_gmail_signature_converts_html_to_text_and_updates_matching_jmap_identity(tmp_path):
+    source = State(
+        send_as=[
+            {
+                "sendAsEmail": "Alice@Example.org",
+                "displayName": "Alice",
+                "signature": "<p>Hello</p><p>World</p>",
+            }
+        ]
+    )
+    destination = State(
+        identities=[
+            {
+                "id": "dest-id",
+                "email": "alice@example.org",
+                "textSignature": "",
+                "htmlSignature": "",
+            }
+        ]
+    )
+    h = Harness(
+        tmp_path,
+        source_type="gmail_api",
+        dest_type="jmap",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_filters=False, settings_vacation=False),
+    )
+
+    assert h.run().status == "completed"
+    assert destination.identities[0]["textSignature"] == "Hello\nWorld"
+    assert destination.identities[0]["htmlSignature"] == "<p>Hello</p><p>World</p>"
+
+
+def test_jmap_signature_uses_primary_gmail_send_as_when_email_does_not_match(tmp_path):
+    source = State(
+        identities=[
+            {
+                "id": "source-id",
+                "email": "old@example.org",
+                "textSignature": "Regards",
+                "htmlSignature": "",
+            }
+        ]
+    )
+    destination = State(
+        send_as=[
+            {
+                "sendAsEmail": "primary@example.org",
+                "isPrimary": True,
+                "signature": "",
+            }
+        ]
+    )
+    h = Harness(
+        tmp_path,
+        source_type="jmap",
+        dest_type="gmail_api",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_filters=False, settings_vacation=False),
+    )
+
+    assert h.run().status == "completed"
+    assert destination.send_as[0]["signature"] == "Regards"
+    assert any("Mapping the only source identity" in message for _, message in h.logs)
+
+
+def test_gmail_duplicate_source_signatures_skip_conflicting_email_once(tmp_path):
+    source = State(
+        send_as=[
+            {"sendAsEmail": "alice@example.org", "signature": "<b>First</b>"},
+            {"sendAsEmail": "Alice@Example.org", "signature": "<b>Second</b>"},
+        ]
+    )
+    destination = State(
+        identities=[
+            {
+                "id": "dest-id",
+                "email": "alice@example.org",
+                "textSignature": "Keep",
+                "htmlSignature": "",
+            }
+        ]
+    )
+    h = Harness(
+        tmp_path,
+        source_type="gmail_api",
+        dest_type="jmap",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_filters=False, settings_vacation=False),
+    )
+
+    assert h.run().status == "completed"
+    assert destination.identities[0]["textSignature"] == "Keep"
+    assert h.task["total"] == 1
+    assert h.task["skipped"] == 1
+    assert sum("different signatures" in message for _, message in h.logs) == 1
+
+
+def test_gmail_filter_orphan_is_retained_and_warned(tmp_path):
+    source = State(filters=[{"id": "source-filter", "criteria": {"from": "alice@example.org"}, "action": {}}])
+    destination = State()
+    h = Harness(
+        tmp_path,
+        source_type="gmail_api",
+        dest_type="gmail_api",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+    assert h.run().status == "completed"
+    copied_id = destination.filters[0]["id"]
+    source.filters.clear()
+
+    assert h.run().status == "completed"
+    assert destination.filters[0]["id"] == copied_id
+    assert any("no longer exists" in message for _, message in h.logs)

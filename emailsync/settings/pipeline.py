@@ -4,9 +4,12 @@ import hashlib
 import json
 import threading
 import time
-from datetime import UTC, datetime
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage
 from email.policy import SMTP
+from html import escape as html_escape
+from html.parser import HTMLParser
 
 from emailsync import db
 from emailsync.connectors.jmap import SIEVE, VACATIONRESPONSE, JmapClient
@@ -14,12 +17,48 @@ from emailsync.errors import AuthError, FatalError, PermanentError, ReauthRequir
 from emailsync.jobs.control import TaskResult
 from emailsync.jobs.retry import retry_call
 from emailsync.options import JobConfig
+from emailsync.settings.gmail import GmailSettingsClient
 from emailsync.settings.managesieve import ManageSieveClient
 from emailsync.settings.model import SieveScript, Signature, Vacation
+from emailsync.settings.rules import (
+    gmail_filters_to_rules,
+    rules_to_gmail_filters,
+    rules_to_sieve,
+    sieve_scripts_to_rules,
+)
 
 _PROGRESS_SCOPE = "Account settings"
 _VACATION_SCRIPT = "email-sync vacation"
 _VACATION_KEY = "vacation:response"
+
+
+@dataclass(frozen=True)
+class _GmailLabelName:
+    name: str
+
+
+class _SignatureTextParser(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts = []
+
+    def _newline(self):
+        if self.parts and not self.parts[-1].endswith("\n"):
+            self.parts.append("\n")
+
+    def handle_starttag(self, tag, _attrs):
+        if tag.casefold() in {"br", "div", "p"}:
+            self._newline()
+
+    def handle_endtag(self, tag):
+        if tag.casefold() in {"div", "p"}:
+            self._newline()
+
+    def handle_data(self, data):
+        self.parts.append(data)
+
+    def text(self):
+        return "".join(self.parts).strip()
 
 
 class _SettingsProgress:
@@ -52,14 +91,14 @@ class _SettingsProgress:
             self.message = message
         self.flush()
 
-    def update(self, field):
+    def update(self, field, count=1):
         with self.lock:
-            self.values[field] += 1
+            self.values[field] += count
             scope = self.scopes.setdefault(
                 _PROGRESS_SCOPE,
                 dict(total=0, already=0, copied=0, skipped=0, failed=0, status="running"),
             )
-            scope[field] += 1
+            scope[field] += count
         self.flush()
 
     def flush(self, force=False):
@@ -132,6 +171,8 @@ class SettingsMigration:
 
     @staticmethod
     def _make_client(endpoint):
+        if endpoint.type == "gmail_api":
+            return GmailSettingsClient(endpoint)
         if endpoint.type == "jmap":
             return JmapClient(endpoint)
         if endpoint.type == "managesieve":
@@ -166,6 +207,131 @@ class SettingsMigration:
         if isinstance(value, bytes):
             return value.decode("utf-8")
         return str(value)
+
+    @staticmethod
+    def _gmail_time_to_iso(value):
+        if value in (None, ""):
+            return None
+        milliseconds = int(value)
+        instant = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(milliseconds=milliseconds)
+        timespec = "milliseconds" if milliseconds % 1000 else "seconds"
+        return instant.isoformat(timespec=timespec).replace("+00:00", "Z")
+
+    @staticmethod
+    def _iso_to_gmail_time(value):
+        if value in (None, ""):
+            return None
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=UTC)
+        delta = parsed.astimezone(UTC) - datetime(1970, 1, 1, tzinfo=UTC)
+        milliseconds = delta.days * 86_400_000 + delta.seconds * 1000 + delta.microseconds // 1000
+        return str(milliseconds)
+
+    @classmethod
+    def _gmail_vacation_from_record(cls, record):
+        record = record or {}
+        return Vacation(
+            enabled=bool(record.get("enableAutoReply")),
+            subject=record.get("responseSubject"),
+            text_body=record.get("responseBodyPlainText"),
+            html_body=record.get("responseBodyHtml"),
+            from_date=cls._gmail_time_to_iso(record.get("startTime")),
+            to_date=cls._gmail_time_to_iso(record.get("endTime")),
+            restrict_to_contacts=bool(record.get("restrictToContacts")),
+            restrict_to_domain=bool(record.get("restrictToDomain")),
+        )
+
+    @staticmethod
+    def _gmail_vacation_payload(vacation):
+        return {
+            "enableAutoReply": bool(vacation.enabled),
+            "responseSubject": vacation.subject or "",
+            "responseBodyPlainText": vacation.text_body or "",
+            "responseBodyHtml": vacation.html_body or "",
+            "startTime": SettingsMigration._iso_to_gmail_time(vacation.from_date),
+            "endTime": SettingsMigration._iso_to_gmail_time(vacation.to_date),
+            "restrictToContacts": bool(vacation.restrict_to_contacts),
+            "restrictToDomain": bool(vacation.restrict_to_domain),
+        }
+
+    @staticmethod
+    def _normalize_gmail_vacation(record):
+        record = record or {}
+        return {
+            "enableAutoReply": bool(record.get("enableAutoReply")),
+            "responseSubject": record.get("responseSubject") or "",
+            "responseBodyPlainText": record.get("responseBodyPlainText") or "",
+            "responseBodyHtml": record.get("responseBodyHtml") or "",
+            "startTime": str(record.get("startTime")) if record.get("startTime") is not None else None,
+            "endTime": str(record.get("endTime")) if record.get("endTime") is not None else None,
+            "restrictToContacts": bool(record.get("restrictToContacts")),
+            "restrictToDomain": bool(record.get("restrictToDomain")),
+        }
+
+    @staticmethod
+    def _gmail_signature_text(markup):
+        parser = _SignatureTextParser()
+        parser.feed(markup or "")
+        parser.close()
+        return parser.text()
+
+    @staticmethod
+    def _signature_html(signature):
+        if signature.html:
+            return signature.html
+        return "<br>".join(html_escape(line) for line in (signature.text or "").splitlines())
+
+    @staticmethod
+    def _gmail_canonical_filter(gmail_filter, label_names_by_id):
+        criteria = gmail_filter.get("criteria") or {}
+        normalized_criteria = {
+            key: value
+            for key, value in criteria.items()
+            if value is not None and value != "" and not (key == "excludeChats" and value is False)
+        }
+        action = gmail_filter.get("action") or {}
+        normalized_action = {
+            key: value
+            for key, value in action.items()
+            if key not in ("addLabelIds", "removeLabelIds")
+            and value is not None
+            and not (key == "forward" and not value)
+        }
+        for field in ("addLabelIds", "removeLabelIds"):
+            names = []
+            for label_id in action.get(field, []) or []:
+                if isinstance(label_id, _GmailLabelName):
+                    names.append(label_id.name)
+                else:
+                    label_id = str(label_id)
+                    names.append(label_names_by_id.get(label_id, label_id))
+            if names:
+                normalized_action[field] = sorted(names)
+        return {"criteria": normalized_criteria, "action": normalized_action}
+
+    @classmethod
+    def _gmail_filter_digest(cls, gmail_filter, label_names_by_id):
+        canonical = cls._gmail_canonical_filter(gmail_filter, label_names_by_id)
+        serialized = json.dumps(canonical, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        return cls._digest(serialized)
+
+    @classmethod
+    def _gmail_vacation_digest(cls, vacation):
+        normalized = cls._normalize_gmail_vacation(vacation)
+        serialized = json.dumps(normalized, sort_keys=True, separators=(",", ":"))
+        return cls._digest(serialized)
+
+    @staticmethod
+    def _split_gmail_match_key(match_key):
+        source_digest, separator, destination_digest = str(match_key or "").partition(":")
+        if separator:
+            return source_digest, destination_digest
+        return source_digest, source_digest
+
+    @staticmethod
+    def _gmail_match_key(source_digest, destination_digest):
+        return f"{source_digest}:{destination_digest}"
 
     @staticmethod
     def _digest(value):
@@ -238,6 +404,471 @@ class SettingsMigration:
             )
         return scripts
 
+    @staticmethod
+    def _gmail_label_maps(labels):
+        by_id = {}
+        by_name = {}
+        names_by_id = {}
+        for label in labels or []:
+            if not isinstance(label, dict) or not label.get("id"):
+                continue
+            label_id = str(label["id"])
+            by_id[label_id] = label
+            if label.get("name"):
+                names_by_id[label_id] = str(label["name"])
+            if label.get("type") == "user" and label.get("name"):
+                by_name[str(label["name"])] = label_id
+        return by_id, by_name, names_by_id
+
+    def _ensure_gmail_label(self, name, client, by_id, by_name, names_by_id):
+        if name in by_name:
+            return by_name[name]
+        if self.options.dry_run:
+            label_id = f"dry-run:{name}"
+            self.log("info", f"Would create Gmail label {name!r}.")
+        else:
+            label_id = self._retry(lambda: client.create_label(name), client)
+        label_id = str(label_id)
+        by_id[label_id] = {"id": label_id, "name": name, "type": "user"}
+        by_name[name] = label_id
+        names_by_id[label_id] = name
+        return label_id
+
+    def _map_gmail_filter_labels(
+        self,
+        criteria,
+        action,
+        source_labels_by_id,
+    ):
+        mapped_action = {
+            key: value
+            for key, value in action.items()
+            if key not in ("addLabelIds", "removeLabelIds") and not (key == "forward" and not value)
+        }
+        if action.get("forward"):
+            raise PermanentError("Gmail filter forwarding actions are not copied")
+        system_labels = {
+            "INBOX",
+            "UNREAD",
+            "STARRED",
+            "IMPORTANT",
+            "TRASH",
+            "SPAM",
+            "SENT",
+            "DRAFT",
+        }
+        dropped_label = False
+        added_user_labels = set()
+        for field in ("addLabelIds", "removeLabelIds"):
+            mapped = []
+            for raw_id in action.get(field, []) or []:
+                label_id = str(raw_id)
+                label = source_labels_by_id.get(label_id)
+                if label and label.get("type") == "user":
+                    name = self._text(label.get("name"))
+                    name = self.options.folder_map.get(name, name)
+                    if not name:
+                        dropped_label = True
+                        continue
+                    if name.startswith("@"):
+                        return None, "label maps to a special folder"
+                    mapped.append(_GmailLabelName(name))
+                    if field == "addLabelIds":
+                        added_user_labels.add(name)
+                elif label_id in system_labels or label_id.startswith("CATEGORY_"):
+                    mapped.append(label_id)
+                else:
+                    raise PermanentError(f"Gmail filter refers to unknown label {label_id!r}")
+            if mapped:
+                mapped_action[field] = mapped
+        if len(added_user_labels) > 1:
+            return None, "Gmail filters can apply only one user label"
+        if dropped_label and not mapped_action:
+            return None, "folder mapping removed all Gmail filter actions"
+        return {"criteria": dict(criteria or {}), "action": mapped_action}, None
+
+    def _resolve_gmail_filter_labels(self, gmail_filter, client, destination_label_maps):
+        if destination_label_maps is None:
+            return gmail_filter
+        by_id, by_name, names_by_id = destination_label_maps
+        action = dict(gmail_filter.get("action") or {})
+        for field in ("addLabelIds", "removeLabelIds"):
+            if field not in action:
+                continue
+            resolved = []
+            for label_id in action[field]:
+                if isinstance(label_id, _GmailLabelName):
+                    resolved.append(
+                        self._ensure_gmail_label(
+                            label_id.name,
+                            client,
+                            by_id,
+                            by_name,
+                            names_by_id,
+                        )
+                    )
+                else:
+                    resolved.append(str(label_id))
+            if resolved:
+                action[field] = resolved
+            else:
+                action.pop(field)
+        return {"criteria": dict(gmail_filter.get("criteria") or {}), "action": action}
+
+    def _migrate_gmail_filter(
+        self,
+        source_key,
+        desired,
+        destination_filters,
+        destination_client,
+        label_names_by_id,
+        destination_label_maps=None,
+    ):
+        row = self._ledger_rows.get(source_key, {})
+        dest_ref = row.get("dest_ref")
+        owned = bool(dest_ref and row.get("match_key"))
+        by_id = {str(item.get("id")): item for item in destination_filters if item.get("id")}
+        old = by_id.get(str(dest_ref)) if owned else None
+        desired_digest = self._gmail_filter_digest(desired, label_names_by_id)
+        current_digest = None
+        stored_destination_digest = None
+        if owned and old is None:
+            self.log(
+                "warning",
+                f"Destination Gmail filter {dest_ref!r} for {source_key} was deleted; leaving it deleted.",
+            )
+            self._mark_skipped(source_key, "owned destination filter was deleted")
+            return
+
+        if old:
+            current_digest = self._gmail_filter_digest(old, label_names_by_id)
+            if owned:
+                stored_source_digest, stored_destination_digest = self._split_gmail_match_key(
+                    row["match_key"]
+                )
+                if stored_source_digest == desired_digest and current_digest == stored_destination_digest:
+                    self._mark_already(
+                        source_key,
+                        owned=True,
+                        match_key=self._gmail_match_key(desired_digest, current_digest),
+                        dest_ref=str(dest_ref),
+                    )
+                    return
+            if current_digest == desired_digest:
+                self._mark_already(
+                    source_key,
+                    owned=owned,
+                    match_key=self._gmail_match_key(desired_digest, current_digest) if owned else None,
+                    dest_ref=str(dest_ref) if owned else None,
+                )
+                return
+            if owned and current_digest != stored_destination_digest:
+                self.log(
+                    "warning",
+                    f"Destination Gmail filter {dest_ref!r} for {source_key} was edited; "
+                    "leaving the user's version unchanged.",
+                )
+                self._mark_skipped(source_key, "destination filter was edited")
+                return
+
+        equal = [
+            item
+            for item in destination_filters
+            if self._gmail_filter_digest(item, label_names_by_id) == desired_digest
+        ]
+        if equal:
+            selected = next(
+                (item for item in equal if str(item.get("id")) == str(dest_ref)),
+                equal[0],
+            )
+            selected_id = str(selected.get("id") or "")
+            selected_digest = self._gmail_filter_digest(selected, label_names_by_id)
+            is_owned = owned and selected_id == str(dest_ref)
+            if owned and old and selected_id != str(dest_ref) and current_digest == stored_destination_digest:
+                if self.options.dry_run:
+                    self.log(
+                        "info",
+                        f"Would delete unchanged Gmail filter {dest_ref!r} after finding "
+                        f"equivalent filter {selected_id!r}.",
+                    )
+                else:
+                    self._retry(
+                        lambda: destination_client.delete_filter(dest_ref),
+                        destination_client,
+                    )
+                    destination_filters.remove(old)
+                self._mark_ledger(source_key, db.SKIPPED, error=None, clear_ownership=True)
+                self.progress.update("already")
+                return
+            self._mark_already(
+                source_key,
+                owned=is_owned,
+                match_key=self._gmail_match_key(desired_digest, selected_digest) if is_owned else None,
+                dest_ref=selected_id if is_owned else None,
+            )
+            return
+
+        if self.options.dry_run:
+            message = f"Would create Gmail filter for {source_key}."
+            if old:
+                message += f" Then delete unchanged filter {dest_ref!r}."
+            self.log("info", message)
+            self.progress.update("copied")
+            self._write_ledger_after_copy(
+                source_key,
+                self._gmail_match_key(desired_digest, desired_digest),
+                f"dry-run:{source_key}",
+            )
+            return
+
+        resolved = self._resolve_gmail_filter_labels(
+            desired,
+            destination_client,
+            destination_label_maps,
+        )
+        created_filter = self._retry(
+            lambda: destination_client.create_filter(
+                resolved.get("criteria") or {},
+                resolved.get("action") or {},
+            ),
+            destination_client,
+        )
+        if isinstance(created_filter, dict):
+            new_filter = dict(created_filter)
+            new_id = str(new_filter.get("id") or "")
+        else:
+            new_id = str(created_filter or "")
+            new_filter = {}
+        if not new_id:
+            raise PermanentError("Gmail API create filter response did not include an ID.")
+        new_filter["id"] = new_id
+        new_filter.setdefault("criteria", dict(desired.get("criteria") or {}))
+        new_filter.setdefault("action", dict(desired.get("action") or {}))
+        destination_filters.append(new_filter)
+        if old:
+            self._retry(lambda: destination_client.delete_filter(dest_ref), destination_client)
+            destination_filters.remove(old)
+        destination_digest = self._gmail_filter_digest(new_filter, label_names_by_id)
+        self._write_ledger_after_copy(
+            source_key,
+            self._gmail_match_key(desired_digest, destination_digest),
+            new_id,
+        )
+        self.progress.update("copied")
+
+    def _copy_gmail_source_filters_to_sieve(
+        self,
+        source_filters,
+        source_labels,
+        source_labels_error,
+        destination,
+        dest_endpoint,
+        destination_scripts,
+        destination_script_error,
+        capabilities,
+    ):
+        if source_labels_error is not None:
+            for index, gmail_filter in enumerate(source_filters, 1):
+                if self.control.stopped or self.control.aborted:
+                    break
+                source_key = f"gmail-filter:{gmail_filter.get('id') or f'unknown-{index}'}"
+                self._handle_item(
+                    source_key,
+                    lambda error=source_labels_error: self._raise(error),
+                )
+            return
+        rules, skipped = gmail_filters_to_rules(source_filters, source_labels, self.options, self.log)
+        for source_key, name, reason in skipped:
+            if self.control.stopped or self.control.aborted:
+                break
+            self.log("warning", f"Skipping Gmail filter {name!r}: {reason}")
+            self._mark_skipped(source_key, reason)
+
+        script, sieve_skipped = rules_to_sieve(rules, capabilities, self.options)
+        skipped_keys = set()
+        for source_key, name, reason in sieve_skipped:
+            if self.control.stopped or self.control.aborted:
+                break
+            skipped_keys.add(source_key)
+            self.log("warning", f"Skipping Gmail filter {name!r}: {reason}")
+            self._mark_skipped(source_key, reason)
+        translated = [rule for rule in rules if rule.key not in skipped_keys]
+        if not translated:
+            return
+
+        def upsert():
+            if destination_script_error is not None:
+                self._raise(destination_script_error)
+            self._upsert_script(
+                "gmail-filters:script",
+                "email-sync gmail filters",
+                script,
+                True,
+                destination_scripts,
+                destination,
+                dest_endpoint,
+                progress_count=len(translated),
+            )
+
+        self._handle_item(
+            "gmail-filters:script",
+            upsert,
+            "email-sync gmail filters",
+            progress_count=len(translated),
+        )
+
+    def _copy_gmail_source_filters_to_gmail(
+        self,
+        source_filters,
+        source_labels,
+        source_labels_error,
+        destination,
+        destination_filters,
+        destination_filter_error,
+        destination_labels_error,
+        destination_label_maps,
+    ):
+        source_by_id, _source_by_name, _source_names_by_id = self._gmail_label_maps(source_labels)
+        by_id, by_name, names_by_id = destination_label_maps
+        for index, gmail_filter in enumerate(source_filters, 1):
+            if self.control.stopped or self.control.aborted:
+                break
+            source_key = f"gmail-filter:{gmail_filter.get('id') or f'unknown-{index}'}"
+
+            def copy_filter(gmail_filter=gmail_filter, source_key=source_key):
+                if (gmail_filter.get("action") or {}).get("forward"):
+                    self.log(
+                        "warning",
+                        f"Skipping Gmail filter {source_key!r}: forwarding actions are not copied.",
+                    )
+                    self._mark_skipped(source_key, "forwarding actions are not copied")
+                    return
+                if source_labels_error is not None:
+                    self._raise(source_labels_error)
+                if destination_filter_error is not None:
+                    self._raise(destination_filter_error)
+                if destination_labels_error is not None:
+                    self._raise(destination_labels_error)
+                desired, skip_reason = self._map_gmail_filter_labels(
+                    gmail_filter.get("criteria") or {},
+                    gmail_filter.get("action") or {},
+                    source_by_id,
+                )
+                if skip_reason:
+                    self.log(
+                        "warning",
+                        f"Skipping Gmail filter {source_key!r}: {skip_reason}.",
+                    )
+                    self._mark_skipped(source_key, skip_reason)
+                    return
+                self._migrate_gmail_filter(
+                    source_key,
+                    desired,
+                    destination_filters,
+                    destination,
+                    names_by_id,
+                    destination_label_maps,
+                )
+
+            self._handle_item(source_key, copy_filter)
+        current_keys = {
+            f"gmail-filter:{gmail_filter.get('id') or f'unknown-{index}'}"
+            for index, gmail_filter in enumerate(source_filters, 1)
+        }
+        for source_key in self._ledger_rows:
+            if source_key.startswith("gmail-filter:") and source_key not in current_keys:
+                self.log(
+                    "warning",
+                    f"Source Gmail filter {source_key!r} no longer exists; retaining its destination filter.",
+                )
+
+    def _copy_rules_to_gmail(
+        self,
+        rules,
+        skipped,
+        source_scripts,
+        destination,
+        destination_filters,
+        destination_filter_error,
+        destination_labels_error,
+        destination_label_maps,
+    ):
+        by_id, by_name, names_by_id = destination_label_maps
+        processed_keys = set()
+        for source_key, name, reason in skipped:
+            if self.control.stopped or self.control.aborted:
+                break
+            processed_keys.add(source_key)
+            if source_key.startswith("sieve:") and "inactive" in reason.casefold():
+                script_name = source_key.removeprefix("sieve:")
+                processed_keys.update(
+                    key for key in self._ledger_rows if key.startswith(f"sieve-rule:{script_name}#")
+                )
+            self.log("warning", f"Skipping Sieve rule {name!r}: {reason}")
+            self._mark_skipped(source_key, reason)
+
+        for entry in source_scripts:
+            if self.control.stopped or self.control.aborted:
+                break
+            if entry.get("error"):
+                source_key = f"sieve:{entry['name']}"
+                processed_keys.add(source_key)
+                processed_keys.update(
+                    key for key in self._ledger_rows if key.startswith(f"sieve-rule:{entry['name']}#")
+                )
+                self._handle_item(
+                    source_key,
+                    lambda error=entry["error"]: self._raise(PermanentError(error)),
+                    self._ledger_rows.get(source_key, {}).get("dest_ref") or entry["name"],
+                )
+
+        for rule in rules:
+            if self.control.stopped or self.control.aborted:
+                break
+            processed_keys.add(rule.key)
+
+            def copy_rule(rule=rule):
+                if destination_filter_error is not None:
+                    self._raise(destination_filter_error)
+                if destination_labels_error is not None:
+                    self._raise(destination_labels_error)
+
+                def create_label(name):
+                    return self._ensure_gmail_label(name, destination, by_id, by_name, names_by_id)
+
+                translated, translate_skipped = rules_to_gmail_filters(
+                    [rule], by_name, self.options, create_label=create_label
+                )
+                if translate_skipped:
+                    _key, name, reason = translate_skipped[0]
+                    self.log("warning", f"Skipping Sieve rule {name!r}: {reason}")
+                    self._mark_skipped(rule.key, reason)
+                    return
+                _translated_rule, criteria, action = translated[0]
+                desired = {"criteria": criteria, "action": action}
+                self._migrate_gmail_filter(
+                    rule.key,
+                    desired,
+                    destination_filters,
+                    destination,
+                    names_by_id,
+                )
+
+            self._handle_item(
+                rule.key,
+                copy_rule,
+                self._ledger_rows.get(rule.key, {}).get("dest_ref") or rule.name,
+            )
+
+        if self.control.stopped or self.control.aborted:
+            return
+        for source_key, _row in self._ledger_rows.items():
+            if source_key.startswith("sieve-rule:") and source_key not in processed_keys:
+                self.log(
+                    "warning",
+                    f"Source rule {source_key!r} no longer exists; retaining its destination filter.",
+                )
+
     def _source_signatures(self, identities):
         by_email = {}
         for identity in identities:
@@ -267,6 +898,21 @@ class SettingsMigration:
                 signatures.append(group[0])
         return signatures, conflicts
 
+    def _gmail_source_signatures(self, send_as_entries):
+        identities = []
+        for item in send_as_entries:
+            markup = item.get("signature") or ""
+            identities.append(
+                {
+                    "id": item.get("sendAsEmail"),
+                    "email": item.get("sendAsEmail"),
+                    "name": item.get("displayName"),
+                    "textSignature": self._gmail_signature_text(markup),
+                    "htmlSignature": markup,
+                }
+            )
+        return self._source_signatures(identities)
+
     def _mark_ledger(
         self,
         source_key,
@@ -275,6 +921,7 @@ class SettingsMigration:
         match_key=None,
         dest_ref=None,
         error=None,
+        clear_ownership=False,
     ):
         old = self._ledger_rows.get(source_key, {})
         if not self.options.dry_run:
@@ -286,21 +933,26 @@ class SettingsMigration:
                 match_key=match_key,
                 dest_ref=dest_ref,
                 error=error,
+                clear_ownership=clear_ownership,
             )
         self._ledger_rows[source_key] = {
             **old,
             "source_key": source_key,
             "status": status,
-            "match_key": match_key if match_key is not None else old.get("match_key"),
-            "dest_ref": dest_ref if dest_ref is not None else old.get("dest_ref"),
+            "match_key": (
+                None if clear_ownership else match_key if match_key is not None else old.get("match_key")
+            ),
+            "dest_ref": (
+                None if clear_ownership else dest_ref if dest_ref is not None else old.get("dest_ref")
+            ),
             "error": error,
         }
 
-    def _mark_skipped(self, source_key, message=None):
+    def _mark_skipped(self, source_key, message=None, *, count=1):
         self._mark_ledger(source_key, db.SKIPPED, error=message)
-        self.progress.update("skipped")
+        self.progress.update("skipped", count)
 
-    def _mark_already(self, source_key, *, owned=False, match_key=None, dest_ref=None):
+    def _mark_already(self, source_key, *, owned=False, match_key=None, dest_ref=None, count=1):
         if owned:
             self._mark_ledger(
                 source_key,
@@ -311,17 +963,17 @@ class SettingsMigration:
             )
         else:
             self._mark_ledger(source_key, db.SKIPPED, error=None)
-        self.progress.update("already")
+        self.progress.update("already", count)
 
-    def _mark_failed(self, source_key, error, dest_ref=None):
+    def _mark_failed(self, source_key, error, dest_ref=None, *, progress_count=1):
         wrapped = wrap(error)
         message = str(wrapped)[:1000]
         self._mark_ledger(source_key, db.FAILED, dest_ref=dest_ref, error=message)
         self.failed += 1
-        self.progress.update("failed")
+        self.progress.update("failed", progress_count)
         self.log("error", f"Account settings item {source_key} failed: {message}")
 
-    def _handle_item(self, source_key, operation, dest_ref=None):
+    def _handle_item(self, source_key, operation, dest_ref=None, *, progress_count=1):
         if self.control.stopped or self.control.aborted:
             return
         try:
@@ -329,7 +981,7 @@ class SettingsMigration:
         except (AuthError, FatalError):
             raise
         except BaseException as exc:
-            self._mark_failed(source_key, exc, dest_ref)
+            self._mark_failed(source_key, exc, dest_ref, progress_count=progress_count)
 
     def _write_ledger_after_copy(self, source_key, digest, dest_name):
         self._mark_ledger(
@@ -421,6 +1073,7 @@ class SettingsMigration:
         endpoint,
         *,
         allow_owned_active=True,
+        progress_count=1,
     ):
         row = self._ledger_rows.get(source_key, {})
         jmap_managed_reserved = (
@@ -463,6 +1116,7 @@ class SettingsMigration:
                 owned=owned,
                 match_key=digest if owned else None,
                 dest_ref=target_name if owned else None,
+                count=progress_count,
             )
             return
 
@@ -476,7 +1130,7 @@ class SettingsMigration:
                 f"Destination Sieve script {target_name!r} was edited after this job copied it; "
                 "leaving the user's version unchanged.",
             )
-            self._mark_skipped(source_key, "destination script was edited")
+            self._mark_skipped(source_key, "destination script was edited", count=progress_count)
             return
 
         if current and not owned:
@@ -509,6 +1163,7 @@ class SettingsMigration:
                         owned=owned,
                         match_key=digest if owned else None,
                         dest_ref=target_name if owned else None,
+                        count=progress_count,
                     )
                     return
                 if (
@@ -521,7 +1176,7 @@ class SettingsMigration:
                         f"Destination Sieve script {target_name!r} was edited after this job copied it; "
                         "leaving the user's version unchanged.",
                     )
-                    self._mark_skipped(source_key, "destination script was edited")
+                    self._mark_skipped(source_key, "destination script was edited", count=progress_count)
                     return
             if current and not owned:
                 self.log(
@@ -529,14 +1184,14 @@ class SettingsMigration:
                     f"Destination Sieve script {target_name!r} also exists with different content; "
                     "leaving it unchanged.",
                 )
-                self._mark_skipped(source_key, "destination script name collision")
+                self._mark_skipped(source_key, "destination script name collision", count=progress_count)
                 return
 
         updating = current is not None and owned
         if self.options.dry_run:
             action = "update" if updating else "copy"
             self.log("info", f"Would {action} Sieve script {target_name!r}.")
-            self.progress.update("copied")
+            self.progress.update("copied", progress_count)
             item = current or {
                 "id": None,
                 "script": SieveScript(target_name, content, False),
@@ -585,7 +1240,7 @@ class SettingsMigration:
             endpoint,
             allow_owned_active=allow_owned_active,
         )
-        self.progress.update("copied")
+        self.progress.update("copied", progress_count)
 
     @staticmethod
     def _quote_sieve(value):
@@ -686,6 +1341,21 @@ class SettingsMigration:
         return True
 
     def _migrate_vacation(self, vacation, dest_endpoint, dest_client, scripts):
+        if (
+            vacation.enabled
+            and (vacation.restrict_to_contacts or vacation.restrict_to_domain)
+            and dest_endpoint.type != "gmail_api"
+        ):
+            self.log(
+                "warning",
+                "Skipping vacation reply because Gmail sender restrictions cannot be preserved "
+                "on this destination.",
+            )
+            self._mark_skipped(_VACATION_KEY, "Gmail sender restrictions are unsupported")
+            return
+        if dest_endpoint.type == "gmail_api":
+            self._migrate_gmail_vacation(vacation, dest_client)
+            return
         if dest_endpoint.type == "jmap":
             self._migrate_jmap_vacation(vacation, dest_client)
             return
@@ -823,6 +1493,81 @@ class SettingsMigration:
         self._write_ledger_after_copy(_VACATION_KEY, digest, "singleton")
         self.progress.update("copied")
 
+    def _migrate_gmail_vacation(self, vacation, client):
+        source_values = self._gmail_vacation_payload(vacation)
+        row = self._ledger_rows.get(_VACATION_KEY, {})
+        owned = bool(row.get("match_key") and row.get("dest_ref") == "singleton")
+        has_content = any(
+            source_values[name] for name in ("responseSubject", "responseBodyPlainText", "responseBodyHtml")
+        )
+        if not vacation.enabled and not has_content and not owned:
+            self.log(
+                "info",
+                "Skipping empty disabled vacation response because this job has not previously written it.",
+            )
+            self._mark_skipped(_VACATION_KEY)
+            return
+        if vacation.enabled and not has_content:
+            self.log(
+                "info",
+                "Using default text for vacation reply because Gmail requires a subject or body.",
+            )
+            source_values["responseBodyPlainText"] = "I am away and will reply when I return."
+
+        destination = self._retry(client.vacation, client) or {}
+        if self.control.stopped or self.control.aborted:
+            return
+        desired_digest = self._gmail_vacation_digest(source_values)
+        destination_digest = self._gmail_vacation_digest(destination)
+        if owned:
+            stored_source_digest, stored_destination_digest = self._split_gmail_match_key(row["match_key"])
+            if stored_source_digest == desired_digest and destination_digest == stored_destination_digest:
+                self._mark_already(
+                    _VACATION_KEY,
+                    owned=True,
+                    match_key=self._gmail_match_key(desired_digest, destination_digest),
+                    dest_ref="singleton",
+                )
+                return
+        if self._normalize_gmail_vacation(destination) == self._normalize_gmail_vacation(source_values):
+            self._mark_already(
+                _VACATION_KEY,
+                owned=owned,
+                match_key=(self._gmail_match_key(desired_digest, destination_digest) if owned else None),
+                dest_ref="singleton" if owned else None,
+            )
+            return
+        if owned and destination_digest != stored_destination_digest:
+            self.log(
+                "warning",
+                "Destination Gmail vacation response was edited after this job copied it; "
+                "leaving the user's version unchanged.",
+            )
+            self._mark_skipped(_VACATION_KEY, "destination vacation response was edited")
+            return
+        if self.options.dry_run:
+            self.log("info", "Would update Gmail vacation response.")
+            self.progress.update("copied")
+            self._write_ledger_after_copy(
+                _VACATION_KEY,
+                self._gmail_match_key(desired_digest, destination_digest),
+                "singleton",
+            )
+            return
+        result = self._retry(lambda: client.set_vacation(source_values), client)
+        if result is None and (self.control.stopped or self.control.aborted):
+            return
+        saved_vacation = self._retry(client.vacation, client) or {}
+        if self.control.stopped or self.control.aborted:
+            return
+        saved_digest = self._gmail_vacation_digest(saved_vacation)
+        self._write_ledger_after_copy(
+            _VACATION_KEY,
+            self._gmail_match_key(desired_digest, saved_digest),
+            "singleton",
+        )
+        self.progress.update("copied")
+
     def _migrate_signature(
         self,
         signature,
@@ -889,11 +1634,159 @@ class SettingsMigration:
         )
         self.progress.update("copied")
 
+    def _migrate_gmail_signature(
+        self,
+        signature,
+        source_identity_count,
+        source_signature_count,
+        destination_identities,
+        dest_client,
+        dest_endpoint,
+        destination_identity_error=None,
+    ):
+        if destination_identity_error is not None:
+            raise destination_identity_error
+        source_key = f"signature:{signature.email.casefold()}"
+        email_field = "sendAsEmail" if dest_endpoint.type == "gmail_api" else "email"
+        by_email = {}
+        for identity in destination_identities:
+            by_email.setdefault(self._text(identity.get(email_field)).casefold(), []).append(identity)
+        matches = by_email.get(signature.email.casefold(), [])
+        if len(matches) > 1:
+            self.log(
+                "warning",
+                f"Skipping signature for {signature.email!r}; multiple destination identities match.",
+            )
+            self._mark_skipped(source_key, "ambiguous destination identity")
+            return
+        if not matches and source_identity_count == 1 and len(destination_identities) == 1:
+            matches = destination_identities
+            self.log(
+                "info",
+                f"Mapping the only source identity {signature.email!r} to destination "
+                f"{self._text(matches[0].get(email_field))!r} because each account has one identity.",
+            )
+        if not matches and dest_endpoint.type == "gmail_api" and source_signature_count == 1:
+            primaries = [item for item in destination_identities if item.get("isPrimary") is True]
+            if len(primaries) == 1:
+                matches = primaries
+                self.log(
+                    "info",
+                    f"Mapping the only source signature {signature.email!r} to primary "
+                    f"Gmail sendAs identity {self._text(matches[0].get(email_field))!r}.",
+                )
+        if not matches:
+            self.log(
+                "warning",
+                f"Skipping signature for {signature.email!r}; no destination identity matches.",
+            )
+            self._mark_skipped(source_key, "destination identity not found")
+            return
+
+        destination = matches[0]
+        destination_email = self._text(destination.get(email_field))
+        if dest_endpoint.type == "gmail_api":
+            html_signature = self._signature_html(signature)
+            source_signature_digest = self._digest(
+                json.dumps({"signature": html_signature}, sort_keys=True, separators=(",", ":"))
+            )
+            destination_signature = destination.get("signature") or ""
+            destination_signature_digest = self._digest(
+                json.dumps(
+                    {"signature": destination_signature},
+                    sort_keys=True,
+                    separators=(",", ":"),
+                )
+            )
+            row = self._ledger_rows.get(source_key, {})
+            owned = bool(row.get("match_key") and row.get("dest_ref") == destination_email)
+            if owned:
+                stored_source_digest, stored_destination_digest = self._split_gmail_match_key(
+                    row["match_key"]
+                )
+                if (
+                    stored_source_digest == source_signature_digest
+                    and destination_signature_digest == stored_destination_digest
+                ):
+                    self._mark_already(
+                        source_key,
+                        owned=True,
+                        match_key=self._gmail_match_key(
+                            source_signature_digest,
+                            destination_signature_digest,
+                        ),
+                        dest_ref=destination_email,
+                    )
+                    return
+            if (destination.get("signature") or "") == html_signature:
+                self._mark_already(
+                    source_key,
+                    owned=owned,
+                    match_key=(
+                        self._gmail_match_key(
+                            source_signature_digest,
+                            destination_signature_digest,
+                        )
+                        if owned
+                        else None
+                    ),
+                    dest_ref=destination_email if owned else None,
+                )
+                return
+            if self.options.dry_run:
+                self.log("info", f"Would update signature for {destination_email!r}.")
+                self.progress.update("copied")
+                return
+            saved_signature = self._retry(
+                lambda: dest_client.set_signature(destination_email, html_signature),
+                dest_client,
+            )
+            if self.control.stopped or self.control.aborted:
+                return
+            saved_value = saved_signature.get("signature") or "" if isinstance(saved_signature, dict) else ""
+            saved_digest = self._digest(
+                json.dumps({"signature": saved_value}, sort_keys=True, separators=(",", ":"))
+            )
+            self._mark_ledger(
+                source_key,
+                db.DONE,
+                match_key=self._gmail_match_key(source_signature_digest, saved_digest),
+                dest_ref=destination_email,
+                error=None,
+            )
+        else:
+            text = signature.text
+            html = signature.html
+            if (destination.get("textSignature") or "") == (text or "") and (
+                destination.get("htmlSignature") or ""
+            ) == (html or ""):
+                self._mark_already(source_key)
+                return
+            if self.options.dry_run:
+                self.log("info", f"Would update signature for {destination_email!r}.")
+                self.progress.update("copied")
+                return
+            self._retry(
+                lambda: dest_client.set_identity_signatures(destination["id"], text, html),
+                dest_client,
+            )
+            if self.control.stopped or self.control.aborted:
+                return
+            self._mark_ledger(
+                source_key,
+                db.DONE,
+                match_key=self._digest(json.dumps({"text": text, "html": html}, sort_keys=True)),
+                dest_ref=destination["id"],
+                error=None,
+            )
+        self.progress.update("copied")
+
     def _migrate_signatures(
         self,
         source_signatures,
         source_signature_conflicts,
         source_identity_count,
+        source_signature_count,
         destination_identities,
         dest_client,
         dest_endpoint,
@@ -932,12 +1825,24 @@ class SettingsMigration:
             source_key = f"signature:{signature.email.casefold()}"
             self._handle_item(
                 source_key,
-                lambda signature=signature: self._migrate_signature(
-                    signature,
-                    source_identity_count,
-                    destination_identities,
-                    dest_client,
-                    destination_identity_error,
+                lambda signature=signature: (
+                    self._migrate_gmail_signature(
+                        signature,
+                        source_identity_count,
+                        source_signature_count,
+                        destination_identities,
+                        dest_client,
+                        dest_endpoint,
+                        destination_identity_error,
+                    )
+                    if dest_endpoint.type == "gmail_api"
+                    else self._migrate_signature(
+                        signature,
+                        source_identity_count,
+                        destination_identities,
+                        dest_client,
+                        destination_identity_error,
+                    )
                 ),
             )
 
@@ -970,43 +1875,93 @@ class SettingsMigration:
 
             source_scripts = []
             source_script_error = None
+            source_gmail_filters = []
+            source_gmail_filter_error = None
+            source_gmail_labels = []
+            source_gmail_labels_error = None
+            source_rules = []
+            source_rule_skipped = []
+            managed_script_skipped = []
+            source_scripts_for_gmail = source_scripts
             if self.options.settings_filters:
-                source_scripts, source_script_error = self._capture_read(
-                    lambda: self._read_scripts(source, source_endpoint)
-                )
-                source_scripts = source_scripts or []
+                if source_endpoint.type == "gmail_api":
+                    source_gmail_filters, source_gmail_filter_error = self._capture_read(
+                        lambda: self._retry(source.filters, source) or []
+                    )
+                    source_gmail_filters = source_gmail_filters or []
+                    if source_gmail_filters and source_gmail_filter_error is None:
+                        source_gmail_labels, source_gmail_labels_error = self._capture_read(
+                            lambda: self._retry(source.labels, source) or []
+                        )
+                        source_gmail_labels = source_gmail_labels or []
+                else:
+                    source_scripts, source_script_error = self._capture_read(
+                        lambda: self._read_scripts(source, source_endpoint)
+                    )
+                    source_scripts = source_scripts or []
+                    if dest_endpoint.type == "gmail_api" and source_script_error is None:
+                        parser_scripts = []
+                        source_scripts_for_gmail = []
+                        for entry in source_scripts:
+                            if (
+                                source_endpoint.type == "jmap"
+                                and entry.get("name") == "managed"
+                                and self._has_capability(source, VACATIONRESPONSE)
+                            ):
+                                managed_script_skipped.append("managed")
+                                continue
+                            source_scripts_for_gmail.append(entry)
+                            if entry.get("error"):
+                                continue
+                            script = entry["script"]
+                            parser_scripts.append(script)
+                        source_rules, source_rule_skipped = sieve_scripts_to_rules(
+                            parser_scripts, log=self.log
+                        )
 
             source_vacation = None
             source_vacation_error = None
-            has_vacation = (
-                self.options.settings_vacation
-                and source_endpoint.type == "jmap"
-                and self._has_capability(source, VACATIONRESPONSE)
+            has_vacation = self.options.settings_vacation and (
+                source_endpoint.type == "gmail_api"
+                or (source_endpoint.type == "jmap" and self._has_capability(source, VACATIONRESPONSE))
             )
             if has_vacation:
+                vacation_reader = (
+                    source.vacation if source_endpoint.type == "gmail_api" else source.vacation_response
+                )
                 record, source_vacation_error = self._capture_read(
-                    lambda: self._retry(source.vacation_response, source)
+                    lambda: self._retry(vacation_reader, source)
                 )
                 if source_vacation_error is None:
-                    source_vacation = self._vacation_from_record(record)
+                    source_vacation = (
+                        self._gmail_vacation_from_record(record)
+                        if source_endpoint.type == "gmail_api"
+                        else self._vacation_from_record(record)
+                    )
 
             source_identity_records = []
             source_signatures = []
             source_signature_conflicts = []
             source_identity_error = None
-            if self.options.settings_signatures and source_endpoint.type == "jmap":
+            if self.options.settings_signatures and source_endpoint.type in ("jmap", "gmail_api"):
+                identity_reader = source.send_as if source_endpoint.type == "gmail_api" else source.identities
                 source_identity_records, source_identity_error = self._capture_read(
-                    lambda: self._retry(source.identities, source) or []
+                    lambda: self._retry(identity_reader, source) or []
                 )
                 source_identity_records = source_identity_records or []
                 if source_identity_error is None:
-                    source_signatures, source_signature_conflicts = self._source_signatures(
-                        source_identity_records
-                    )
+                    if source_endpoint.type == "gmail_api":
+                        source_signatures, source_signature_conflicts = self._gmail_source_signatures(
+                            source_identity_records
+                        )
+                    else:
+                        source_signatures, source_signature_conflicts = self._source_signatures(
+                            source_identity_records
+                        )
 
-            need_destination_scripts = self.options.settings_filters or (
-                has_vacation and dest_endpoint.type == "managesieve"
-            )
+            need_destination_scripts = (
+                self.options.settings_filters and dest_endpoint.type in ("jmap", "managesieve")
+            ) or (has_vacation and dest_endpoint.type == "managesieve")
             destination_scripts = []
             destination_script_error = None
             if need_destination_scripts:
@@ -1014,18 +1969,47 @@ class SettingsMigration:
                     lambda: self._read_scripts(destination, dest_endpoint)
                 )
                 destination_scripts = destination_scripts or []
+            destination_gmail_filters = []
+            destination_gmail_filter_error = None
+            destination_gmail_labels = []
+            destination_gmail_labels_error = None
+            if self.options.settings_filters and dest_endpoint.type == "gmail_api":
+                destination_gmail_filters, destination_gmail_filter_error = self._capture_read(
+                    lambda: self._retry(destination.filters, destination) or []
+                )
+                destination_gmail_filters = destination_gmail_filters or []
+                destination_gmail_labels, destination_gmail_labels_error = self._capture_read(
+                    lambda: self._retry(destination.labels, destination) or []
+                )
+                destination_gmail_labels = destination_gmail_labels or []
             destination_identity_records = []
             destination_identity_error = None
-            if source_signatures and dest_endpoint.type == "jmap":
+            if source_signatures and dest_endpoint.type in ("jmap", "gmail_api"):
+                identity_reader = (
+                    destination.send_as if dest_endpoint.type == "gmail_api" else destination.identities
+                )
                 destination_identity_records, destination_identity_error = self._capture_read(
-                    lambda: self._retry(destination.identities, destination) or []
+                    lambda: self._retry(identity_reader, destination) or []
                 )
                 destination_identity_records = destination_identity_records or []
 
             self._all_scripts = destination_scripts
-            total = len(source_scripts)
-            if source_script_error is not None:
-                total += 1
+            if not self.options.settings_filters:
+                filter_total = 0
+            elif source_endpoint.type == "gmail_api":
+                filter_total = 1 if source_gmail_filter_error is not None else len(source_gmail_filters)
+            elif dest_endpoint.type == "gmail_api":
+                filter_total = (
+                    len(source_rules)
+                    + len(source_rule_skipped)
+                    + sum(1 for entry in source_scripts_for_gmail if entry.get("error"))
+                    + len(managed_script_skipped)
+                )
+                if source_script_error is not None:
+                    filter_total += 1
+            else:
+                filter_total = len(source_scripts) + int(source_script_error is not None)
+            total = filter_total
             if has_vacation:
                 total += 1
             total += len(source_signatures) + len(source_signature_conflicts)
@@ -1033,59 +2017,116 @@ class SettingsMigration:
                 total += 1
             self.progress.set_total(total)
 
+            if source_gmail_filter_error is not None:
+                self._handle_item(
+                    "gmail:filter-list",
+                    lambda: self._raise(source_gmail_filter_error),
+                )
             if source_script_error is not None:
                 self._handle_item(
                     "sieve:source-list",
                     lambda: self._raise(source_script_error),
                 )
 
-            for entry in sorted(
-                source_scripts,
-                key=lambda item: bool(item.get("script") and item["script"].active),
-            ):
-                if entry.get("error"):
-                    source_key = f"sieve:{entry['name']}"
-                    self._handle_item(
-                        source_key,
-                        lambda error=entry["error"]: self._raise(PermanentError(error)),
-                        self._ledger_rows.get(source_key, {}).get("dest_ref") or entry["name"],
-                    )
-                    continue
-                script = entry["script"]
-                source_key = f"sieve:{script.name}"
-                if (
-                    source_endpoint.type == "jmap"
-                    and script.name == "managed"
-                    and self._has_capability(source, VACATIONRESPONSE)
-                ):
-                    self.log(
-                        "info",
-                        "Skipping Stalwart's generated 'managed' vacation script; its vacation response is copied separately.",
-                    )
-                    self._mark_skipped(source_key)
-                    continue
-                if destination_script_error is not None:
-                    self._handle_item(
-                        source_key,
-                        lambda: self._raise(destination_script_error),
-                        self._ledger_rows.get(source_key, {}).get("dest_ref") or script.name,
-                    )
-                    continue
-                self._handle_item(
-                    source_key,
-                    lambda script=script, source_key=source_key: self._upsert_script(
-                        source_key,
-                        script.name,
-                        script.content,
-                        script.active,
-                        destination_scripts,
-                        destination,
-                        dest_endpoint,
-                    ),
-                    self._ledger_rows.get(source_key, {}).get("dest_ref") or script.name,
-                )
-                if self.control.stopped or self.control.aborted:
-                    break
+            if self.options.settings_filters and not self.control.stopped and not self.control.aborted:
+                if source_endpoint.type == "gmail_api":
+                    if source_gmail_filter_error is None:
+                        if dest_endpoint.type == "gmail_api":
+                            label_maps = self._gmail_label_maps(destination_gmail_labels)
+                            self._copy_gmail_source_filters_to_gmail(
+                                source_gmail_filters,
+                                source_gmail_labels,
+                                source_gmail_labels_error,
+                                destination,
+                                destination_gmail_filters,
+                                destination_gmail_filter_error,
+                                destination_gmail_labels_error,
+                                label_maps,
+                            )
+                        else:
+                            capabilities = (
+                                destination.sieve_extensions()
+                                if dest_endpoint.type == "jmap"
+                                else getattr(destination, "sieve_capabilities", set())
+                            )
+                            self._copy_gmail_source_filters_to_sieve(
+                                source_gmail_filters,
+                                source_gmail_labels,
+                                source_gmail_labels_error,
+                                destination,
+                                dest_endpoint,
+                                destination_scripts,
+                                destination_script_error,
+                                capabilities,
+                            )
+                elif dest_endpoint.type == "gmail_api":
+                    if source_script_error is None:
+                        for script_name in managed_script_skipped:
+                            self.log(
+                                "info",
+                                "Skipping Stalwart's generated 'managed' vacation script; "
+                                "its vacation response is copied separately.",
+                            )
+                            self._mark_skipped(f"sieve:{script_name}")
+                        self._copy_rules_to_gmail(
+                            source_rules,
+                            source_rule_skipped,
+                            source_scripts_for_gmail,
+                            destination,
+                            destination_gmail_filters,
+                            destination_gmail_filter_error,
+                            destination_gmail_labels_error,
+                            self._gmail_label_maps(destination_gmail_labels),
+                        )
+                else:
+                    for entry in sorted(
+                        source_scripts,
+                        key=lambda item: bool(item.get("script") and item["script"].active),
+                    ):
+                        if entry.get("error"):
+                            source_key = f"sieve:{entry['name']}"
+                            self._handle_item(
+                                source_key,
+                                lambda error=entry["error"]: self._raise(PermanentError(error)),
+                                self._ledger_rows.get(source_key, {}).get("dest_ref") or entry["name"],
+                            )
+                            continue
+                        script = entry["script"]
+                        source_key = f"sieve:{script.name}"
+                        if (
+                            source_endpoint.type == "jmap"
+                            and script.name == "managed"
+                            and self._has_capability(source, VACATIONRESPONSE)
+                        ):
+                            self.log(
+                                "info",
+                                "Skipping Stalwart's generated 'managed' vacation script; "
+                                "its vacation response is copied separately.",
+                            )
+                            self._mark_skipped(source_key)
+                            continue
+                        if destination_script_error is not None:
+                            self._handle_item(
+                                source_key,
+                                lambda: self._raise(destination_script_error),
+                                self._ledger_rows.get(source_key, {}).get("dest_ref") or script.name,
+                            )
+                            continue
+                        self._handle_item(
+                            source_key,
+                            lambda script=script, source_key=source_key: self._upsert_script(
+                                source_key,
+                                script.name,
+                                script.content,
+                                script.active,
+                                destination_scripts,
+                                destination,
+                                dest_endpoint,
+                            ),
+                            self._ledger_rows.get(source_key, {}).get("dest_ref") or script.name,
+                        )
+                        if self.control.stopped or self.control.aborted:
+                            break
 
             if has_vacation and not self.control.stopped and not self.control.aborted:
 
@@ -1105,7 +2146,7 @@ class SettingsMigration:
                     _VACATION_KEY,
                     migrate_vacation_item,
                     self._ledger_rows.get(_VACATION_KEY, {}).get("dest_ref")
-                    or ("singleton" if dest_endpoint.type == "jmap" else _VACATION_SCRIPT),
+                    or ("singleton" if dest_endpoint.type in ("jmap", "gmail_api") else _VACATION_SCRIPT),
                 )
 
             if not self.control.stopped and not self.control.aborted:
@@ -1118,6 +2159,7 @@ class SettingsMigration:
                     source_signatures,
                     source_signature_conflicts,
                     len(source_identity_records),
+                    len(source_signatures) + len(source_signature_conflicts),
                     destination_identity_records,
                     destination,
                     dest_endpoint,

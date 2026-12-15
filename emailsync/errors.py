@@ -36,7 +36,7 @@ class FatalError(SyncError):
     """Unrecoverable for the whole task (e.g. destination over quota)."""
 
 
-class ThrottledError(SyncError):
+class ThrottledError(TransientError):
     """Server asked us to slow down."""
 
     def __init__(self, message: str, retry_after: float = 300.0):
