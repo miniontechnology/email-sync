@@ -283,7 +283,13 @@ def test_unreadable_source_script_fails_without_blocking_remaining_scripts(tmp_p
     assert [script["name"] for script in destination.scripts] == ["readable"]
     assert h.task["failed"] == 1
     assert h.task["copied"] == 1
-    assert any("corrupt script" in message for _, message in h.logs)
+    row = next(
+        row
+        for row in h.store.ledger_items(h.job_id, "settings", limit=None)
+        if row["source_key"] == "sieve:unreadable"
+    )
+    assert row["status"] == db.FAILED
+    assert "corrupt script" in row["error"]
 
 
 def test_manage_sieve_script_with_trailing_newline_is_already_on_rerun(tmp_path):
@@ -403,7 +409,7 @@ def test_ledger_owned_script_updates_in_place_when_source_changes(tmp_path):
     assert h.run().status == "completed"
     assert len(destination.scripts) == 1
     assert destination.scripts[0]["name"] == "rules"
-    assert destination.scripts[0]["content"] == "discard;\n"
+    assert destination.scripts[0]["content"] == "discard;"
     assert destination.operations.count("put:rules") == 1
     assert h.task["copied"] == 1
 
@@ -693,8 +699,7 @@ def test_jmap_vacation_does_not_replace_an_active_sieve_filter(tmp_path):
     assert destination.operations.count("vacation:set") == 0
     assert h.task["skipped"] == 1
     assert any(
-        "active-filter" in message and "Skipping vacation reply" in message
-        for _level, message in h.logs
+        "active-filter" in message and "Skipping vacation reply" in message for _level, message in h.logs
     )
 
 
@@ -815,9 +820,7 @@ def test_managesieve_vacation_omits_empty_subject_and_defaults_empty_body(tmp_pa
     assert ":subject" not in script
     assert "I am away and will reply when I return." in script
     assert any(
-        "Using default text for vacation reply" in message
-        for level, message in h.logs
-        if level == "info"
+        "Using default text for vacation reply" in message for level, message in h.logs if level == "info"
     )
 
 

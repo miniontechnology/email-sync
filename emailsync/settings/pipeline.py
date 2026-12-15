@@ -10,7 +10,7 @@ from email.policy import SMTP
 
 from emailsync import db
 from emailsync.connectors.jmap import SIEVE, VACATIONRESPONSE, JmapClient
-from emailsync.errors import AuthError, FatalError, ReauthRequired, wrap
+from emailsync.errors import AuthError, FatalError, PermanentError, ReauthRequired, wrap
 from emailsync.jobs.control import TaskResult
 from emailsync.jobs.retry import retry_call
 from emailsync.options import JobConfig
@@ -382,8 +382,7 @@ class SettingsMigration:
         if any(item.get("error") for item in scripts):
             self.log(
                 "warning",
-                f"Unable to verify the active Sieve script; leaving "
-                f"{target['script'].name!r} inactive.",
+                f"Unable to verify the active Sieve script; leaving {target['script'].name!r} inactive.",
             )
             return
         if current and not self._is_owned_script(current):
@@ -444,11 +443,7 @@ class SettingsMigration:
             raise PermanentError(
                 f"Unable to read destination Sieve script {target_name!r}: {unreadable[target_name]}"
             )
-        by_name = {
-            item["script"].name: item
-            for item in scripts
-            if item.get("script")
-        }
+        by_name = {item["script"].name: item for item in scripts if item.get("script")}
         current = by_name.get(target_name)
         normalized_content = self._normalize_script(content)
         digest = self._digest(normalized_content)
@@ -515,8 +510,7 @@ class SettingsMigration:
                 if (
                     owned
                     and current
-                    and self._digest(self._normalize_script(current["script"].content))
-                    != row["match_key"]
+                    and self._digest(self._normalize_script(current["script"].content)) != row["match_key"]
                 ):
                     self.log(
                         "warning",
@@ -649,13 +643,7 @@ class SettingsMigration:
         use_mime, body = cls._vacation_mime(vacation)
         body_argument = (":mime " if use_mime else "") + cls._sieve_literal(body)
         subject_argument = f" :subject {cls._quote_sieve(vacation.subject)}" if vacation.subject else ""
-        action = (
-            "vacation"
-            + subject_argument
-            + " :days 7 "
-            + body_argument
-            + ";"
-        )
+        action = "vacation" + subject_argument + " :days 7 " + body_argument + ";"
         if not conditions:
             return f"{require_line}\r\n{action}\r\n"
         condition = conditions[0] if len(conditions) == 1 else "allof(" + ", ".join(conditions) + ")"
@@ -807,11 +795,7 @@ class SettingsMigration:
         if vacation.enabled and self._has_capability(client, SIEVE):
             scripts = self._retry(client.sieve_scripts, client) or []
             active = next(
-                (
-                    script
-                    for script in scripts
-                    if script.get("isActive") and script.get("name") != "managed"
-                ),
+                (script for script in scripts if script.get("isActive") and script.get("name") != "managed"),
                 None,
             )
             if active:

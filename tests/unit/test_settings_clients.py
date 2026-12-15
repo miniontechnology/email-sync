@@ -413,8 +413,7 @@ def test_jmap_sieve_activation_accepts_null_acknowledgement(monkeypatch):
         client,
         "call",
         lambda calls, using: (
-            requests.append((calls, using))
-            or [["SieveScript/set", {"updated": {"script-id": None}}, "0"]]
+            requests.append((calls, using)) or [["SieveScript/set", {"updated": {"script-id": None}}, "0"]]
         ),
     )
 
@@ -423,9 +422,7 @@ def test_jmap_sieve_activation_accepts_null_acknowledgement(monkeypatch):
 
 
 @pytest.mark.parametrize("confirmed_active", [True, False])
-def test_jmap_sieve_activation_confirms_inconclusive_acknowledgement(
-    monkeypatch, confirmed_active
-):
+def test_jmap_sieve_activation_confirms_inconclusive_acknowledgement(monkeypatch, confirmed_active):
     client = jmap_client()
     requests = []
 

@@ -176,17 +176,14 @@ class ManageSieveClient:
             except Exception as exc:
                 if self._is_network_error(exc):
                     raise TransientError(f"ManageSieve GETSCRIPT failed for {name!r}: {exc}") from exc
-                scripts.append(
-                    {"name": name, "error": f"ManageSieve GETSCRIPT failed for {name!r}: {exc}"}
-                )
+                scripts.append({"name": name, "error": f"ManageSieve GETSCRIPT failed for {name!r}: {exc}"})
                 continue
             if content is None:
                 scripts.append(
                     {
                         "name": name,
                         "error": (
-                            f"ManageSieve GETSCRIPT failed for {name!r}: "
-                            f"{self._server_message(self.client)}"
+                            f"ManageSieve GETSCRIPT failed for {name!r}: {self._server_message(self.client)}"
                         ),
                     }
                 )
