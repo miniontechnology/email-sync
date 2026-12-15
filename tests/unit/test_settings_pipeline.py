@@ -50,6 +50,7 @@ class State:
             "externalReplyMessage": "",
         }
     )
+    automatic_replies_reads: int = 0
     outlook_rules: list[dict] = field(default_factory=list)
     outlook_folders: dict = field(
         default_factory=lambda: {
@@ -144,6 +145,7 @@ class FakeSettingsClient:
         self.state.operations.append(f"outlook-rule:delete:{rule_id}")
 
     def automatic_replies(self):
+        self.state.automatic_replies_reads += 1
         if error := self.state.read_errors.get("graph-vacation"):
             raise error
         return deepcopy(self.state.graph_vacation)
@@ -2861,6 +2863,38 @@ def test_graph_vacation_uses_patch_response_and_protects_user_edits(tmp_path):
     assert h.run().status == "completed"
     assert destination.operations.count("graph-vacation:set") == 1
     assert any("were edited" in message for _level, message in h.logs)
+
+
+def test_empty_disabled_unowned_graph_vacation_skips_before_destination_read(tmp_path):
+    source = State(
+        graph_vacation={
+            "status": "disabled",
+            "externalAudience": "none",
+            "internalReplyMessage": "",
+            "externalReplyMessage": "",
+        }
+    )
+    destination = State()
+    h = Harness(
+        tmp_path,
+        source_type="graph_settings",
+        dest_type="graph_settings",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_filters=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+
+    assert source.automatic_replies_reads == 1
+    assert destination.automatic_replies_reads == 0
+    assert destination.operations == ["connect"]
+    assert destination.graph_vacation["status"] == "disabled"
+    assert h.task["skipped"] == 1
+    assert any(
+        "Skipping empty disabled vacation response because this job has not previously written it." in message
+        for _level, message in h.logs
+    )
 
 
 def test_graph_vacation_source_maps_audience_messages_and_utc_schedule():

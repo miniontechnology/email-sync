@@ -2272,6 +2272,21 @@ class SettingsMigration:
         source_digest = self._graph_vacation_digest(source_values)
         row = self._ledger_rows.get(_VACATION_KEY, {})
         owned = bool(row.get("match_key") and row.get("dest_ref") == "singleton")
+        if not owned and not vacation.enabled:
+            if vacation.outlook is not None:
+                has_body = bool(
+                    vacation.outlook.get("internalReplyMessage")
+                    or vacation.outlook.get("externalReplyMessage")
+                )
+            else:
+                has_body = bool(vacation.html_body or vacation.text_body)
+            if not has_body:
+                self.log(
+                    "info",
+                    "Skipping empty disabled vacation response because this job has not previously written it.",
+                )
+                self._mark_skipped(_VACATION_KEY)
+                return
         destination = self._retry(client.automatic_replies, client) or {}
         if self.control.stopped or self.control.aborted:
             return
