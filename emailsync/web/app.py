@@ -26,7 +26,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
-from emailsync.accounts import ADMIN_MODES, load_accounts, resolve_endpoint
+from emailsync.accounts import ADMIN_MODES, load_accounts, resolve_endpoint, supports_act_as
 from emailsync.config import Settings, load_settings
 from emailsync.connectors.dav import DavClient
 from emailsync.crypto import SecretBox
@@ -58,6 +58,7 @@ from emailsync.web.auth import SESSION_COOKIE, SESSION_MAX_AGE_SECONDS, WebAuth,
 
 PACKAGE_DIR = Path(__file__).parent
 templates = Jinja2Templates(directory=str(PACKAGE_DIR / "templates"))
+templates.env.globals["supports_act_as"] = supports_act_as
 PENDING_EDIT_TTL_SECONDS = 30 * 60
 
 
@@ -500,13 +501,16 @@ def _save_upload(source, path, filename, max_bytes):
             output.write(chunk)
 
 
-def _inherit_mail_settings(endpoint, mail_endpoint=None, inherit_credentials=True):
+def _inherit_mail_settings(endpoint, mail_endpoint=None, inherit_credentials=True, accounts=None):
+    account = (accounts or {}).get(int(endpoint.account_id)) if endpoint.account_id else None
+    admin_mode = (account or {}).get("config", {}).get("admin_mode", "")
     if (
         mail_endpoint
         and endpoint.type in ("carddav", "caldav", "jmap", "graph")
         and endpoint.account_id
         and endpoint.account_id == mail_endpoint.account_id
         and not endpoint.act_as
+        and admin_mode in ADMIN_MODES - {""}
     ):
         endpoint.act_as = mail_endpoint.act_as
     if (
@@ -536,6 +540,7 @@ def _endpoint_from_form(
     import_dir=None,
     previous_endpoint=None,
     max_upload_bytes=None,
+    accounts=None,
 ):
     prefix = f"{kind}_{side}_"
     endpoint_type = str(form.get(prefix + "type") or "").strip()
@@ -603,11 +608,11 @@ def _endpoint_from_form(
         files=files,
         act_as=str(form.get(prefix + "act_as") or "").strip(),
     )
-    return _inherit_mail_settings(endpoint, mail_endpoint, inherit_mail_credentials)
+    return _inherit_mail_settings(endpoint, mail_endpoint, inherit_mail_credentials, accounts)
 
 
 async def _build_config(
-    request, settings, upload_dirs=None, inherit_mail_credentials=True, previous_config=None
+    request, settings, upload_dirs=None, inherit_mail_credentials=True, previous_config=None, accounts=None
 ):
     form = await request.form()
     upload_dir = settings.uploads_dir
@@ -628,6 +633,7 @@ async def _build_config(
                 import_dir=settings.import_dir,
                 previous_endpoint=previous_pair.get(side),
                 max_upload_bytes=settings.max_upload_bytes,
+                accounts=accounts,
             )
     sync_interval_minutes = int(form.get("sync_interval_minutes") or 0)
     mail_source = endpoints["mail"]["source"]
@@ -829,10 +835,10 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
         try:
             form = await request.form()
             values = _safe_form_values(form)
-            base_config, values, _ = await _build_config(request, settings, upload_dirs)
+            accounts = {int(account["id"]): account for account in store.list_accounts()}
+            base_config, values, _ = await _build_config(request, settings, upload_dirs, accounts=accounts)
             base_config.name = str(values.get("name") or "").strip() or "Bulk migration"
             base_config.options.dry_run = True
-            accounts = {int(account["id"]): account for account in store.list_accounts()}
             for error in base_config.validate():
                 add_error(error)
 
@@ -843,9 +849,12 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                     if side == "source" and endpoint.type in ("file", "mbox"):
                         add_error(f"Bulk create: {kind} source cannot use file/mbox endpoints.")
                     account = accounts.get(int(endpoint.account_id)) if endpoint.account_id else None
-                    admin_mode = (account or {}).get("config", {}).get("admin_mode", "")
-                    if admin_mode not in ADMIN_MODES - {""}:
-                        add_error(f"Bulk create: {kind} {side} must use a saved account with admin access.")
+                    account_config = (account or {}).get("config", {})
+                    if not supports_act_as(account_config, endpoint.type):
+                        add_error(
+                            f"Bulk create: {kind} {side} must use a saved account with admin access "
+                            "or a Microsoft 365 account (shared mailboxes)."
+                        )
 
             users, parse_errors = _parse_bulk_users(values.get("users", ""))
             for error in parse_errors:
@@ -869,7 +878,7 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                         account = accounts.get(int(endpoint.account_id)) if endpoint.account_id else None
                         account_config = (account or {}).get("config", {})
                         mode = account_config.get("admin_mode", "")
-                        if mode:
+                        if supports_act_as(account_config, endpoint.type):
                             separator = str(account_config.get("master_separator") or "*").strip() or "*"
                             if error := act_as_error(endpoint.act_as, mode, separator):
                                 add_error(f"line {line_number}: invalid act_as: {error}")
@@ -1027,7 +1036,10 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
         values = {}
         try:
             values = _safe_form_values(await request.form())
-            config, values, _upload_dirs = await _build_config(request, settings, upload_dirs)
+            accounts = {int(account["id"]): account for account in store.list_accounts()}
+            config, values, _upload_dirs = await _build_config(
+                request, settings, upload_dirs, accounts=accounts
+            )
             if errors := config.validate():
                 for directory in upload_dirs:
                     shutil.rmtree(directory, ignore_errors=True)
@@ -1099,12 +1111,14 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
             "job_id": job_id,
         }
         try:
+            accounts = {int(account["id"]): account for account in store.list_accounts()}
             config, values, _upload_dirs = await _build_config(
                 request,
                 settings,
                 upload_dirs,
                 inherit_mail_credentials=False,
                 previous_config=previous_config,
+                accounts=accounts,
             )
             form = await request.form()
             then_run = bool(form.get("then_run"))
@@ -1379,6 +1393,7 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
         options = Options.from_dict(body.get("options"))
         if endpoint is None:
             return None, options
+        accounts = load_accounts(store, secretbox)
         _confine_request_files(endpoint, kind, side)
         endpoints = {
             configured_kind: {"source": None, "dest": None}
@@ -1399,8 +1414,8 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
             mail_endpoint = (
                 Endpoint.from_dict(mail_endpoints.get(side)) if isinstance(mail_endpoints, dict) else None
             )
-            endpoint = _inherit_mail_settings(endpoint, mail_endpoint)
-        return resolve_endpoint(endpoint, load_accounts(store, secretbox), token_manager), options
+            endpoint = _inherit_mail_settings(endpoint, mail_endpoint, accounts=accounts)
+        return resolve_endpoint(endpoint, accounts, token_manager), options
 
     @app.post("/api/test")
     async def test_endpoint(request: Request):
@@ -1986,6 +2001,14 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
             current = store.get_account(account_id) if account_id else None
             secrets = secretbox.decrypt(current.get("secrets_enc")) if current else {}
             old_config = current.get("config", {}) if current else {}
+            if (
+                current
+                and old_config.get("type") == "microsoft"
+                and account_type == "microsoft"
+                and old_config.get("issuer_url", "") == config["issuer_url"]
+                and old_config.get("client_id", "") == config["client_id"]
+            ):
+                config["scopes"] = old_config.get("scopes", config["scopes"])
             app_identity_changed = bool(
                 current
                 and old_config.get("type") == "microsoft_app"

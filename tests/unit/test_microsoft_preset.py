@@ -23,7 +23,8 @@ MICROSOFT_CLIENT_REQUIRED = (
 )
 MICROSOFT_SCOPES = (
     "openid email profile offline_access https://outlook.office.com/IMAP.AccessAsUser.All "
-    "https://graph.microsoft.com/Contacts.Read https://graph.microsoft.com/Calendars.Read"
+    "https://graph.microsoft.com/Contacts.Read https://graph.microsoft.com/Calendars.Read "
+    "https://graph.microsoft.com/Contacts.Read.Shared https://graph.microsoft.com/Calendars.Read.Shared"
 )
 
 
@@ -113,7 +114,7 @@ def test_microsoft_account_save_rejects_invalid_tenant(tmp_path):
     assert store.list_accounts() == []
 
 
-def test_microsoft_account_save_ignores_custom_scopes_and_clears_resource_tokens(tmp_path):
+def test_microsoft_account_rename_preserves_legacy_scopes_and_tokens(tmp_path):
     settings, store, secretbox = _store(tmp_path)
     with TestClient(create_app(settings, store)) as client:
         response = _create_microsoft_account(client, scopes="openid custom-resource")
@@ -122,17 +123,59 @@ def test_microsoft_account_save_ignores_custom_scopes_and_clears_resource_tokens
         account_id = account["id"]
         assert account["config"]["scopes"] == MICROSOFT_SCOPES
 
+        legacy_scopes = (
+            "openid email profile offline_access https://outlook.office.com/IMAP.AccessAsUser.All "
+            "https://graph.microsoft.com/Contacts.Read https://graph.microsoft.com/Calendars.Read"
+        )
+        old_secrets = {
+            "access_token": "old-imap",
+            "refresh_token": "old-refresh",
+            "expires_at": time.time() + 3600,
+            "resource_tokens": {
+                "graph": {
+                    "access_token": "old-graph",
+                    "expires_at": time.time() + 3600,
+                }
+            },
+        }
         old_config = {
             **account["config"],
-            "scopes": "openid email offline_access https://outlook.office.com/IMAP.AccessAsUser.All",
+            "scopes": legacy_scopes,
         }
         store.update_account(
             account_id,
             "Microsoft",
             old_config,
+            secretbox.encrypt(old_secrets),
+        )
+        response = client.post(
+            f"/accounts/{account_id}",
+            data={
+                "name": "Renamed Microsoft",
+                "type": "microsoft",
+                "tenant": "common",
+                "client_id": "microsoft-client",
+                "scopes": "custom-resource",
+            },
+        )
+
+    assert response.status_code == 200
+    saved = store.get_account(account_id)
+    assert saved["name"] == "Renamed Microsoft"
+    assert saved["config"]["scopes"] == legacy_scopes
+    assert secretbox.decrypt(saved["secrets_enc"]) == old_secrets
+
+
+def test_microsoft_client_id_change_uses_preset_scopes_and_clears_tokens(tmp_path):
+    settings, store, secretbox = _store(tmp_path)
+    with TestClient(create_app(settings, store)) as client:
+        assert _create_microsoft_account(client).status_code == 200
+        account_id = store.list_accounts()[0]["id"]
+        store.update_account_secrets(
+            account_id,
             secretbox.encrypt(
                 {
-                    "access_token": "old-imap",
+                    "access_token": "old-access",
                     "refresh_token": "old-refresh",
                     "expires_at": time.time() + 3600,
                     "resource_tokens": {
@@ -150,13 +193,13 @@ def test_microsoft_account_save_ignores_custom_scopes_and_clears_resource_tokens
                 "name": "Microsoft",
                 "type": "microsoft",
                 "tenant": "common",
-                "client_id": "microsoft-client",
-                "scopes": "custom-resource",
+                "client_id": "replacement-client",
             },
         )
 
     assert response.status_code == 200
     saved = store.get_account(account_id)
+    assert saved["config"]["client_id"] == "replacement-client"
     assert saved["config"]["scopes"] == MICROSOFT_SCOPES
     assert secretbox.decrypt(saved["secrets_enc"]) == {}
 

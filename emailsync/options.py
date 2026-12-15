@@ -45,6 +45,7 @@ class Endpoint:
     token_provider = None
     login_username = ""
     authzid = ""
+    microsoft_app_only = False
 
     def __post_init__(self):
         self.act_as = str(self.act_as or "").strip()

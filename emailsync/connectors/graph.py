@@ -17,6 +17,10 @@ class GraphNotFoundError(PermanentError):
     status_code = 404
 
 
+class GraphForbiddenError(PermanentError):
+    status_code = 403
+
+
 def _response_message(response):
     try:
         payload = response.json()
@@ -76,7 +80,7 @@ class GraphClient:
         if status == 401:
             raise AuthError("Microsoft Graph rejected the sign-in; sign in again")
         if status == 403:
-            raise PermanentError(f"Microsoft Graph refused access (HTTP 403): {message}")
+            raise GraphForbiddenError(f"Microsoft Graph refused access (HTTP 403): {message}")
         if status == 404:
             raise GraphNotFoundError(f"Microsoft Graph returned HTTP 404: {message}")
         if status in THROTTLED_STATUSES:

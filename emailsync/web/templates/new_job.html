@@ -45,7 +45,7 @@
           <select name="{{ kind }}_{{ side }}_account_id" data-saved-account>
             <option value="">Manual connection details</option>
             {% for account in accounts %}
-            <option value="{{ account.id }}" data-admin-mode="{{ account.config.get('admin_mode','') }}" {% if values.get(kind ~ '_' ~ side ~ '_account_id')|string == account.id|string %}selected{% endif %}>{{ account.name }}</option>
+            <option value="{{ account.id }}" data-admin-mode="{{ account.config.get('admin_mode','') }}" {% if supports_act_as(account.config) %}data-act-as="1"{% endif %} {% if values.get(kind ~ '_' ~ side ~ '_account_id')|string == account.id|string %}selected{% endif %}>{{ account.name }}</option>
             {% endfor %}
           </select>
         </label>

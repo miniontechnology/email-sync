@@ -135,17 +135,18 @@ Entra:
 3. Copy the **Application (client) ID**. No client secret is needed.
 4. In Email Sync, create an account, choose **Microsoft 365 / Outlook**, paste the client ID, save,
    and sign in. Use the account with a Generic IMAP source.
-   To migrate a shared mailbox you have access to, enter its address as Username before signing in.
 
 Set `EMAIL_SYNC_MICROSOFT_CLIENT_ID` in `.env` to supply a default client ID. Work/school tenants may
 require an administrator to approve the app. IMAP must be enabled for the mailbox in Exchange admin center →
 mailbox → **Email apps**. Repeat syncs read all flags if the server lacks CONDSTORE.
 
 Microsoft 365 / Outlook can also be used as a contacts or calendar source. Choose it as the source
-and select the same saved account. These are one-way migrations of the signed-in user's own
-contacts and calendars; shared mailbox contacts and calendars are not read. Accounts signed in
-before this version must sign in again to grant contacts and calendar access. Some work tenants may
-require administrator approval for these permissions.
+and select the same saved account. These are one-way migrations. To migrate shared mailbox data,
+sign in as a user with Full Access to the mailbox, then enter its address in **Shared mailbox
+(optional)** on the IMAP or contacts/calendar endpoint. Bulk create supports shared mailboxes too.
+For IMAP, use the mailbox's email address; for Graph contacts and calendars, use the mailbox's
+sign-in name (UPN) or object ID, which can differ from its email address. Existing accounts must
+sign in again once to grant the shared contacts and calendar scopes.
 
 Contact photos, nested contact folders, and event attachments are not copied. Teams meeting settings
 are not copied; the meeting join link is added to the event description.

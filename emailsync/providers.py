@@ -30,13 +30,18 @@ PROVIDER_PRESETS = {
         "issuer_url": "https://login.microsoftonline.com/{tenant}/v2.0",
         "scopes": (
             "openid email profile offline_access https://outlook.office.com/IMAP.AccessAsUser.All "
-            "https://graph.microsoft.com/Contacts.Read https://graph.microsoft.com/Calendars.Read"
+            "https://graph.microsoft.com/Contacts.Read https://graph.microsoft.com/Calendars.Read "
+            "https://graph.microsoft.com/Contacts.Read.Shared https://graph.microsoft.com/Calendars.Read.Shared"
         ),
         "token_scopes": {
             "imap": "https://outlook.office.com/IMAP.AccessAsUser.All offline_access",
             "graph": (
                 "https://graph.microsoft.com/Contacts.Read https://graph.microsoft.com/Calendars.Read "
                 "offline_access"
+            ),
+            "graph_shared": (
+                "https://graph.microsoft.com/Contacts.Read.Shared "
+                "https://graph.microsoft.com/Calendars.Read.Shared offline_access"
             ),
         },
         "auth_params": {},

@@ -2,7 +2,7 @@
 
 from urllib.parse import quote
 
-from emailsync.connectors.graph import GraphClient, GraphNotFoundError
+from emailsync.connectors.graph import GraphClient, GraphForbiddenError, GraphNotFoundError
 from emailsync.dav.graph_convert import contact_to_vcard, event_to_ics
 from emailsync.dav.source import DavScope, _decode_objects
 from emailsync.errors import PermanentError
@@ -49,6 +49,16 @@ class GraphSource:
                 else f"{self.user_path}/calendars"
             )
             client.get(path, params={"$top": 1, "$select": "id"})
+        except GraphForbiddenError as exc:
+            client.close()
+            if self.endpoint.act_as and not self.endpoint.microsoft_app_only:
+                raise PermanentError(
+                    f"Microsoft Graph refused access to '{self.endpoint.act_as}'. Your account "
+                    "needs Full Access to that mailbox (or the folders must be shared with you); "
+                    "if you added the mailbox after signing in, sign in again to grant shared "
+                    "access."
+                ) from exc
+            raise
         except GraphNotFoundError as exc:
             client.close()
             if self.endpoint.act_as:
