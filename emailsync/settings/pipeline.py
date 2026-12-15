@@ -235,24 +235,33 @@ class SettingsMigration:
         return scripts
 
     def _source_signatures(self, identities):
-        signatures = []
+        by_email = {}
         for identity in identities:
             text = identity.get("textSignature")
             html = identity.get("htmlSignature")
             if not text and not html:
                 continue
-            signatures.append(
+            signature = Signature(
+                email=self._text(identity.get("email")),
+                name=self._text(identity.get("name")),
+                text=text,
+                html=html,
+            )
+            by_email.setdefault(signature.email.casefold(), []).append(
                 (
                     identity.get("id"),
-                    Signature(
-                        email=self._text(identity.get("email")),
-                        name=self._text(identity.get("name")),
-                        text=text,
-                        html=html,
-                    ),
+                    signature,
                 )
             )
-        return signatures
+        signatures = []
+        conflicts = []
+        for group in by_email.values():
+            variants = {(signature.text or "", signature.html or "") for _, signature in group}
+            if len(variants) > 1:
+                conflicts.append(group[0][1].email)
+            else:
+                signatures.append(group[0])
+        return signatures, conflicts
 
     def _mark_ledger(
         self,
@@ -849,12 +858,28 @@ class SettingsMigration:
     def _migrate_signatures(
         self,
         source_signatures,
+        source_signature_conflicts,
         source_identity_count,
         destination_identities,
         dest_client,
         dest_endpoint,
         destination_identity_error=None,
     ):
+        for email in source_signature_conflicts:
+            if self.control.stopped or self.control.aborted:
+                return
+            source_key = f"signature:{email.casefold()}"
+
+            def skip_conflicting_signatures(email=email, source_key=source_key):
+                self.log(
+                    "warning",
+                    f"Skipping signatures for {email!r}; source identities with this email "
+                    "have different signatures.",
+                )
+                self._mark_skipped(source_key, "conflicting source signatures")
+
+            self._handle_item(source_key, skip_conflicting_signatures)
+
         if dest_endpoint.type == "managesieve":
             if source_signatures:
                 self.log(
@@ -933,6 +958,7 @@ class SettingsMigration:
 
             source_identity_records = []
             source_signatures = []
+            source_signature_conflicts = []
             source_identity_error = None
             if self.options.settings_signatures and source_endpoint.type == "jmap":
                 source_identity_records, source_identity_error = self._capture_read(
@@ -940,7 +966,9 @@ class SettingsMigration:
                 )
                 source_identity_records = source_identity_records or []
                 if source_identity_error is None:
-                    source_signatures = self._source_signatures(source_identity_records)
+                    source_signatures, source_signature_conflicts = self._source_signatures(
+                        source_identity_records
+                    )
 
             need_destination_scripts = self.options.settings_filters or (
                 has_vacation and dest_endpoint.type == "managesieve"
@@ -966,7 +994,7 @@ class SettingsMigration:
                 total += 1
             if has_vacation:
                 total += 1
-            total += len(source_signatures)
+            total += len(source_signatures) + len(source_signature_conflicts)
             if source_identity_error is not None:
                 total += 1
             self.progress.set_total(total)
@@ -1043,6 +1071,7 @@ class SettingsMigration:
                     )
                 self._migrate_signatures(
                     source_signatures,
+                    source_signature_conflicts,
                     len(source_identity_records),
                     destination_identity_records,
                     destination,

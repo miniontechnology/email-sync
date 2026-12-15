@@ -940,6 +940,64 @@ def test_signatures_match_email_case_insensitively_and_update_only_signature_fie
     assert h.task["copied"] == 1
 
 
+def test_duplicate_source_signature_emails_collapse_or_skip_as_a_group(tmp_path):
+    source = State(
+        identities=[
+            {
+                "id": "source-a-1",
+                "email": "Alice@Example.org",
+                "textSignature": "First",
+            },
+            {
+                "id": "source-a-2",
+                "email": "alice@example.org",
+                "textSignature": "Different",
+            },
+            {
+                "id": "source-b-1",
+                "email": "Bob@Example.org",
+                "textSignature": "Regards",
+            },
+            {
+                "id": "source-b-2",
+                "email": "bob@example.org",
+                "textSignature": "Regards",
+            },
+        ]
+    )
+    destination = State(
+        identities=[
+            {
+                "id": "dest-a",
+                "email": "alice@example.org",
+                "textSignature": "Keep me",
+            },
+            {
+                "id": "dest-b",
+                "email": "bob@example.org",
+                "textSignature": "",
+            },
+        ]
+    )
+    h = Harness(
+        tmp_path,
+        source_type="jmap",
+        dest_type="jmap",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_filters=False, settings_vacation=False),
+    )
+
+    assert h.run().status == "completed"
+    assert destination.identities[0]["textSignature"] == "Keep me"
+    assert destination.identities[1]["textSignature"] == "Regards"
+    assert destination.operations.count("signature:dest-b") == 1
+    assert h.task["total"] == 2
+    assert h.task["copied"] == 1
+    assert h.task["skipped"] == 1
+    assert sum("different signatures" in message for _, message in h.logs) == 1
+
+
 def test_single_identity_signature_fallback_is_logged(tmp_path):
     source = State(
         identities=[
