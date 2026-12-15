@@ -668,11 +668,55 @@ def test_managesieve_vacation_uses_mime_and_date_window_guards(tmp_path):
     assert script["name"] == "email-sync vacation"
     assert script["active"] is True
     assert '"date", "relational", "vacation"' in script["content"]
-    assert 'currentdate :value "ge" "iso8601" "2025-02-01T00:00:00Z"' in script["content"]
-    assert 'currentdate :value "le" "iso8601" "2025-02-05T00:00:00Z"' in script["content"]
+    from_guard = (
+        'anyof(currentdate :zone "+0000" :value "gt" "date" "2025-02-01", '
+        'allof(currentdate :zone "+0000" :is "date" "2025-02-01", '
+        'currentdate :zone "+0000" :value "ge" "time" "00:00:00"))'
+    )
+    to_guard = (
+        'anyof(currentdate :zone "+0000" :value "lt" "date" "2025-02-05", '
+        'allof(currentdate :zone "+0000" :is "date" "2025-02-05", '
+        'currentdate :zone "+0000" :value "le" "time" "00:00:00"))'
+    )
+    assert f"if allof({from_guard}, {to_guard})" in script["content"]
     assert ':subject "I\'m away" :days 7 :mime text:' in script["content"]
     assert "Content-Type: text/html" in script["content"]
     assert "\r\n.\r\n;" in script["content"]
+
+
+@pytest.mark.parametrize(
+    ("from_date", "to_date", "expected"),
+    [
+        (
+            "2025-02-01T00:00:00Z",
+            None,
+            'if anyof(currentdate :zone "+0000" :value "gt" "date" "2025-02-01", '
+            'allof(currentdate :zone "+0000" :is "date" "2025-02-01", '
+            'currentdate :zone "+0000" :value "ge" "time" "00:00:00"))',
+        ),
+        (
+            None,
+            "2025-02-05T00:00:00Z",
+            'if anyof(currentdate :zone "+0000" :value "lt" "date" "2025-02-05", '
+            'allof(currentdate :zone "+0000" :is "date" "2025-02-05", '
+            'currentdate :zone "+0000" :value "le" "time" "00:00:00"))',
+        ),
+        (
+            "2025-02-01T23:30:15-05:00",
+            "2025-02-05T20:15:10+02:00",
+            'if allof(anyof(currentdate :zone "+0000" :value "gt" "date" "2025-02-02", '
+            'allof(currentdate :zone "+0000" :is "date" "2025-02-02", '
+            'currentdate :zone "+0000" :value "ge" "time" "04:30:15")), '
+            'anyof(currentdate :zone "+0000" :value "lt" "date" "2025-02-05", '
+            'allof(currentdate :zone "+0000" :is "date" "2025-02-05", '
+            'currentdate :zone "+0000" :value "le" "time" "18:15:10")))',
+        ),
+    ],
+)
+def test_managesieve_vacation_date_guards_use_utc_fields(from_date, to_date, expected):
+    script = SettingsMigration._generate_vacation_script(Vacation(True, from_date=from_date, to_date=to_date))
+
+    assert expected in script
 
 
 @pytest.mark.parametrize(

@@ -519,11 +519,21 @@ class SettingsMigration:
         return "text:\r\n" + "\r\n".join(lines) + "\r\n.\r\n"
 
     @staticmethod
-    def _sieve_datetime(value):
+    def _sieve_date_and_time(value):
         parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
         if parsed.tzinfo is None:
             parsed = parsed.replace(tzinfo=UTC)
-        return parsed.astimezone(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+        parsed = parsed.astimezone(UTC)
+        return parsed.strftime("%Y-%m-%d"), parsed.strftime("%H:%M:%S")
+
+    @classmethod
+    def _sieve_date_guard(cls, value, date_operator, time_operator):
+        date, time = cls._sieve_date_and_time(value)
+        return (
+            f'anyof(currentdate :zone "+0000" :value "{date_operator}" "date" '
+            f'"{date}", allof(currentdate :zone "+0000" :is "date" "{date}", '
+            f'currentdate :zone "+0000" :value "{time_operator}" "time" "{time}"))'
+        )
 
     @classmethod
     def _vacation_mime(cls, vacation):
@@ -548,14 +558,10 @@ class SettingsMigration:
         conditions = []
         if vacation.from_date:
             requirements.update(("date", "relational"))
-            conditions.append(
-                f'currentdate :value "ge" "iso8601" {cls._quote_sieve(cls._sieve_datetime(vacation.from_date))}'
-            )
+            conditions.append(cls._sieve_date_guard(vacation.from_date, "gt", "ge"))
         if vacation.to_date:
             requirements.update(("date", "relational"))
-            conditions.append(
-                f'currentdate :value "le" "iso8601" {cls._quote_sieve(cls._sieve_datetime(vacation.to_date))}'
-            )
+            conditions.append(cls._sieve_date_guard(vacation.to_date, "lt", "le"))
         require_line = "require [" + ", ".join(cls._quote_sieve(name) for name in sorted(requirements)) + "];"
         use_mime, body = cls._vacation_mime(vacation)
         body_argument = (":mime " if use_mime else "") + cls._sieve_literal(body)

@@ -128,7 +128,7 @@ def _clear_signatures(endpoint):
         client.close()
 
 
-def _set_vacation(endpoint, subject, body):
+def _set_vacation(endpoint, subject, body, from_date=None, to_date=None):
     client = _connect_jmap(endpoint)
     try:
         client.set_vacation_response(
@@ -137,8 +137,8 @@ def _set_vacation(endpoint, subject, body):
                 "subject": subject,
                 "textBody": body,
                 "htmlBody": None,
-                "fromDate": None,
-                "toDate": None,
+                "fromDate": from_date,
+                "toDate": to_date,
             }
         )
     finally:
@@ -291,7 +291,13 @@ def test_jmap_vacation_creates_and_activates_managesieve_script(tmp_path):
     )
 
     try:
-        _set_vacation(source, subject, body)
+        _set_vacation(
+            source,
+            subject,
+            body,
+            from_date="2030-04-03T15:30:00Z",
+            to_date="2030-04-05T22:00:00Z",
+        )
         _disable_active_script(destination_jmap, destination_before)
         result = _run_settings(store, job_id, config)
         assert result.status == "completed", [
@@ -306,6 +312,10 @@ def test_jmap_vacation_creates_and_activates_managesieve_script(tmp_path):
             assert copied["active"] is True
             assert "vacation" in copied["content"]
             assert ":days 7" in copied["content"]
+            assert '"date" "2030-04-03"' in copied["content"]
+            assert '"time" "15:30:00"' in copied["content"]
+            assert '"date" "2030-04-05"' in copied["content"]
+            assert '"time" "22:00:00"' in copied["content"]
         finally:
             client.close()
     finally:
