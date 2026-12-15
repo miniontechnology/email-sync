@@ -544,7 +544,7 @@ def test_rules_to_gmail_preserves_nested_boolean_query_grouping(test, query):
     assert criteria == {"query": query}
 
 
-def test_rules_to_gmail_creates_multiple_labels_and_skips_invalid_rules():
+def test_rules_to_gmail_limits_user_labels_and_skips_invalid_rules():
     created = []
 
     def create_label(name):
@@ -554,10 +554,16 @@ def test_rules_to_gmail_creates_multiple_labels_and_skips_invalid_rules():
     rules, skipped = rules_to_gmail_filters(
         [
             Rule(
-                "one",
-                "one",
+                "multiple",
+                "multiple",
                 Leaf("from", "alice@example.test"),
                 Actions(folders=("A", "B")),
+            ),
+            Rule(
+                "single",
+                "single",
+                Leaf("from", "alice@example.test"),
+                Actions(folders=("A",), star=True, trash=True, important=True),
             ),
             Rule(
                 "invalid",
@@ -578,9 +584,11 @@ def test_rules_to_gmail_creates_multiple_labels_and_skips_invalid_rules():
         create_label=create_label,
     )
 
-    assert created == ["A", "B"]
-    assert rules[0][2] == {"addLabelIds": ["Label_1", "Label_2"]}
-    assert [item[0] for item in skipped] == ["invalid", "junk", "partial"]
+    assert created == ["A"]
+    assert rules[0][0].key == "single"
+    assert set(rules[0][2]["addLabelIds"]) == {"Label_1", "STARRED", "TRASH", "IMPORTANT"}
+    assert [item[0] for item in skipped] == ["multiple", "invalid", "junk", "partial"]
+    assert skipped[0][2] == "Gmail filters can apply only one user label"
 
 
 def test_rules_to_gmail_skips_empty_criteria_and_actions():

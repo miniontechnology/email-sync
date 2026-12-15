@@ -458,6 +458,7 @@ class SettingsMigration:
             "DRAFT",
         }
         dropped_label = False
+        added_user_labels = set()
         for field in ("addLabelIds", "removeLabelIds"):
             mapped = []
             for raw_id in action.get(field, []) or []:
@@ -472,12 +473,16 @@ class SettingsMigration:
                     if name.startswith("@"):
                         return None, "label maps to a special folder"
                     mapped.append(_GmailLabelName(name))
+                    if field == "addLabelIds":
+                        added_user_labels.add(name)
                 elif label_id in system_labels or label_id.startswith("CATEGORY_"):
                     mapped.append(label_id)
                 else:
                     raise PermanentError(f"Gmail filter refers to unknown label {label_id!r}")
             if mapped:
                 mapped_action[field] = mapped
+        if len(added_user_labels) > 1:
+            return None, "Gmail filters can apply only one user label"
         if dropped_label and not mapped_action:
             return None, "folder mapping removed all Gmail filter actions"
         return {"criteria": dict(criteria or {}), "action": mapped_action}, None

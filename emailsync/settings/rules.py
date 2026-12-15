@@ -971,6 +971,14 @@ def rule_to_gmail_filter(rule, labels, options, create_label=None):
             and label.get("id")
         }
     archive = actions.archive
+    archive_target = getattr(options, "archive_target", "@archive")
+    user_labels = {
+        folder
+        for folder in actions.folders
+        if folder and not folder.startswith("@") and folder not in (archive_target, "@archive")
+    }
+    if len(user_labels) > 1:
+        raise RuleTranslationError("Gmail filters can apply only one user label")
     for folder in actions.folders:
         if folder == "@inbox":
             continue
@@ -978,7 +986,7 @@ def rule_to_gmail_filter(rule, labels, options, create_label=None):
             raise RuleTranslationError("Gmail cannot reproduce rules that file into junk")
         if folder == "@trash":
             add_labels.append("TRASH")
-        elif folder == "@archive" or folder == getattr(options, "archive_target", "@archive"):
+        elif folder == "@archive" or folder == archive_target:
             archive = True
         elif folder.startswith("@"):
             raise RuleTranslationError(f"unsupported Gmail destination folder {folder!r}")

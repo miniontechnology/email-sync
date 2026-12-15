@@ -1332,7 +1332,7 @@ def test_gmail_to_gmail_filters_map_labels_and_rerun_already(tmp_path):
             {
                 "id": "source-filter",
                 "criteria": {"from": "alice@example.org"},
-                "action": {"addLabelIds": ["Label_1"]},
+                "action": {"addLabelIds": ["Label_1", "STARRED"]},
             }
         ],
         labels=[{"id": "Label_1", "name": "Projects", "type": "user"}],
@@ -1353,7 +1353,7 @@ def test_gmail_to_gmail_filters_map_labels_and_rerun_already(tmp_path):
         {
             "id": "filter-1",
             "criteria": {"from": "alice@example.org"},
-            "action": {"addLabelIds": ["Label_1"]},
+            "action": {"addLabelIds": ["Label_1", "STARRED"]},
         }
     ]
     assert h.task["copied"] == 1
@@ -1363,6 +1363,38 @@ def test_gmail_to_gmail_filters_map_labels_and_rerun_already(tmp_path):
     assert h.task["already"] == 1
     assert len(destination.filters) == 1
     assert destination.operations.count("label:create:Projects") == 1
+
+
+def test_gmail_to_gmail_filter_with_multiple_user_labels_is_skipped(tmp_path):
+    source = State(
+        filters=[
+            {
+                "id": "source-filter",
+                "criteria": {"from": "alice@example.org"},
+                "action": {"addLabelIds": ["Label_1", "Label_2"]},
+            }
+        ],
+        labels=[
+            {"id": "Label_1", "name": "Projects", "type": "user"},
+            {"id": "Label_2", "name": "Invoices", "type": "user"},
+        ],
+    )
+    destination = State()
+    h = Harness(
+        tmp_path,
+        source_type="gmail_api",
+        dest_type="gmail_api",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    assert h.task["skipped"] == 1
+    assert h.task["copied"] == 0
+    assert destination.filters == []
+    assert destination.labels == []
+    assert any("Gmail filters can apply only one user label" in message for _level, message in h.logs)
 
 
 @pytest.mark.parametrize("destination_change", ["edited", "deleted"])
