@@ -676,6 +676,12 @@ def _sieve_actions(commands, log):
     return Actions(tuple(folders), archive, mark_read, star, trash, stop=stop)
 
 
+def _sieve_subtree_has_stop(command):
+    if command.name == "stop":
+        return True
+    return any(_sieve_subtree_has_stop(child) for child in (getattr(command, "children", None) or []))
+
+
 _SPECIALUSE_FILEINTO_RE = re.compile(
     r"fileinto(?P<copy>\s+:copy)?\s+:specialuse\s+"
     r'(?P<special>"(?:\\.|[^"\\])*")\s+(?P<mailbox>"(?:\\.|[^"\\])*")\s*;',
@@ -782,7 +788,15 @@ def sieve_scripts_to_rules(scripts, *, skip_managed=False, log=None):
             key = f"sieve-rule:{name}#{rule_number}"
             display_name = f"{name} #{rule_number}"
             if index + 1 < len(parsed_commands) and parsed_commands[index + 1].name in ("elsif", "else"):
-                has_stop = any(child.name == "stop" for child in command.children)
+                branches = [command]
+                branch_index = index + 1
+                while branch_index < len(parsed_commands) and parsed_commands[branch_index].name in (
+                    "elsif",
+                    "else",
+                ):
+                    branches.append(parsed_commands[branch_index])
+                    branch_index += 1
+                has_stop = any(_sieve_subtree_has_stop(branch) for branch in branches)
                 if has_stop:
                     _skip(
                         skipped,
@@ -802,12 +816,10 @@ def sieve_scripts_to_rules(scripts, *, skip_managed=False, log=None):
                         "elsif/else chains are not supported",
                         order=event_order,
                     )
-                index += 1
-                while index < len(parsed_commands) and parsed_commands[index].name in ("elsif", "else"):
-                    index += 1
+                index = branch_index
                 continue
             test_command = command.arguments.get("test")
-            has_stop = any(child.name == "stop" for child in command.children)
+            has_stop = _sieve_subtree_has_stop(command)
             test = None
             test_known = False
             try:

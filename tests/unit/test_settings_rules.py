@@ -496,6 +496,35 @@ def test_sieve_else_chain_and_top_level_actions_are_reported_as_skipped():
     )
 
 
+@pytest.mark.parametrize(
+    ("content", "reason"),
+    [
+        (
+            'if header :contains "subject" "branch" { keep; } else { stop; } '
+            'if header :contains "subject" "later" { keep; }',
+            "elsif/else chains are not supported",
+        ),
+        (
+            'if header :contains "subject" "outer" { '
+            'if header :contains "subject" "inner" { stop; } } '
+            'if header :contains "subject" "later" { keep; }',
+            "nested if statements are not supported",
+        ),
+    ],
+)
+def test_sieve_stops_in_unsupported_branches_make_later_rules_untranslatable(content, reason):
+    rules, skipped = sieve_scripts_to_rules([SieveScript("branches", content, True)])
+
+    stop_skipped = next(item for item in skipped if getattr(item, "stop", False))
+    assert stop_skipped[2] == reason
+    assert stop_skipped.stop is True
+    assert stop_skipped.test_known is False
+
+    expanded, expansion_skipped = expand_stop(rules, skipped)
+    assert expanded == []
+    assert expansion_skipped[0][2] == "follows a stop rule that could not be translated"
+
+
 def test_rule_writers_reject_unexpanded_stop_actions():
     rule = Rule("stop", "stop", Leaf("subject", "stop"), Actions(stop=True))
 

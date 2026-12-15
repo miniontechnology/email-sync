@@ -2789,6 +2789,54 @@ def test_graph_destination_skips_later_rules_after_unwriteable_stops(tmp_path):
             assert not any("follows a stop rule" in message for _level, message in h.logs)
 
 
+@pytest.mark.parametrize("dest_type", ("gmail_api", "graph_settings"))
+@pytest.mark.parametrize(
+    ("name", "branch"),
+    [
+        (
+            "else-stop",
+            'if header :contains "subject" "branch" { keep; } else { stop; }',
+        ),
+        (
+            "nested-stop",
+            'if header :contains "subject" "outer" { if header :contains "subject" "inner" { stop; } }',
+        ),
+    ],
+)
+def test_sieve_branch_stops_skip_later_rules_for_gmail_and_outlook(tmp_path, dest_type, name, branch):
+    case_dir = tmp_path / f"{dest_type}-{name}"
+    case_dir.mkdir()
+    source = State(
+        scripts=[
+            {
+                "name": "rules",
+                "content": (
+                    'require ["fileinto"]; '
+                    f"{branch} "
+                    'if header :contains "subject" "later" { fileinto "Later"; }'
+                ),
+                "active": True,
+            }
+        ]
+    )
+    destination = State()
+    h = Harness(
+        case_dir,
+        source_type="managesieve",
+        dest_type=dest_type,
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    if dest_type == "gmail_api":
+        assert destination.filters == []
+    else:
+        assert destination.outlook_rules == []
+    assert any("follows a stop rule that could not be translated" in message for _level, message in h.logs)
+
+
 def test_graph_destination_skips_rule_when_folder_mapping_removes_all_actions(tmp_path):
     source = State(
         scripts=[
