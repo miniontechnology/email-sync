@@ -28,7 +28,8 @@ MICROSOFT_SCOPES = (
     "https://graph.microsoft.com/Contacts.ReadWrite https://graph.microsoft.com/Calendars.ReadWrite "
     "https://graph.microsoft.com/Contacts.ReadWrite.Shared "
     "https://graph.microsoft.com/Calendars.ReadWrite.Shared "
-    "https://graph.microsoft.com/MailboxSettings.ReadWrite"
+    "https://graph.microsoft.com/MailboxSettings.ReadWrite "
+    "https://graph.microsoft.com/Mail.ReadWrite"
 )
 
 
@@ -603,7 +604,8 @@ def test_microsoft_imap_endpoint_uses_preset_and_oauth_token_provider(tmp_path):
     assert graph.token_provider is not None
     assert token_manager.resources == ["imap", "graph"]
     assert PROVIDER_PRESETS["microsoft"]["token_scopes"]["graph_settings"] == (
-        "https://graph.microsoft.com/MailboxSettings.ReadWrite offline_access"
+        "https://graph.microsoft.com/MailboxSettings.ReadWrite "
+        "https://graph.microsoft.com/Mail.ReadWrite offline_access"
     )
     settings = resolve_endpoint(Endpoint("graph_settings", account_id=account_id), accounts, token_manager)
     assert settings.url == "https://graph.microsoft.com/v1.0"

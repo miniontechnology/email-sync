@@ -44,7 +44,8 @@ PROVIDER_PRESETS = {
             "https://graph.microsoft.com/Calendars.ReadWrite "
             "https://graph.microsoft.com/Contacts.ReadWrite.Shared "
             "https://graph.microsoft.com/Calendars.ReadWrite.Shared "
-            "https://graph.microsoft.com/MailboxSettings.ReadWrite"
+            "https://graph.microsoft.com/MailboxSettings.ReadWrite "
+            "https://graph.microsoft.com/Mail.ReadWrite"
         ),
         "token_scopes": {
             "imap": "https://outlook.office.com/IMAP.AccessAsUser.All offline_access",
@@ -64,7 +65,10 @@ PROVIDER_PRESETS = {
                 "https://graph.microsoft.com/Contacts.ReadWrite.Shared "
                 "https://graph.microsoft.com/Calendars.ReadWrite.Shared offline_access"
             ),
-            "graph_settings": "https://graph.microsoft.com/MailboxSettings.ReadWrite offline_access",
+            "graph_settings": (
+                "https://graph.microsoft.com/MailboxSettings.ReadWrite "
+                "https://graph.microsoft.com/Mail.ReadWrite offline_access"
+            ),
         },
         "auth_params": {},
         "replace_username_on_sign_in": False,

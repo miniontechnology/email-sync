@@ -190,9 +190,14 @@ def test_graph_settings_ensure_folder_creates_nested_root_and_inbox_segments():
     [
         (
             False,
-            "Sign in again on the account page to grant mailbox settings access (MailboxSettings.ReadWrite).",
+            "Sign in again on the account page to grant mailbox settings access "
+            "(MailboxSettings.ReadWrite and Mail.ReadWrite).",
         ),
-        (True, "Add the MailboxSettings.ReadWrite application permission and grant admin consent."),
+        (
+            True,
+            "Add the MailboxSettings.ReadWrite and Mail.ReadWrite application permissions "
+            "and grant admin consent.",
+        ),
     ],
 )
 def test_graph_settings_connection_maps_403_to_permission_guidance(app_only, message):

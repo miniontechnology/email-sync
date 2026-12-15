@@ -438,8 +438,8 @@ unreachable.
 Graph automatic replies preserve the internal and external HTML messages and audience on
 Graph-to-Graph migrations. Other sources map their reply body and schedule to Graph; contacts-only
 restrictions cannot be represented safely and are skipped when translating to Graph. Microsoft
-OAuth accounts must sign in again on the account page to grant `MailboxSettings.ReadWrite`.
-App-only accounts need the `MailboxSettings.ReadWrite` application permission and admin consent.
+OAuth accounts must sign in again on the account page to grant `MailboxSettings.ReadWrite` and
+`Mail.ReadWrite`. App-only accounts need both application permissions and admin consent.
 Delegated access can only reach the signed-in mailbox because Graph has no delegated permission
 for another mailbox's settings; use an app-only account with Act as for shared mailboxes.
 

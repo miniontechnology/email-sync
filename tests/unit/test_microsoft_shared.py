@@ -61,7 +61,8 @@ def test_microsoft_shared_scopes_preserve_default_resource_order():
         "https://graph.microsoft.com/Calendars.ReadWrite "
         "https://graph.microsoft.com/Contacts.ReadWrite.Shared "
         "https://graph.microsoft.com/Calendars.ReadWrite.Shared "
-        "https://graph.microsoft.com/MailboxSettings.ReadWrite"
+        "https://graph.microsoft.com/MailboxSettings.ReadWrite "
+        "https://graph.microsoft.com/Mail.ReadWrite"
     )
     assert list(preset["token_scopes"]) == [
         "imap",

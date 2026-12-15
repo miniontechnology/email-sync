@@ -489,11 +489,12 @@ class GraphSettingsClient:
         except GraphForbiddenError as exc:
             if self.endpoint.microsoft_app_only:
                 raise AuthError(
-                    "Add the MailboxSettings.ReadWrite application permission and grant admin consent."
+                    "Add the MailboxSettings.ReadWrite and Mail.ReadWrite application permissions "
+                    "and grant admin consent."
                 ) from exc
             raise AuthError(
                 "Sign in again on the account page to grant mailbox settings access "
-                "(MailboxSettings.ReadWrite)."
+                "(MailboxSettings.ReadWrite and Mail.ReadWrite)."
             ) from exc
 
     def connect(self):
