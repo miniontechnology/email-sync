@@ -1364,6 +1364,87 @@ def test_gmail_to_gmail_filters_map_labels_and_rerun_already(tmp_path):
     assert h.task["copied"] == 0
     assert h.task["already"] == 1
     assert len(destination.filters) == 1
+    assert destination.operations.count("label:create:Projects") == 1
+
+
+@pytest.mark.parametrize("destination_change", ["edited", "deleted"])
+def test_gmail_filter_skip_paths_do_not_create_labels(
+    tmp_path, destination_change
+):
+    source = State(
+        filters=[
+            {
+                "id": "source-filter",
+                "criteria": {"from": "alice@example.org"},
+                "action": {"addLabelIds": ["Label_1"]},
+            }
+        ],
+        labels=[{"id": "Label_1", "name": "Projects", "type": "user"}],
+    )
+    destination = State()
+    h = Harness(
+        tmp_path,
+        source_type="gmail_api",
+        dest_type="gmail_api",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+    assert h.run().status == "completed"
+    label_creates = sum(operation.startswith("label:create:") for operation in destination.operations)
+
+    source.labels.append({"id": "Label_2", "name": "New Projects", "type": "user"})
+    source.filters[0]["action"]["addLabelIds"] = ["Label_2"]
+    if destination_change == "edited":
+        destination.filters[0]["criteria"]["from"] = "user@example.org"
+    else:
+        destination.filters.clear()
+    h.logs.clear()
+
+    assert h.run().status == "completed"
+    assert h.task["skipped"] == 1
+    assert sum(operation.startswith("label:create:") for operation in destination.operations) == label_creates
+    assert not any(label["name"] == "New Projects" for label in destination.labels)
+
+
+@pytest.mark.parametrize(
+    ("mapped_name", "reason"),
+    [
+        ("", "folder mapping removed all Gmail filter actions"),
+        ("@archive", "label maps to a special folder"),
+    ],
+)
+def test_gmail_filter_folder_map_can_drop_or_skip_labels(tmp_path, mapped_name, reason):
+    source = State(
+        filters=[
+            {
+                "id": "source-filter",
+                "criteria": {"from": "alice@example.org"},
+                "action": {"addLabelIds": ["Label_1"]},
+            }
+        ],
+        labels=[{"id": "Label_1", "name": "Projects", "type": "user"}],
+    )
+    destination = State()
+    h = Harness(
+        tmp_path,
+        source_type="gmail_api",
+        dest_type="gmail_api",
+        source_state=source,
+        dest_state=destination,
+        options=Options(
+            verify=False,
+            settings_vacation=False,
+            settings_signatures=False,
+            folder_map={"Projects": mapped_name},
+        ),
+    )
+
+    assert h.run().status == "completed"
+    assert h.task["skipped"] == 1
+    assert destination.filters == []
+    assert destination.labels == []
+    assert any(reason in message for _level, message in h.logs)
 
 
 def test_gmail_filter_uses_create_response_digest_after_server_normalization(tmp_path):

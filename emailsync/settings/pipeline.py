@@ -4,6 +4,7 @@ import hashlib
 import json
 import threading
 import time
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage
 from email.policy import SMTP
@@ -29,6 +30,11 @@ from emailsync.settings.rules import (
 _PROGRESS_SCOPE = "Account settings"
 _VACATION_SCRIPT = "email-sync vacation"
 _VACATION_KEY = "vacation:response"
+
+
+@dataclass(frozen=True)
+class _GmailLabelName:
+    name: str
 
 
 class _SignatureTextParser(HTMLParser):
@@ -293,10 +299,15 @@ class SettingsMigration:
             and not (key == "forward" and not value)
         }
         for field in ("addLabelIds", "removeLabelIds"):
-            ids = sorted(str(label_id) for label_id in action.get(field, []) or [])
-            names = [label_names_by_id.get(label_id, label_id) for label_id in ids]
+            names = []
+            for label_id in action.get(field, []) or []:
+                if isinstance(label_id, _GmailLabelName):
+                    names.append(label_id.name)
+                else:
+                    label_id = str(label_id)
+                    names.append(label_names_by_id.get(label_id, label_id))
             if names:
-                normalized_action[field] = names
+                normalized_action[field] = sorted(names)
         return {"criteria": normalized_criteria, "action": normalized_action}
 
     @classmethod
@@ -428,10 +439,7 @@ class SettingsMigration:
         criteria,
         action,
         source_labels_by_id,
-        destination_client,
-        destination_label_maps,
     ):
-        by_id, by_name, names_by_id = destination_label_maps
         mapped_action = {
             key: value
             for key, value in action.items()
@@ -457,16 +465,48 @@ class SettingsMigration:
                 if label and label.get("type") == "user":
                     name = self._text(label.get("name"))
                     name = self.options.folder_map.get(name, name)
-                    mapped.append(
-                        self._ensure_gmail_label(name, destination_client, by_id, by_name, names_by_id)
-                    )
+                    if not name:
+                        continue
+                    if name.startswith("@"):
+                        return None, "label maps to a special folder"
+                    mapped.append(_GmailLabelName(name))
                 elif label_id in system_labels or label_id.startswith("CATEGORY_"):
                     mapped.append(label_id)
                 else:
                     raise PermanentError(f"Gmail filter refers to unknown label {label_id!r}")
             if mapped:
                 mapped_action[field] = mapped
-        return {"criteria": dict(criteria or {}), "action": mapped_action}
+        if not mapped_action:
+            return None, "folder mapping removed all Gmail filter actions"
+        return {"criteria": dict(criteria or {}), "action": mapped_action}, None
+
+    def _resolve_gmail_filter_labels(self, gmail_filter, client, destination_label_maps):
+        if destination_label_maps is None:
+            return gmail_filter
+        by_id, by_name, names_by_id = destination_label_maps
+        action = dict(gmail_filter.get("action") or {})
+        for field in ("addLabelIds", "removeLabelIds"):
+            if field not in action:
+                continue
+            resolved = []
+            for label_id in action[field]:
+                if isinstance(label_id, _GmailLabelName):
+                    resolved.append(
+                        self._ensure_gmail_label(
+                            label_id.name,
+                            client,
+                            by_id,
+                            by_name,
+                            names_by_id,
+                        )
+                    )
+                else:
+                    resolved.append(str(label_id))
+            if resolved:
+                action[field] = resolved
+            else:
+                action.pop(field)
+        return {"criteria": dict(gmail_filter.get("criteria") or {}), "action": action}
 
     def _migrate_gmail_filter(
         self,
@@ -475,6 +515,7 @@ class SettingsMigration:
         destination_filters,
         destination_client,
         label_names_by_id,
+        destination_label_maps=None,
     ):
         row = self._ledger_rows.get(source_key, {})
         dest_ref = row.get("dest_ref")
@@ -564,9 +605,15 @@ class SettingsMigration:
             )
             return
 
+        resolved = self._resolve_gmail_filter_labels(
+            desired,
+            destination_client,
+            destination_label_maps,
+        )
         created_filter = self._retry(
             lambda: destination_client.create_filter(
-                desired.get("criteria") or {}, desired.get("action") or {}
+                resolved.get("criteria") or {},
+                resolved.get("action") or {},
             ),
             destination_client,
         )
@@ -686,19 +733,25 @@ class SettingsMigration:
                     self._raise(destination_filter_error)
                 if destination_labels_error is not None:
                     self._raise(destination_labels_error)
-                desired = self._map_gmail_filter_labels(
+                desired, skip_reason = self._map_gmail_filter_labels(
                     gmail_filter.get("criteria") or {},
                     gmail_filter.get("action") or {},
                     source_by_id,
-                    destination,
-                    destination_label_maps,
                 )
+                if skip_reason:
+                    self.log(
+                        "warning",
+                        f"Skipping Gmail filter {source_key!r}: {skip_reason}.",
+                    )
+                    self._mark_skipped(source_key, skip_reason)
+                    return
                 self._migrate_gmail_filter(
                     source_key,
                     desired,
                     destination_filters,
                     destination,
                     names_by_id,
+                    destination_label_maps,
                 )
 
             self._handle_item(source_key, copy_filter)
