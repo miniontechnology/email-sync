@@ -31,6 +31,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const updateAccountForm = () => {
       const isWorkspace = accountType.value === "google_workspace";
       const isMicrosoftApp = accountType.value === "microsoft_app";
+      const isEws = accountType.value === "ews";
       for (const name of [
         "tenant", "url", "host", "port", "security", "username", "auth_method",
         "admin_mode", "master_separator", "password", "token", "issuer_url",
@@ -38,8 +39,21 @@ document.addEventListener("DOMContentLoaded", () => {
       ]) {
         const input = accountType.form.querySelector(`[name="${name}"]`);
         const field = input?.closest(".field, .check-field");
-        if (field) field.hidden = name === "tenant" ? isWorkspace : isWorkspace || isMicrosoftApp;
+        if (field) {
+          field.hidden = name === "tenant"
+            ? isWorkspace || isEws
+            : ["url", "username", "password", "admin_mode", "insecure_tls"].includes(name)
+              ? isWorkspace || isMicrosoftApp
+              : isWorkspace || isMicrosoftApp || isEws;
+        }
       }
+      const ewsAuthField = accountType.form.querySelector("[data-ews-auth-field]");
+      if (ewsAuthField) ewsAuthField.hidden = !isEws;
+      const adminSelect = accountType.form.querySelector('[name="admin_mode"]');
+      for (const option of adminSelect?.querySelectorAll("[data-ews-admin-mode]") || []) {
+        option.hidden = !isEws;
+      }
+      if (!isEws && adminSelect?.value.startsWith("ews_")) adminSelect.value = "";
       const appClientId = accountType.form.querySelector('[name="app_client_id"]');
       const appClientSecret = accountType.form.querySelector('[name="app_client_secret"]');
       if (appClientId) appClientId.closest(".field").hidden = !isMicrosoftApp;
@@ -67,14 +81,16 @@ document.addEventListener("DOMContentLoaded", () => {
       if (keyField) keyField.hidden = !isWorkspace;
       for (const selector of ["[data-admin-help]", "[data-google-oauth-help]"]) {
         const help = accountType.form.querySelector(selector);
-        if (help) help.hidden = isWorkspace || isMicrosoftApp;
+        if (help) help.hidden = isWorkspace || isMicrosoftApp || isEws;
       }
+      const ewsAdminHelp = accountType.form.querySelector("[data-ews-admin-help]");
+      if (ewsAdminHelp) ewsAdminHelp.hidden = !isEws;
       const workspaceHelp = accountType.form.querySelector("[data-google-workspace-help]");
       if (workspaceHelp) workspaceHelp.hidden = !isWorkspace;
       const microsoftAppHelp = accountType.form.querySelector("[data-microsoft-app-help]");
       if (microsoftAppHelp) microsoftAppHelp.hidden = !isMicrosoftApp;
       const oauthPanel = document.querySelector("[data-account-oauth-panel]");
-      if (oauthPanel) oauthPanel.hidden = isWorkspace || isMicrosoftApp;
+      if (oauthPanel) oauthPanel.hidden = isWorkspace || isMicrosoftApp || isEws;
     };
     accountType.addEventListener("change", updateAccountForm);
     appCredential?.addEventListener("change", updateAccountForm);
@@ -100,20 +116,27 @@ document.addEventListener("DOMContentLoaded", () => {
     const saved = account?.value;
     fields.hidden = Boolean(saved);
     fields.querySelector(".imap-fields").hidden = !["imap", "gmail"].includes(type);
-    fields.querySelector(".url-fields").hidden = !["jmap", "carddav", "caldav"].includes(type);
+    fields.querySelector(".url-fields").hidden = !["jmap", "carddav", "caldav", "ews"].includes(type);
+    const ewsAuth = fields.querySelector("[data-ews-auth]");
+    if (ewsAuth) ewsAuth.hidden = type !== "ews";
     fields.querySelector(".credential-fields").hidden = ["none", "file", "mbox", "graph"].includes(type);
     fields.querySelector(".file-fields").hidden = type !== "file";
     const actAsField = fields.closest("form")?.querySelector(`[name="${prefix}_act_as"]`)?.closest("[data-act-as-field]");
     const selectedAccount = account?.selectedOptions[0];
     const adminMode = selectedAccount?.dataset.adminMode || "";
+    const accountType = selectedAccount?.dataset.accountType || "";
     const supportsActAs = selectedAccount?.dataset.actAs === "1";
     if (actAsField) {
-      const delegatedMicrosoft = supportsActAs && !adminMode;
+      const delegatedMicrosoft = supportsActAs && !adminMode && accountType === "microsoft";
+      const ewsMailbox = type === "ews" && (!saved || (accountType === "ews" && !adminMode));
       const label = actAsField.querySelector("span");
       const input = actAsField.querySelector("input");
-      actAsField.hidden = !saved || !supportsActAs || fields.closest("form")?.dataset.bulk === "true";
-      label.textContent = delegatedMicrosoft ? "Shared mailbox (optional)" : "Act as mailbox";
-      input.placeholder = delegatedMicrosoft ? "shared@example.com" : "user@example.com";
+      actAsField.hidden = ((!saved || !supportsActAs) && !ewsMailbox)
+        || fields.closest("form")?.dataset.bulk === "true";
+      label.textContent = ewsMailbox
+        ? "Mailbox address (optional)"
+        : delegatedMicrosoft ? "Shared mailbox (optional)" : "Act as mailbox";
+      input.placeholder = "user@example.com";
       if (actAsField.hidden) input.value = "";
     }
     const mboxFields = fields.querySelector(".mbox-fields");
@@ -133,6 +156,18 @@ document.addEventListener("DOMContentLoaded", () => {
     select.addEventListener("change", () => updateEndpoint(select.name.replace(/_account_id$/, "")));
     updateEndpoint(select.name.replace(/_account_id$/, ""));
   });
+  const mailSourceType = document.querySelector('[name="mail_source_type"]');
+  const twoWayInput = document.querySelector('[name="two_way"]');
+  const updateTwoWayAvailability = () => {
+    if (!mailSourceType || !twoWayInput) return;
+    const unsupported = mailSourceType.value === "ews";
+    if (unsupported) twoWayInput.checked = false;
+    twoWayInput.disabled = unsupported;
+    const field = twoWayInput.closest(".check-field");
+    if (field) field.hidden = unsupported;
+  };
+  mailSourceType?.addEventListener("change", updateTwoWayAvailability);
+  updateTwoWayAvailability();
 
   document.querySelectorAll("[data-import-files]").forEach(block => {
     const prefix = block.dataset.importFiles;
@@ -269,6 +304,7 @@ document.addEventListener("DOMContentLoaded", () => {
       username: value(`${prefix}_username`), password: value(`${prefix}_password`),
       act_as: actAs,
       token: value(`${prefix}_token`), url: value(`${prefix}_url`),
+      ews_auth: value(`${prefix}_ews_auth`),
       insecure_tls: Boolean(form.querySelector(`[name="${prefix}_insecure_tls"]`)?.checked),
       files: [...form.querySelectorAll(`[name="${prefix}_import_files"]:checked`)].map(input => input.value)};
   };

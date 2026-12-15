@@ -6,7 +6,7 @@ the browser, and can be paused, resumed, and retried.
 
 Supported sources and destinations:
 
-- Mail: generic IMAP, Gmail over IMAP, Microsoft 365 / Outlook.com over IMAP with OAuth, Google Takeout mbox files, and JMAP destinations.
+- Mail: generic IMAP, Gmail over IMAP, Microsoft 365 / Outlook.com over IMAP with OAuth, EWS for on-premises Exchange and Stalwart Exchange mode, Google Takeout mbox files, and JMAP destinations.
 - Contacts: CardDAV and Microsoft 365 / Outlook through Microsoft Graph as sources and destinations, JMAP destinations, and vCard files.
 - Calendars: CalDAV and Microsoft 365 / Outlook through Microsoft Graph as sources and destinations, JMAP destinations, and iCalendar files.
 - Takeout `.zip` archives containing `.vcf` or `.ics` files are supported.
@@ -220,6 +220,36 @@ For Graph contacts and calendars, **Act as mailbox** must be the user's sign-in 
 object ID; either can differ from their email address. Contacts and calendars remain one-way
 migrations. Client secrets expire; replace the secret on the account page when rotated. Certificate
 private keys are stored encrypted and never rendered back.
+
+## Exchange (EWS)
+
+EWS is a one-way mail source for on-premises Exchange and Stalwart's Exchange mode. Enter the full
+service URL, including `/EWS/Exchange.asmx`, and choose NTLM (the default) or Basic authentication.
+Autodiscover is not used. For Exchange Online, use Microsoft 365 instead: Microsoft is retiring EWS
+in Exchange Online.
+
+For Exchange impersonation, assign the ApplicationImpersonation role to the admin account:
+
+```powershell
+New-ManagementRoleAssignment -Name EmailSyncImpersonation -Role ApplicationImpersonation -User <admin>
+```
+
+Choose **EWS impersonation** in the saved account and enter the target mailbox in **Act as mailbox**.
+Alternatively, grant the admin **Full Access** to the target mailbox and choose **EWS delegate**:
+
+```powershell
+Add-MailboxPermission -Identity <mailbox> -User <admin> -AccessRights FullAccess
+```
+
+For Stalwart, enable its Exchange singleton with
+`stalwart-cli update Exchange --field enable=true`. Basic authentication works with the existing
+`user%admin` Stalwart login mode. Without admin access, use the mailbox address as the username, or
+enter it in **Mailbox address** when the username is not an email address.
+
+EWS currently lists every mail folder on each run; it does not copy categories or answered state.
+Its HTTP adapter is shared process-wide, but insecure TLS applies only to configured origins. NTLM
+has not been tested against a real Exchange server. Contacts/calendars and EWS destinations are not
+supported yet.
 
 ## Google Takeout mail (mbox)
 

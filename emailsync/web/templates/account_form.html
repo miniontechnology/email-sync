@@ -12,12 +12,12 @@
     <div class="options-grid">
       <label class="field"><span>Account name</span><input name="name" required value="{{ account.name if account else '' }}"></label>
       <label class="field"><span>Connection type</span><select name="type">
-        {% for value, label in [('jmap','JMAP'),('imap','IMAP'),('carddav','CardDAV'),('caldav','CalDAV'),('google','Google'),('google_workspace','Google Workspace (service account)'),('microsoft','Microsoft 365 / Outlook'),('microsoft_app','Microsoft 365 (app-only)')] %}
+        {% for value, label in [('jmap','JMAP'),('imap','IMAP'),('ews','Exchange Web Services'),('carddav','CardDAV'),('caldav','CalDAV'),('google','Google'),('google_workspace','Google Workspace (service account)'),('microsoft','Microsoft 365 / Outlook'),('microsoft_app','Microsoft 365 (app-only)')] %}
         <option value="{{ value }}" {% if config.get('type','jmap') == value %}selected{% endif %}>{{ label }}</option>
         {% endfor %}
       </select></label>
       <label class="field"><span>Tenant ID or domain (Microsoft only)</span><input name="tenant" value="{{ config.get('tenant','') }}" placeholder="common (OAuth only)"></label>
-      <label class="field"><span>Server URL</span><input name="url" value="{{ config.get('url','') }}" placeholder="https://mail.example.com"></label>
+      <label class="field"><span>Server URL</span><input name="url" value="{{ config.get('url','') }}" placeholder="https://mail.example.com/EWS/Exchange.asmx"></label>
       <label class="field"><span>Host</span><input name="host" value="{{ config.get('host','') }}" placeholder="imap.example.com"></label>
       <label class="field"><span>Port</span><input name="port" type="number" value="{{ config.get('port','') }}"></label>
       <label class="field"><span>Security</span><select name="security">
@@ -29,9 +29,14 @@
         <option value="{{ value }}" {% if config.get('auth_method','password') == value %}selected{% endif %}>{{ label }}</option>
       {% endfor %}
       </select></label>
+      <label class="field" data-ews-auth-field {% if config.get('type','jmap') != 'ews' %}hidden{% endif %}><span>EWS authentication</span><select name="ews_auth">
+        {% for value, label in [('ntlm','NTLM'),('basic','Basic')] %}
+        <option value="{{ value }}" {% if config.get('ews_auth','ntlm') == value %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select></label>
       <label class="field"><span>Admin access</span><select name="admin_mode">
-        {% for value, label in [('', 'None'), ('stalwart', 'Stalwart impersonation (user%admin)'), ('master', 'Master user (user*admin, Dovecot)'), ('authzid', 'SASL authorization identity (Dovecot, Cyrus)')] %}
-        <option value="{{ value }}" {% if config.get('admin_mode','') == value %}selected{% endif %}>{{ label }}</option>
+        {% for value, label in [('', 'None'), ('stalwart', 'Stalwart impersonation (user%admin)'), ('master', 'Master user (user*admin, Dovecot)'), ('authzid', 'SASL authorization identity (Dovecot, Cyrus)'), ('ews_impersonation', 'EWS impersonation (ApplicationImpersonation)'), ('ews_delegate', 'EWS delegate (Full Access)')] %}
+        <option value="{{ value }}" {% if value.startswith('ews_') %}data-ews-admin-mode{% if config.get('type','jmap') != 'ews' %} hidden{% endif %}{% endif %} {% if config.get('admin_mode','') == value %}selected{% endif %}>{{ label }}</option>
         {% endfor %}
       </select></label>
       <label class="field"><span>Master user separator</span><input name="master_separator" maxlength="3" value="{{ config.get('master_separator','*') or '*' }}"></label>
@@ -59,6 +64,7 @@
       <label class="field full" data-service-account-key-field {% if config.get('type','jmap') != 'google_workspace' %}hidden{% endif %}><span>Service account key (JSON)</span><textarea name="service_account_key" rows="8" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="{{ 'Key saved; leave blank to keep it' if account and account.has_service_account_key else 'Paste the service account JSON key' }}"></textarea></label>
     </div>
     <p class="muted" data-admin-help>Username/Password are the admin’s own; each migration names the mailbox to act as. Stalwart admins need the <code>impersonate</code> permission.</p>
+    <p class="muted" data-ews-admin-help {% if config.get('type','jmap') != 'ews' %}hidden{% endif %}>EWS impersonation requires the ApplicationImpersonation role. EWS delegate access requires Full Access to the mailbox. With no admin mode, the mailbox address defaults to the username when it contains @.</p>
     <p class="muted" data-google-oauth-help>Google: enter the client ID and secret of your Google Cloud Desktop OAuth client, save, then sign in. Server, host and authentication fields are ignored.<br>Microsoft 365 / Outlook: enter the client ID of your Entra app registration (no secret), and a tenant if your app is limited to one organisation, then save and sign in. Use the account as a Generic IMAP mail source or a Microsoft 365 / Outlook contacts or calendar source.</p>
     <p class="muted" data-google-workspace-help hidden>Create a Google Cloud service account, enable domain-wide delegation, and paste its JSON key. After saving, authorise the client ID and scopes shown on the account page in the Admin console. The key is a powerful credential stored encrypted. Gmail IMAP uses <code>gmail.imap_admin</code> and shows all labels, including hidden labels. CardDAV and CalDAV domain-wide delegation are expected to work but have not been verified against a real tenant.</p>
     <p class="muted" data-microsoft-app-help hidden>Use a single-tenant Entra app with application permissions and admin consent. The tenant and app client ID are required. <span data-app-secret-help>The client secret is stored encrypted, expires, and must be replaced here when rotated.</span><span data-app-certificate-help hidden>The private key is stored encrypted. Generate a certificate here or upload a matching RSA private key and certificate PEM; leave the action blank to keep a saved certificate.</span></p>

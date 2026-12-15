@@ -9,7 +9,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from emailsync.accounts import check_account_compat, resolve_endpoint
+from emailsync.accounts import check_account_compat, resolve_endpoint, supports_act_as
 from emailsync.config import Settings
 from emailsync.connectors.dav import DavClient
 from emailsync.connectors.jmap import MAIL, JmapClient
@@ -883,6 +883,104 @@ def _imap_account_form(**overrides):
     }
     form.update(overrides)
     return form
+
+
+def _ews_account_form(**overrides):
+    form = {
+        "name": "Exchange",
+        "type": "ews",
+        "url": "https://mail.example.test/EWS/Exchange.asmx",
+        "username": "alice@example.test",
+        "auth_method": "password",
+        "ews_auth": "basic",
+    }
+    form.update(overrides)
+    return form
+
+
+def test_ews_account_form_persists_auth_and_keeps_password_on_edit(tmp_path):
+    settings, store, secretbox = _store(tmp_path)
+    form = _ews_account_form(password="saved-password")
+    with TestClient(create_app(settings, store)) as client:
+        created = client.post("/accounts", data=form, follow_redirects=False)
+        assert created.status_code == 303
+        account_id = int(created.headers["location"].split("/")[-1])
+        account = store.get_account(account_id)
+        assert account["config"]["type"] == "ews"
+        assert account["config"]["ews_auth"] == "basic"
+        assert secretbox.decrypt(account["secrets_enc"]) == {"password": "saved-password"}
+
+        edited = client.post(f"/accounts/{account_id}", data=_ews_account_form(), follow_redirects=False)
+        assert edited.status_code == 303
+        account = store.get_account(account_id)
+
+    assert account["config"]["ews_auth"] == "basic"
+    assert secretbox.decrypt(account["secrets_enc"]) == {"password": "saved-password"}
+
+
+def test_ews_account_compatibility_is_limited_to_ews_endpoints(tmp_path):
+    _settings, store, secretbox = _store(tmp_path)
+    account_id = _account(
+        store,
+        secretbox,
+        config={
+            "type": "ews",
+            "url": "https://mail.example.test/EWS/Exchange.asmx",
+            "username": "alice@example.test",
+            "auth_method": "password",
+            "ews_auth": "basic",
+        },
+        secrets={"password": "saved-password"},
+    )
+    account = store.get_account(account_id)
+    account["secrets"] = secretbox.decrypt(account["secrets_enc"])
+    endpoint = Endpoint("ews", account_id=account_id)
+
+    assert check_account_compat(endpoint, account) is None
+    resolved = resolve_endpoint(endpoint, {account_id: account})
+    assert resolved.ews_auth == "basic"
+    assert resolved.password == "saved-password"
+    assert check_account_compat(Endpoint("imap", account_id=account_id), account)
+    endpoint.act_as = "shared@example.test"
+    assert check_account_compat(endpoint, account) is None
+    assert not supports_act_as(account["config"], "ews")
+
+
+@pytest.mark.parametrize(
+    ("admin_mode", "access_type", "login_username"),
+    [
+        ("ews_impersonation", "impersonation", "admin"),
+        ("ews_delegate", "delegate", "admin"),
+        ("stalwart", "", "alice@example.test%admin"),
+    ],
+)
+def test_ews_admin_account_resolution(admin_mode, access_type, login_username, tmp_path):
+    _settings, store, secretbox = _store(tmp_path)
+    account_id = _account(
+        store,
+        secretbox,
+        config={
+            "type": "ews",
+            "url": "http://mail.example.test/EWS/Exchange.asmx",
+            "username": "admin",
+            "auth_method": "password",
+            "ews_auth": "basic",
+            "admin_mode": admin_mode,
+        },
+        secrets={"password": "saved-password"},
+    )
+    account = store.get_account(account_id)
+    account["secrets"] = secretbox.decrypt(account["secrets_enc"])
+    endpoint = Endpoint("ews", account_id=account_id, act_as="alice@example.test")
+
+    assert check_account_compat(endpoint, account) is None
+    resolved = resolve_endpoint(endpoint, {account_id: account})
+
+    assert supports_act_as(account["config"], "ews")
+    assert resolved.ews_auth == "basic"
+    assert resolved.ews_access_type == access_type
+    assert resolved.login_username == login_username
+    assert resolved.act_as == "alice@example.test"
 
 
 @pytest.mark.parametrize(

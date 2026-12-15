@@ -16,6 +16,7 @@ class Scope:
     name: str  # source folder name
     target: str | None = None  # fixed target for every message (generic folders); None = per message
     gmail_labels: bool = False
+    source_data: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -385,4 +386,8 @@ def make_source(endpoint: Endpoint, options: Options, work_dir=None):
         from emailsync.mail.mbox import MboxSource
 
         return MboxSource(endpoint, options, work_dir=work_dir)
+    if endpoint.type == "ews":
+        from emailsync.mail.ews_source import EwsSource
+
+        return EwsSource(endpoint, options)
     return ImapSource(endpoint, options, gmail=endpoint.type == "gmail")

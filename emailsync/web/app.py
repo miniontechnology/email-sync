@@ -201,7 +201,17 @@ def _config_to_values(public_config, import_dir=None):
     values = {"name": public_config.get("name", "")}
     endpoints = public_config.get("endpoints") or {}
     import_root = Path(import_dir).expanduser().resolve() if import_dir is not None else None
-    endpoint_fields = ("type", "account_id", "host", "port", "security", "url", "username", "act_as")
+    endpoint_fields = (
+        "type",
+        "account_id",
+        "host",
+        "port",
+        "security",
+        "url",
+        "username",
+        "act_as",
+        "ews_auth",
+    )
     for kind in ("mail", "contacts", "calendars"):
         pair = endpoints.get(kind) or {}
         for side in ("source", "dest"):
@@ -700,6 +710,7 @@ def _endpoint_from_form(
         insecure_tls=bool(form.get(prefix + "insecure_tls")),
         files=files,
         act_as=str(form.get(prefix + "act_as") or "").strip(),
+        ews_auth=str(form.get(prefix + "ews_auth") or "ntlm").strip().lower(),
     )
     return _inherit_mail_settings(endpoint, mail_endpoint, inherit_mail_credentials, accounts)
 
@@ -1547,6 +1558,16 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                     folders = [{"source": scope.name, "target": scope.target or "labels"} for scope in scopes]
                 finally:
                     source.close()
+            elif endpoint.type == "ews" and side == "source" and kind == "mail":
+                source = make_source(endpoint, options)
+                try:
+                    source.connect()
+                    folders = [
+                        {"source": scope.name, "target": scope.target or scope.name}
+                        for scope in source.scopes()
+                    ]
+                finally:
+                    source.close()
             elif endpoint.type == "jmap" and side == "dest" and kind in ("contacts", "calendars"):
                 dest = JmapDavDestination(endpoint, kind)
                 try:
@@ -1669,7 +1690,7 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                         ),
                     }
                 rows = mbox_label_rows(labels, options)
-            elif source_endpoint.type in ("imap", "gmail"):
+            elif source_endpoint.type in ("imap", "gmail", "ews"):
                 gmail = source_endpoint.type == "gmail"
 
                 def discover_source_folders():
@@ -1682,7 +1703,10 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
 
                 rows = await asyncio.to_thread(discover_source_folders)
             else:
-                return {**empty_response, "detail": "Source must be IMAP, Gmail, or Takeout mbox."}
+                return {
+                    **empty_response,
+                    "detail": "Source must be IMAP, Gmail, EWS, or Takeout mbox.",
+                }
         except Exception as exc:
             return {**empty_response, "detail": str(exc), "gmail": gmail}
 
@@ -2113,8 +2137,28 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
             admin_mode = str(form.get("admin_mode") or "").strip()
             if admin_mode not in ADMIN_MODES or admin_mode in {"google", "microsoft"}:
                 raise ValueError("Unsupported admin access mode.")
+            if admin_mode in {"ews_impersonation", "ews_delegate"} and account_type != "ews":
+                raise ValueError("EWS impersonation and delegate access require an EWS account.")
             if admin_mode and (preset or config["auth_method"] != "password"):
                 raise ValueError("Admin access needs a password account for this mode.")
+            if account_type == "ews":
+                parsed_url = urlsplit(config["url"])
+                ews_auth = str(form.get("ews_auth") or "ntlm").strip().lower()
+                if parsed_url.scheme not in ("http", "https") or not parsed_url.netloc or not parsed_url.path:
+                    raise ValueError("Enter the full EWS URL, including /EWS/Exchange.asmx.")
+                if not config["username"]:
+                    raise ValueError("EWS username is required.")
+                if ews_auth not in ("ntlm", "basic"):
+                    raise ValueError("EWS authentication must be NTLM or Basic.")
+                config.update(
+                    {
+                        "host": "",
+                        "port": 0,
+                        "security": "ssl",
+                        "auth_method": "password",
+                        "ews_auth": ews_auth,
+                    }
+                )
             master_separator = str(form.get("master_separator") or "").strip() or "*"
             if admin_mode == "master" and (
                 len(master_separator) > 3
@@ -2288,6 +2332,8 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                     value = str(form.get(field) or "")
                     if value:
                         secrets[field] = value
+            if account_type == "ews" and not secrets.get("password"):
+                raise ValueError("EWS password is required.")
             cleared = any(field not in secrets for field in dropped)
             if preset and (
                 not config["client_id"]

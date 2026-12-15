@@ -23,7 +23,9 @@ Roughly in priority order; open an issue/PR to reprioritise.
   verified against a real tenant.
 - Microsoft 365 app-only admin access, including certificate credentials — done; not verified
   against a real tenant.
-- EWS only for on-premises Exchange (Exchange Online turns EWS off by April 2027).
+- EWS mail source for on-premises Exchange and Stalwart Exchange mode — done; next: EWS
+  contacts/calendars sources and an EWS destination. Use Microsoft 365 for Exchange Online as EWS
+  is retired there.
 - Exchange ActiveSync not planned (built for phones; not faster than IMAP or Graph).
 - Sieve filters / Gmail filters export, signatures, vacation responder, other account settings.
 

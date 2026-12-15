@@ -7,7 +7,8 @@ from typing import Any
 SECRET_FIELDS = ("password", "token")
 KINDS = ("mail", "contacts", "calendars")
 
-MAIL_SOURCE_TYPES = ("imap", "gmail")
+MAIL_SOURCE_TYPES = ("imap", "gmail", "ews")
+MAIL_TWO_WAY_SOURCE_TYPES = ("imap", "gmail")
 MAIL_DEST_TYPES = ("imap", "jmap")
 CONTACTS_SOURCE_TYPES = ("carddav", "file", "graph")
 CALENDARS_SOURCE_TYPES = ("caldav", "file", "graph")
@@ -46,6 +47,8 @@ class Endpoint:
     login_username = ""
     authzid = ""
     microsoft_app_only = False
+    ews_auth: str = "ntlm"
+    ews_access_type: str = ""
 
     def __post_init__(self):
         self.act_as = str(self.act_as or "").strip()
@@ -170,7 +173,7 @@ class JobConfig:
         if (
             mail_source
             and mail_dest
-            and mail_source.type in MAIL_SOURCE_TYPES
+            and mail_source.type in MAIL_TWO_WAY_SOURCE_TYPES
             and mail_dest.type in MAIL_DEST_TYPES
         ):
             kinds.append("mail")
@@ -227,7 +230,7 @@ class JobConfig:
             if self.options.sync_interval_minutes <= 0:
                 errors.append("Two-way sync requires a sync interval greater than zero.")
             if mail["source"] and mail["dest"]:
-                if mail["source"].type not in MAIL_SOURCE_TYPES:
+                if mail["source"].type not in MAIL_TWO_WAY_SOURCE_TYPES:
                     errors.append("Two-way sync requires an IMAP or Gmail mail source.")
                 if mail["dest"].type not in MAIL_DEST_TYPES:
                     errors.append("Two-way sync requires an IMAP or JMAP mail destination.")
@@ -248,9 +251,10 @@ class JobConfig:
                 if ep.act_as and not ep.account_id:
                     if error := act_as_error(ep.act_as):
                         errors.append(f"{kind.capitalize()} {side}: {error}")
-                    errors.append(
-                        f"{kind.capitalize()} {side}: Act as mailbox needs a saved account with admin access."
-                    )
+                    if ep.type != "ews":
+                        errors.append(
+                            f"{kind.capitalize()} {side}: Act as mailbox needs a saved account with admin access."
+                        )
                 if ep.type not in allowed[kind][idx]:
                     errors.append(f"{kind} {side}: unsupported type {ep.type!r}.")
                     continue
@@ -275,6 +279,8 @@ class JobConfig:
                         errors.append(f"{label}: host is required.")
                     if ep.type in ("jmap", "carddav", "caldav") and not ep.url:
                         errors.append(f"{label}: URL is required.")
+                    if ep.type == "ews" and not ep.url:
+                        errors.append(f"{label}: EWS URL is required.")
                 if ep.type in ("file", "mbox") and not ep.files:
                     detail = (
                         "upload or pick at least one file"

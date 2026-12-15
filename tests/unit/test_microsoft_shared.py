@@ -369,7 +369,10 @@ def test_job_form_marks_delegated_microsoft_accounts_as_supporting_act_as(tmp_pa
         response = client.get("/jobs/new")
 
     assert response.status_code == 200
-    assert f'value="{account_id}" data-admin-mode="" data-act-as="1"' in response.text
+    assert (
+        f'value="{account_id}" data-account-type="microsoft" data-admin-mode="" data-act-as="1"'
+        in response.text
+    )
 
 
 def test_bulk_preview_accepts_delegated_microsoft_and_assigns_each_mailbox(tmp_path):

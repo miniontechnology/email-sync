@@ -10,14 +10,33 @@ from emailsync.providers import (
     PROVIDER_PRESETS,
 )
 
-ACCOUNT_CONNECTION_FIELDS = ("url", "host", "port", "security", "username", "insecure_tls")
-ADMIN_MODES = {"", "stalwart", "master", "authzid", "google", "microsoft"}
+ACCOUNT_CONNECTION_FIELDS = (
+    "url",
+    "host",
+    "port",
+    "security",
+    "username",
+    "insecure_tls",
+    "ews_auth",
+)
+ADMIN_MODES = {
+    "",
+    "stalwart",
+    "master",
+    "authzid",
+    "google",
+    "microsoft",
+    "ews_impersonation",
+    "ews_delegate",
+}
 ADMIN_ENDPOINT_TYPES = {
-    "stalwart": {"imap", "jmap", "carddav", "caldav"},
+    "stalwart": {"imap", "jmap", "carddav", "caldav", "ews"},
     "master": {"imap"},
     "authzid": {"imap"},
     "google": {"gmail", "imap", "carddav", "caldav"},
     "microsoft": {"imap", "graph"},
+    "ews_impersonation": {"ews"},
+    "ews_delegate": {"ews"},
 }
 
 
@@ -52,6 +71,8 @@ def check_account_compat(endpoint: Endpoint, account) -> str | None:
         return f"Account '{name}' has an unsupported admin access mode."
     if config.get("type") == "microsoft_app" and admin_mode != "microsoft":
         return f"Account '{name}' has an unsupported admin access mode."
+    if admin_mode in ("ews_impersonation", "ews_delegate") and config.get("type") != "ews":
+        return f"Account '{name}' has an unsupported admin access mode."
     if admin_mode == "google" and (
         config.get("type") != "google_workspace" or auth_method != "service_account"
     ):
@@ -67,6 +88,10 @@ def check_account_compat(endpoint: Endpoint, account) -> str | None:
             str(config.get("master_separator") or "*").strip() or "*",
         ):
             return error
+    if endpoint.type == "ews" and config.get("type") != "ews":
+        return f"Account '{name}' is not an EWS account."
+    if config.get("type") == "ews" and endpoint.type != "ews":
+        return f"Account '{name}' is an EWS account and can only be used for EWS."
     if admin_mode:
         if admin_mode in ("google", "microsoft"):
             if endpoint.type not in ADMIN_ENDPOINT_TYPES[admin_mode]:
@@ -93,7 +118,7 @@ def check_account_compat(endpoint: Endpoint, account) -> str | None:
             or any(not char.isprintable() or char.isspace() for char in separator)
         ):
             return f"Account '{name}' has an invalid master user separator."
-    elif endpoint.act_as and not supports_act_as(config, endpoint.type):
+    elif endpoint.act_as and endpoint.type != "ews" and not supports_act_as(config, endpoint.type):
         return "Act as mailbox needs a saved account with admin access."
     if preset:
         if endpoint.type not in preset["endpoints"]:
@@ -151,6 +176,8 @@ def resolve_endpoint(
     endpoint.login_username = ""
     endpoint.authzid = ""
     endpoint.microsoft_app_only = admin_mode == "microsoft"
+    endpoint.ews_auth = config.get("ews_auth", "ntlm")
+    endpoint.ews_access_type = ""
     if admin_mode in ("google", "microsoft"):
         endpoint_config = (
             GOOGLE_WORKSPACE_ENDPOINTS[endpoint.type]
@@ -180,6 +207,10 @@ def resolve_endpoint(
                 int(endpoint.account_id),
                 MICROSOFT_APP_SCOPES[endpoint.type],
             )
+    elif admin_mode in ("ews_impersonation", "ews_delegate"):
+        endpoint.username = str(config.get("username") or "")
+        endpoint.login_username = endpoint.username
+        endpoint.ews_access_type = "impersonation" if admin_mode == "ews_impersonation" else "delegate"
     elif admin_mode:
         admin = str(config.get("username") or "")
         if admin_mode == "stalwart":
