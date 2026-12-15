@@ -1,4 +1,5 @@
 {"@type":"upsert","object":"Domain","matchOn":["name"],"value":{"dom-a":{"name":"example.org"}}}
+{"@type":"upsert","object":"MtaInboundThrottle","matchOn":["description"],"value":{"sender-recipient-throttle":{"description":"Sender address to recipient throttle","enable":true,"key":{"senderDomain":true,"rcpt":true},"match":{"match":{},"else":"true"},"rate":{"count":1000000,"period":3600000}}}}
 {"@type":"upsert","object":"Account","matchOn":["name"],"value":{"alice":{"@type":"User","name":"alice","domainId":"#dom-a","credentials":{"0":{"@type":"Password","secret":"Vx7-quartz-Falcon-river"}}},"bob":{"@type":"User","name":"bob","domainId":"#dom-a","credentials":{"0":{"@type":"Password","secret":"V7q!M3p9X2rL8sK4"}}}}}
 {"@type":"update","object":"Exchange","value":{"enable":true}}
 {"@type":"update","object":"Http","value":{"rateLimitAuthenticated":{"count":1000000,"period":60000},"rateLimitAnonymous":{"count":1000000,"period":60000}}}
