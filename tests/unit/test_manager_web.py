@@ -537,6 +537,44 @@ def test_bulk_graph_settings_endpoints_use_mailboxes_for_app_only_accounts(tmp_p
     assert destination.act_as == "bob@example.test"
 
 
+def test_bulk_graph_settings_rejects_delegated_accounts(tmp_path):
+    settings, store, manager = make_manager(tmp_path)
+    manager._schedule_once = lambda: None
+    account_id = store.create_account(
+        "Microsoft",
+        {
+            "type": "microsoft",
+            "auth_method": "oauth",
+            "issuer_url": "https://login.microsoftonline.com/common/v2.0",
+            "client_id": "test-client",
+            "scopes": "openid email offline_access",
+        },
+        manager.secretbox.encrypt({"token": "saved-token"}),
+    )
+    form = {
+        "name": "Microsoft settings",
+        "users": "alice@example.test -> bob@example.test",
+        "settings_source_type": "graph_settings",
+        "settings_source_account_id": str(account_id),
+        "settings_dest_type": "graph_settings",
+        "settings_dest_account_id": str(account_id),
+        "settings_options_present": "1",
+        "settings_filters": "on",
+        "settings_vacation": "on",
+        "settings_signatures": "on",
+    }
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        response = client.post("/jobs/bulk", data=form)
+
+    assert response.status_code == 422
+    assert (
+        "Bulk create: Microsoft 365 settings need an app-only account "
+        "(each row is a different mailbox)." in response.text
+    )
+    assert store.list_jobs() == []
+
+
 def test_two_way_option_validation_and_edit_values(tmp_path):
     config = mail_config()
     config.options.two_way = True

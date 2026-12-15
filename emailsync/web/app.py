@@ -997,12 +997,13 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                         add_error(f"Bulk create: {kind} source cannot use file/mbox endpoints.")
                     account = accounts.get(int(endpoint.account_id)) if endpoint.account_id else None
                     account_config = (account or {}).get("config", {})
-                    delegated_graph_settings = (
-                        kind == "settings"
-                        and endpoint.type == "graph_settings"
-                        and account_config.get("type") == "microsoft"
-                    )
-                    if not delegated_graph_settings and not supports_act_as(account_config, endpoint.type):
+                    if kind == "settings" and endpoint.type == "graph_settings":
+                        if account_config.get("type") != "microsoft_app":
+                            add_error(
+                                "Bulk create: Microsoft 365 settings need an app-only account "
+                                "(each row is a different mailbox)."
+                            )
+                    elif not supports_act_as(account_config, endpoint.type):
                         add_error(
                             f"Bulk create: {kind} {side} must use a saved account with admin access "
                             "or a Microsoft 365 account (shared mailboxes)."
@@ -1028,14 +1029,7 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                             continue
                         account = accounts.get(int(endpoint.account_id)) if endpoint.account_id else None
                         account_config = (account or {}).get("config", {})
-                        delegated_graph_settings = (
-                            _kind == "settings"
-                            and endpoint.type == "graph_settings"
-                            and account_config.get("type") == "microsoft"
-                        )
-                        endpoint.act_as = (
-                            "" if delegated_graph_settings else source if side == "source" else destination
-                        )
+                        endpoint.act_as = source if side == "source" else destination
                         mode = account_config.get("admin_mode", "")
                         if supports_act_as(account_config, endpoint.type):
                             separator = str(account_config.get("master_separator") or "*").strip() or "*"
