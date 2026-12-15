@@ -218,9 +218,13 @@ class JmapClient:
         return capability in self.session.get("capabilities", {})
 
     def sieve_extensions(self) -> list[str]:
-        account_capabilities = self.session.get("accountCapabilities", {}).get(self.account_id, {})
+        account_id = self._account_for(SIEVE)
+        account_capabilities = self.session.get("accountCapabilities", {}).get(account_id, {})
         sieve = account_capabilities.get(SIEVE, {})
-        extensions = sieve.get("sieveExtensions", [])
+        if "sieveExtensions" in sieve:
+            extensions = sieve["sieveExtensions"]
+        else:
+            extensions = self.session.get("capabilities", {}).get(SIEVE, {}).get("sieveExtensions", [])
         if not isinstance(extensions, list):
             return []
         return [str(extension) for extension in extensions if isinstance(extension, str)]
