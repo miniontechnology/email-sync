@@ -31,7 +31,7 @@ Roughly in priority order; open an issue/PR to reprioritise.
 - Sieve filters, JMAP vacation responses, and signatures — done for ManageSieve/JMAP endpoints.
 - Gmail account settings and cross-format filter translation — done.
 - Microsoft 365 Graph account settings — done.
-- Exchange EWS account settings — pending.
+- Exchange EWS account settings — done.
 
 ## Sync behaviour
 - **Two-way sync** — done.

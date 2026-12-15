@@ -8,10 +8,13 @@ import pytest
 from imapclient import IMAPClient
 
 from emailsync import db
+from emailsync.connectors.ews import call_ews, make_ews_account, release_ews_account
 from emailsync.connectors.imap import ssl_context
-from emailsync.connectors.jmap import CORE, MAIL, SIEVE, JmapClient
+from emailsync.connectors.jmap import CORE, MAIL, SIEVE, VACATIONRESPONSE, JmapClient
 from emailsync.jobs.control import RunControl
+from emailsync.mail.ews_folders import walk_ews_folders
 from emailsync.options import Endpoint, JobConfig, Options
+from emailsync.settings.ews import EwsSettingsClient
 from emailsync.settings.managesieve import ManageSieveClient
 from emailsync.settings.model import SieveScript
 from emailsync.settings.pipeline import SettingsMigration
@@ -31,6 +34,7 @@ STALWART_ALICE = "alice@example.org"
 STALWART_ALICE_PASSWORD = "Vx7-quartz-Falcon-river"
 STALWART_BOB = "bob@example.org"
 STALWART_BOB_PASSWORD = "V7q!M3p9X2rL8sK4"
+STALWART_EWS_URL = f"{STALWART_URL}/EWS/Exchange.asmx"
 
 
 def _jmap_endpoint(username, password):
@@ -51,6 +55,48 @@ def _managesieve_endpoint(username, password):
         username=username,
         password=password,
     )
+
+
+def _ews_settings_endpoint(username, password):
+    return Endpoint(
+        "ews_settings",
+        url=STALWART_EWS_URL,
+        username=username,
+        password=password,
+        ews_auth="basic",
+    )
+
+
+def _read_ews_rules(endpoint):
+    account = make_ews_account(endpoint)
+    try:
+        return list(account.rules)
+    finally:
+        release_ews_account(account)
+
+
+def _delete_ews_rules(endpoint, rule_ids):
+    if not rule_ids:
+        return
+    account = make_ews_account(endpoint)
+    try:
+        for rule in account.rules:
+            if str(rule.id) in rule_ids:
+                account.delete_rule(rule)
+    finally:
+        release_ews_account(account)
+
+
+def _delete_ews_folders(endpoint, folder_names):
+    if not folder_names:
+        return
+    account = make_ews_account(endpoint)
+    try:
+        for entry in reversed(walk_ews_folders(account)):
+            if entry.name in folder_names:
+                call_ews(entry.folder.delete)
+    finally:
+        release_ews_account(account)
 
 
 def _bob_imap():
@@ -862,3 +908,407 @@ def test_graph_rules_translate_to_active_sieve_and_deliver_to_stalwart(tmp_path)
         if cleanup_subjects or created_folders:
             _cleanup_delivery_messages(cleanup_subjects, created_folders)
         _cleanup_new_scripts(destination_jmap, before)
+
+
+def test_managesieve_rules_copy_to_ews_and_rerun_is_idempotent(tmp_path, request):
+    marker = uuid4().hex
+    source = _managesieve_endpoint(STALWART_ALICE, STALWART_ALICE_PASSWORD)
+    source_jmap = _jmap_endpoint(STALWART_ALICE, STALWART_ALICE_PASSWORD)
+    destination = _ews_settings_endpoint(STALWART_BOB, STALWART_BOB_PASSWORD)
+    before = _sieve_snapshot(source_jmap)
+    script_name = f"email-sync EWS settings source {marker}"
+    created_rule_ids = set()
+    request.addfinalizer(lambda: _cleanup_new_scripts(source_jmap, before, {script_name}))
+    request.addfinalizer(lambda: _delete_ews_rules(destination, created_rule_ids))
+
+    client = ManageSieveClient(source).connect()
+    try:
+        client.put_script(
+            script_name,
+            f'require ["imap4flags"]; if header :contains "subject" "{marker}" {{ addflag "\\\\Seen"; }}',
+        )
+        client.set_active(script_name)
+    finally:
+        client.close()
+
+    store, job_id, config = _settings_job(
+        tmp_path,
+        "ManageSieve rules to Exchange",
+        source,
+        destination,
+        Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+
+    first = _run_settings(store, job_id, config)
+    assert first.status == "completed", [
+        event["message"] for event in store.get_events(job_id) if event["level"] == "error"
+    ]
+    copied_rules = _read_ews_rules(destination)
+    matching = [
+        rule
+        for rule in copied_rules
+        if marker in (getattr(rule.conditions, "contains_subject_strings", None) or [])
+    ]
+    assert len(matching) == 1
+    assert matching[0].actions.mark_as_read is True
+    created_rule_ids.add(str(matching[0].id))
+
+    second = _run_settings(store, job_id, config)
+    assert second.status == "completed", second.error
+    assert _settings_task(store, job_id)["already"] == 1
+    assert _settings_task(store, job_id)["copied"] == 0
+    assert len(_read_ews_rules(destination)) == len(copied_rules)
+
+
+def test_ews_rules_copy_to_managesieve_and_deliver_to_stalwart(tmp_path, request):
+    marker = uuid4().hex
+    source = _ews_settings_endpoint(STALWART_ALICE, STALWART_ALICE_PASSWORD)
+    destination = _managesieve_endpoint(STALWART_BOB, STALWART_BOB_PASSWORD)
+    destination_jmap = _jmap_endpoint(STALWART_BOB, STALWART_BOB_PASSWORD)
+    before = _sieve_snapshot(destination_jmap)
+    created_rule_ids = set()
+    created_folders = []
+    cleanup_subjects = []
+    source_folder_names = set()
+    request.addfinalizer(lambda: _cleanup_new_scripts(destination_jmap, before))
+    request.addfinalizer(lambda: _delete_ews_folders(source, source_folder_names))
+    request.addfinalizer(lambda: _delete_ews_rules(source, created_rule_ids))
+    request.addfinalizer(
+        lambda: (
+            _cleanup_delivery_messages(cleanup_subjects, created_folders)
+            if cleanup_subjects or created_folders
+            else None
+        )
+    )
+    _disable_active_script(destination_jmap, before)
+
+    subject_by_case = {
+        case: f"Email Sync Exchange {marker} {uuid4().hex} {case}"
+        for case in ("stop", "move", "copy", "copy-and-move", "trash", "read", "no-match")
+    }
+    client = EwsSettingsClient(source).connect()
+    try:
+        folder_names = {
+            "move": f"Email Sync {marker} Move",
+            "copy": f"Email Sync {marker} Copy",
+            "move_copy": f"Email Sync {marker} Move Copy",
+            "copy_too": f"Email Sync {marker} Copy Too",
+            "suppressed": f"Email Sync {marker} Suppressed",
+        }
+        source_folder_names.update(folder_names.values())
+        move_folder_id = client.ensure_folder(folder_names["move"])
+        copy_folder_id = client.ensure_folder(folder_names["copy"])
+        move_copy_folder_id = client.ensure_folder(folder_names["move_copy"])
+        copy_too_folder_id = client.ensure_folder(folder_names["copy_too"])
+        suppressed_folder_id = client.ensure_folder(folder_names["suppressed"])
+        rule_bodies = [
+            {
+                "displayName": f"Email Sync EWS {marker} {name}",
+                "sequence": sequence,
+                "isEnabled": True,
+                "conditions": {"subjectContains": [subject_by_case[case]]},
+                "actions": actions,
+            }
+            for sequence, name, case, actions in (
+                (
+                    1,
+                    "Stop",
+                    "stop",
+                    {"markAsRead": True, "stopProcessingRules": True},
+                ),
+                (
+                    2,
+                    "After stop",
+                    "stop",
+                    {"moveToFolder": suppressed_folder_id},
+                ),
+                (3, "Move", "move", {"moveToFolder": move_folder_id}),
+                (4, "Copy", "copy", {"copyToFolder": copy_folder_id}),
+                (
+                    5,
+                    "Copy and move",
+                    "copy-and-move",
+                    {
+                        "moveToFolder": move_copy_folder_id,
+                        "copyToFolder": copy_too_folder_id,
+                    },
+                ),
+                (6, "Trash", "trash", {"delete": True}),
+                (7, "Read", "read", {"markAsRead": True}),
+            )
+        ]
+        for body in rule_bodies:
+            created_rule_ids.add(client.create_rule(body)["id"])
+    finally:
+        client.close()
+
+    mailbox_client = JmapClient(destination_jmap).connect(MAIL)
+    try:
+        mailboxes = mailbox_client.mailboxes()
+    finally:
+        mailbox_client.close()
+    archive = next((box for box in mailboxes if box.get("role") == "archive"), None)
+    trash = next((box for box in mailboxes if box.get("role") == "trash"), None)
+    archive_name = archive["name"] if archive else "Archive"
+    trash_name = trash["name"] if trash else "Trash"
+    destination_folders = {
+        f"Email Sync {marker} Move",
+        f"Email Sync {marker} Copy",
+        f"Email Sync {marker} Move Copy",
+        f"Email Sync {marker} Copy Too",
+        f"Email Sync {marker} Suppressed",
+    }
+    imap = _bob_imap()
+    try:
+        existing_folders = _imap_folder_names(imap)
+        for folder in destination_folders | {archive_name, trash_name}:
+            if folder not in existing_folders:
+                imap.create_folder(folder)
+                created_folders.append(folder)
+    finally:
+        imap.logout()
+
+    store, job_id, config = _settings_job(
+        tmp_path,
+        "Exchange rules to ManageSieve",
+        source,
+        destination,
+        Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+    result = _run_settings(store, job_id, config)
+    assert result.status == "completed", [
+        event["message"] for event in store.get_events(job_id) if event["level"] == "error"
+    ]
+    expected = {
+        "stop": ({"INBOX"}, {"\\Seen"}),
+        "move": ({f"Email Sync {marker} Move"}, set()),
+        "copy": ({f"Email Sync {marker} Copy", "INBOX"}, set()),
+        "copy-and-move": (
+            {f"Email Sync {marker} Move Copy", f"Email Sync {marker} Copy Too"},
+            set(),
+        ),
+        "trash": ({trash_name}, set()),
+        "read": ({"INBOX"}, {"\\Seen"}),
+        "no-match": ({"INBOX"}, set()),
+    }
+    try:
+        with smtplib.SMTP_SSL(
+            "127.0.0.1",
+            10465,
+            timeout=15,
+            context=ssl_context(True),
+        ) as smtp:
+            smtp.ehlo()
+            smtp.login(STALWART_ALICE, STALWART_ALICE_PASSWORD)
+            for case, subject in subject_by_case.items():
+                cleanup_subjects.append(subject)
+                message = EmailMessage()
+                message["From"] = STALWART_ALICE
+                message["To"] = STALWART_BOB
+                message["Subject"] = subject
+                message["Message-ID"] = f"<email-sync-ews-delivery-{marker}-{case}@example.org>"
+                message["X-Email-Sync-Delivery-Test"] = marker
+                message.set_content(f"Exchange rules delivery test: {case}")
+                smtp.send_message(message)
+
+        imap = _bob_imap()
+        try:
+            folders = _imap_folder_names(imap)
+            for case, subject in subject_by_case.items():
+                expected_folders, expected_flags = expected[case]
+                deadline = time.monotonic() + 15
+                placements = set()
+                flags = set()
+                while time.monotonic() < deadline:
+                    placements, flags = _delivery_message_state(imap, folders, subject)
+                    if placements:
+                        break
+                    time.sleep(0.2)
+                assert placements == expected_folders, (
+                    f"{case} landed in {placements!r}; expected {expected_folders!r}"
+                )
+                assert expected_flags <= flags, f"{case} flags were {flags!r}"
+        finally:
+            imap.logout()
+    finally:
+        if cleanup_subjects or created_folders:
+            _cleanup_delivery_messages(cleanup_subjects, created_folders)
+            cleanup_subjects.clear()
+            created_folders.clear()
+
+
+def test_stalwart_ews_rules_apply_to_delivery_when_supported(tmp_path, request):
+    marker = uuid4().hex
+    subject = f"Email Sync EWS delivery probe {marker}"
+    endpoint = _ews_settings_endpoint(STALWART_BOB, STALWART_BOB_PASSWORD)
+    destination_jmap = _jmap_endpoint(STALWART_BOB, STALWART_BOB_PASSWORD)
+    before = _sieve_snapshot(destination_jmap)
+    request.addfinalizer(lambda: _cleanup_new_scripts(destination_jmap, before))
+    _disable_active_script(destination_jmap, before)
+    client = EwsSettingsClient(endpoint).connect()
+    try:
+        rule = client.create_rule(
+            {
+                "displayName": f"Email Sync EWS delivery probe {marker}",
+                "sequence": 1,
+                "isEnabled": True,
+                "conditions": {"subjectContains": [subject]},
+                "actions": {"markAsRead": True},
+            }
+        )
+    finally:
+        client.close()
+    request.addfinalizer(lambda: _delete_ews_rules(endpoint, {rule["id"]}))
+    request.addfinalizer(lambda: _cleanup_delivery_messages([subject], []))
+
+    with smtplib.SMTP_SSL(
+        "127.0.0.1",
+        10465,
+        timeout=15,
+        context=ssl_context(True),
+    ) as smtp:
+        smtp.ehlo()
+        smtp.login(STALWART_ALICE, STALWART_ALICE_PASSWORD)
+        message = EmailMessage()
+        message["From"] = STALWART_ALICE
+        message["To"] = STALWART_BOB
+        message["Subject"] = subject
+        message["Message-ID"] = f"<email-sync-ews-probe-{marker}@example.org>"
+        message["X-Email-Sync-Delivery-Test"] = marker
+        message.set_content("EWS rule delivery probe")
+        smtp.send_message(message)
+
+    imap = _bob_imap()
+    try:
+        deadline = time.monotonic() + 15
+        placements = set()
+        flags = set()
+        while time.monotonic() < deadline:
+            placements, flags = _delivery_message_state(imap, {"INBOX"}, subject)
+            if placements:
+                break
+            time.sleep(0.2)
+        assert placements == {"INBOX"}, f"EWS delivery probe landed in {placements!r}"
+    finally:
+        imap.logout()
+
+    if "\\Seen" not in flags:
+        pytest.skip("Stalwart stores EWS rules but did not apply them to delivered messages.")
+
+
+def test_stalwart_ews_oof_migrates_in_both_directions_when_setting_is_supported(tmp_path, request):
+    ews_alice = _ews_settings_endpoint(STALWART_ALICE, STALWART_ALICE_PASSWORD)
+    ews_bob = _ews_settings_endpoint(STALWART_BOB, STALWART_BOB_PASSWORD)
+    jmap_alice = _jmap_endpoint(STALWART_ALICE, STALWART_ALICE_PASSWORD)
+    jmap_bob = _jmap_endpoint(STALWART_BOB, STALWART_BOB_PASSWORD)
+
+    def read_ews(endpoint):
+        client = EwsSettingsClient(endpoint).connect()
+        try:
+            return client.automatic_replies()
+        finally:
+            client.close()
+
+    def restore_ews(endpoint, setting):
+        client = EwsSettingsClient(endpoint).connect()
+        try:
+            client.set_automatic_replies(setting)
+        finally:
+            client.close()
+
+    def read_jmap(endpoint):
+        client = JmapClient(endpoint).connect(VACATIONRESPONSE)
+        try:
+            return client.vacation_response()
+        finally:
+            client.close()
+
+    def restore_jmap(endpoint, setting):
+        client = JmapClient(endpoint).connect(VACATIONRESPONSE)
+        try:
+            client.set_vacation_response(setting)
+        finally:
+            client.close()
+
+    ews_alice_before = read_ews(ews_alice)
+    ews_bob_before = read_ews(ews_bob)
+    jmap_alice_before = read_jmap(jmap_alice)
+    jmap_bob_before = read_jmap(jmap_bob)
+    probe_message = f"Exchange reply {uuid4().hex}"
+    probe = {
+        "status": "alwaysEnabled",
+        "externalAudience": "all",
+        "internalReplyMessage": probe_message,
+        "externalReplyMessage": probe_message,
+    }
+    try:
+        restore_ews(ews_alice, probe)
+    except Exception as exc:
+        try:
+            restore_ews(ews_alice, ews_alice_before)
+        except Exception:
+            pass
+        if type(exc).__name__ in {
+            "ErrorInvalidOperation",
+            "ErrorInvalidProperty",
+            "ErrorNotImplemented",
+            "ErrorUnsupported",
+        } or any(
+            marker in str(exc).casefold()
+            for marker in (
+                "not supported",
+                "unsupported",
+                "not implemented",
+                "invalid operation",
+                "501",
+            )
+        ):
+            pytest.skip(f"Stalwart EWS does not support setting OOF: {exc}")
+        raise
+
+    request.addfinalizer(lambda: restore_ews(ews_alice, ews_alice_before))
+    request.addfinalizer(lambda: restore_ews(ews_bob, ews_bob_before))
+    request.addfinalizer(lambda: restore_jmap(jmap_alice, jmap_alice_before))
+    request.addfinalizer(lambda: restore_jmap(jmap_bob, jmap_bob_before))
+
+    stored = read_ews(ews_alice)
+    assert stored["status"] == "alwaysEnabled"
+    assert stored["internalReplyMessage"] == probe["internalReplyMessage"]
+    assert stored["externalReplyMessage"] == probe["externalReplyMessage"]
+
+    sieve_before = _sieve_snapshot(jmap_bob)
+    request.addfinalizer(lambda: _cleanup_new_scripts(jmap_bob, sieve_before))
+    _disable_active_script(jmap_bob, sieve_before)
+
+    to_jmap_dir = tmp_path / "ews-to-jmap"
+    to_jmap_dir.mkdir()
+    store, job_id, config = _settings_job(
+        to_jmap_dir,
+        "Exchange OOF to JMAP",
+        ews_alice,
+        jmap_bob,
+        Options(verify=False, settings_filters=False, settings_signatures=False),
+    )
+    result = _run_settings(store, job_id, config)
+    assert result.status == "completed", result.error
+    copied_jmap = read_jmap(jmap_bob)
+    assert copied_jmap["isEnabled"] is True
+    assert copied_jmap["htmlBody"] == probe["externalReplyMessage"]
+
+    jmap_source_body = f"JMAP Exchange OOF body {uuid4().hex}"
+    _set_vacation(jmap_alice, "JMAP OOF", jmap_source_body)
+    to_ews_dir = tmp_path / "jmap-to-ews"
+    to_ews_dir.mkdir()
+    store, job_id, config = _settings_job(
+        to_ews_dir,
+        "JMAP OOF to Exchange",
+        jmap_alice,
+        ews_bob,
+        Options(verify=False, settings_filters=False, settings_signatures=False),
+    )
+    result = _run_settings(store, job_id, config)
+    assert result.status == "completed", result.error
+    copied_ews = read_ews(ews_bob)
+    assert copied_ews["status"] == "alwaysEnabled"
+    assert jmap_source_body in copied_ews["internalReplyMessage"]
+    assert jmap_source_body in copied_ews["externalReplyMessage"]

@@ -395,6 +395,81 @@ def test_graph_settings_endpoint_is_preserved_by_edit_form(tmp_path):
     assert source.url == ""
 
 
+def test_ews_settings_endpoint_is_preserved_by_edit_form(tmp_path):
+    settings, store, manager = make_manager(tmp_path)
+    ews_id = store.create_account(
+        "Exchange account",
+        {
+            "type": "ews",
+            "auth_method": "password",
+            "url": "https://exchange.example.test/EWS/Exchange.asmx",
+            "username": "alice@example.test",
+            "ews_auth": "basic",
+        },
+        manager.secretbox.encrypt({"password": "ews-password"}),
+    )
+    other_id = store.create_account(
+        "Microsoft account",
+        {
+            "type": "microsoft",
+            "auth_method": "oauth",
+            "issuer_url": "https://login.microsoftonline.com/common/v2.0",
+            "client_id": "test-client",
+            "scopes": "openid email offline_access",
+        },
+        manager.secretbox.encrypt({"token": "saved-token"}),
+    )
+    job_id = manager.create_job(
+        JobConfig(
+            "Exchange settings",
+            {
+                "settings": {
+                    "source": Endpoint("ews_settings", account_id=ews_id),
+                    "dest": Endpoint("ews_settings", account_id=ews_id),
+                }
+            },
+            Options(),
+        )
+    )
+    store.update_job(job_id, status="completed")
+    form = {
+        "name": "Exchange settings",
+        "settings_source_type": "ews_settings",
+        "settings_source_account_id": str(ews_id),
+        "settings_source_host": "ignored.example.test",
+        "settings_source_port": "14190",
+        "settings_source_username": "ignored-user",
+        "settings_source_password": "ignored-password",
+        "settings_source_url": "https://ignored.example.test",
+        "settings_dest_type": "ews_settings",
+        "settings_dest_account_id": str(ews_id),
+        "settings_options_present": "1",
+        "settings_filters": "on",
+        "settings_vacation": "on",
+        "settings_signatures": "on",
+    }
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        edit_page = client.get(f"/jobs/{job_id}/edit")
+        response = client.post(f"/jobs/{job_id}/edit", data=form, follow_redirects=False)
+
+    assert '<option value="ews_settings" selected>' in edit_page.text
+    source_picker = edit_page.text.split('name="settings_source_account_id"', 1)[1].split("</select>", 1)[0]
+    assert f'value="{ews_id}"' in source_picker
+    assert f'value="{other_id}"' not in source_picker
+    assert "Select a saved EWS account" in source_picker
+    assert response.status_code == 303
+    saved = manager._load_config(store.get_job(job_id), resolve=False)
+    source = saved.endpoints["settings"]["source"]
+    assert source.type == "ews_settings"
+    assert source.account_id == ews_id
+    assert source.host == ""
+    assert source.port == 0
+    assert source.username == ""
+    assert source.password == ""
+    assert source.url == ""
+
+
 def test_bulk_settings_endpoints_apply_mailbox_substitution(tmp_path):
     settings, store, manager = make_manager(tmp_path)
     manager._schedule_once = lambda: None
@@ -533,6 +608,53 @@ def test_bulk_graph_settings_endpoints_use_mailboxes_for_app_only_accounts(tmp_p
     assert source.account_id == account_id
     assert source.act_as == "alice@example.test"
     assert destination.type == "graph_settings"
+    assert destination.account_id == account_id
+    assert destination.act_as == "bob@example.test"
+
+
+def test_bulk_ews_settings_endpoints_use_mailboxes_for_saved_ews_admin(tmp_path):
+    settings, store, manager = make_manager(tmp_path)
+    manager._schedule_once = lambda: None
+    account_id = store.create_account(
+        "EWS admin",
+        {
+            "type": "ews",
+            "auth_method": "password",
+            "admin_mode": "ews_impersonation",
+            "url": "https://exchange.example.test/EWS/Exchange.asmx",
+            "username": "admin@example.test",
+            "ews_auth": "basic",
+        },
+        manager.secretbox.encrypt({"password": "ews-password"}),
+    )
+    form = {
+        "name": "Exchange settings",
+        "users": "alice@example.test -> bob@example.test",
+        "settings_source_type": "ews_settings",
+        "settings_source_account_id": str(account_id),
+        "settings_dest_type": "ews_settings",
+        "settings_dest_account_id": str(account_id),
+        "settings_options_present": "1",
+        "settings_filters": "on",
+        "settings_vacation": "on",
+        "settings_signatures": "on",
+    }
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        preview = client.post("/jobs/bulk", data=form)
+        created = client.post("/jobs/bulk", data={**form, "confirm": "1"}, follow_redirects=False)
+
+    assert preview.status_code == 200
+    assert created.status_code == 303
+    batch = created.headers["location"].rsplit("/", 1)[1]
+    [job] = [job for job in store.list_jobs() if job["config"]["options"]["bulk_batch"] == batch]
+    config = JobConfig.from_dict(job["config"])
+    source = config.endpoints["settings"]["source"]
+    destination = config.endpoints["settings"]["dest"]
+    assert source.type == "ews_settings"
+    assert source.account_id == account_id
+    assert source.act_as == "alice@example.test"
+    assert destination.type == "ews_settings"
     assert destination.account_id == account_id
     assert destination.act_as == "bob@example.test"
 
@@ -1536,6 +1658,65 @@ def test_api_test_graph_settings_requires_saved_account(tmp_path):
 
     assert response.status_code == 400
     assert response.json()["detail"] == "Microsoft 365 settings require a saved Microsoft account."
+
+
+def test_api_test_ews_settings_reports_rule_count(tmp_path, monkeypatch):
+    calls = []
+
+    class FakeEwsSettingsClient:
+        def __init__(self, endpoint):
+            self.endpoint = endpoint
+
+        def connect(self):
+            calls.append(("connect", self.endpoint.account_id))
+
+        def rules(self):
+            calls.append(("rules",))
+            return [{}]
+
+        def close(self):
+            calls.append(("close",))
+
+    monkeypatch.setattr("emailsync.web.app.EwsSettingsClient", FakeEwsSettingsClient)
+    monkeypatch.setattr(
+        "emailsync.web.app.resolve_endpoint",
+        lambda endpoint, *_args, **_kwargs: endpoint,
+    )
+    settings, store, manager = make_manager(tmp_path)
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        response = client.post(
+            "/api/test",
+            json={
+                "kind": "settings",
+                "side": "source",
+                "endpoint": {"type": "ews_settings", "account_id": 42},
+            },
+        )
+
+    assert response.json() == {
+        "ok": True,
+        "detail": "Connection successful; found 1 Exchange inbox rule(s).",
+        "folders": [],
+    }
+    assert calls == [("connect", 42), ("rules",), ("close",)]
+
+
+def test_api_test_ews_settings_requires_saved_account(tmp_path):
+    settings, store, manager = make_manager(tmp_path)
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        response = client.post(
+            "/api/test",
+            json={
+                "kind": "settings",
+                "side": "source",
+                "endpoint": {"type": "ews_settings"},
+            },
+        )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Exchange settings require a saved EWS account."
 
 
 def test_api_test_lists_jmap_dav_destination_collections(tmp_path, monkeypatch):

@@ -375,9 +375,9 @@ only the batch jobs that completed successfully without errors.
 
 ## Account settings
 
-Account settings migrations support Gmail API, Microsoft 365 (Graph), ManageSieve, and JMAP
-endpoints. Gmail filters copy directly between Gmail accounts; between Gmail, Sieve, and Microsoft
-365, supported filters are translated rather than copied verbatim. Gmail criteria include `from`,
+Account settings migrations support Gmail API, Microsoft 365 (Graph), Exchange (EWS), ManageSieve,
+and JMAP endpoints. Gmail filters copy directly between Gmail accounts; between Gmail, Sieve, and
+Microsoft 365 or Exchange, supported filters are translated rather than copied verbatim. Gmail criteria include `from`,
 `to` (which also matches Cc), `cc`-only, `subject`, `list`, body phrases, attachment and size tests,
 quoted phrases, negation, and OR groups. Sieve translation supports `header`/`address` contains
 tests (and exact address tests), `list-id`, body contains, size, `allof`, `anyof`, and `not`.
@@ -399,7 +399,8 @@ fileinto and copies any remaining labels, while archive-only rules are skipped. 
 generated archive logic is not translated back into rules because Sieve `set` actions remain
 unsupported. ManageSieve and JMAP copy scripts and vacation responses, while signatures can only
 be written to existing JMAP identities; unmatched identities are skipped rather than created.
-ManageSieve cannot store signatures, and Microsoft 365 has no signatures API.
+ManageSieve cannot store signatures, and Microsoft 365 and Exchange do not expose a supported
+signatures API.
 
 Stalwart exposes its generated vacation script as `managed`. When a JMAP source advertises
 VacationResponse support, Email Sync skips that generated script and copies the vacation response
@@ -442,6 +443,16 @@ OAuth accounts must sign in again on the account page to grant `MailboxSettings.
 `Mail.ReadWrite`. App-only accounts need both application permissions and admin consent.
 Delegated access can only reach the signed-in mailbox because Graph has no delegated permission
 for another mailbox's settings; use an app-only account with Act as for shared mailboxes.
+
+Exchange (EWS) settings reuse the Outlook rule translation and copy rules directly between
+Microsoft 365 and Exchange, preserving predicates and actions both services can store. Exchange-only
+conditions are retained when copying to Exchange but skipped when the destination is Microsoft 365.
+EWS size bounds are reported in bytes by Exchange and converted to Graph's kilobytes; fractional
+kilobyte bounds cannot be written to Microsoft 365 or translated to neutral rules. EWS automatic
+replies map to the same Graph-shaped setting, including scheduled dates and the internal/external
+messages. EWS signatures are skipped because no supported API exposes them. For a target mailbox,
+the EWS account's impersonation or delegate access must permit managing that mailbox's inbox rules
+and automatic replies (OOF).
 
 ## Resume and duplicate handling
 
