@@ -511,6 +511,7 @@ def _folder_account():
     junk = FakeFolder("junk-id", "Junk Email", root)
     archive = FakeFolder("archive-id", "Archive", root)
     projects = FakeFolder("projects-id", "Projects", root)
+    FakeFolder("project-archive-id", "Archive", projects)
     FakeFolder("project-sub-id", "Sub", projects)
     FakeFolder("receipts-id", "Receipts", inbox)
     account = FakeAccount(msg_folder_root=root)
@@ -535,8 +536,11 @@ def test_folders_reuse_ews_walker_and_ensure_nested_folders(monkeypatch):
     assert ids_to_paths["trash-id"] == "@trash"
     assert ids_to_paths["junk-id"] == "@junk"
     assert ids_to_paths["archive-id"] == "@archive"
+    assert ids_to_paths["project-archive-id"] == "Projects/Archive"
     assert ids_to_paths["inbox"] == "@inbox"
     assert paths_to_ids["projects/sub"] == "project-sub-id"
+    assert paths_to_ids["@archive"] == "archive-id"
+    assert paths_to_ids["projects/archive"] == "project-archive-id"
 
     new_project_folder_id = client.ensure_folder("Projects/Sub/New")
     new_inbox_folder_id = client.ensure_folder("INBOX/Receipts/2025")

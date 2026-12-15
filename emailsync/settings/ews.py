@@ -575,8 +575,9 @@ class EwsSettingsClient:
                 continue
             folders_by_id[folder_id] = entry
             role = entry.role
-            path = f"@{role}" if role in ("inbox", "trash", "junk", "archive") else entry.name
-            if role in ("inbox", "trash", "junk", "archive"):
+            distinguished_role = entry.distinguished and role in ("inbox", "trash", "junk", "archive")
+            path = f"@{role}" if distinguished_role else entry.name
+            if distinguished_role:
                 role_ids[role] = folder_id
             if path:
                 ids_to_paths[folder_id] = path
