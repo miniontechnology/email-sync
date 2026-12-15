@@ -15,6 +15,7 @@ dependencies = [
     "icalendar>=6.1.0,<7",
     "Pillow>=13,<14",
     "exchangelib>=5.6,<6",
+    "sievelib>=1.6,<2",
 ]
 
 [project.optional-dependencies]
