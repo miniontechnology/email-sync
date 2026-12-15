@@ -591,15 +591,26 @@ class EwsSettingsClient:
         paths_to_ids = {}
         role_ids = {}
         folders_by_id = {}
+        has_distinguished_archive = any(entry.distinguished and entry.role == "archive" for entry in entries)
+        top_level_archive = (
+            next(
+                (entry for entry in entries if entry.role == "archive" and "/" not in entry.name),
+                None,
+            )
+            if not has_distinguished_archive
+            else None
+        )
         for entry in entries:
             folder_id = str(getattr(entry.folder, "id", "") or "")
             if not folder_id:
                 continue
             folders_by_id[folder_id] = entry
             role = entry.role
-            distinguished_role = entry.distinguished and role in ("inbox", "trash", "junk", "archive")
-            path = f"@{role}" if distinguished_role else entry.name
-            if distinguished_role:
+            special_role = (entry.distinguished and role in ("inbox", "trash", "junk", "archive")) or (
+                entry is top_level_archive
+            )
+            path = f"@{role}" if special_role else entry.name
+            if special_role:
                 role_ids[role] = folder_id
             if path:
                 ids_to_paths[folder_id] = path

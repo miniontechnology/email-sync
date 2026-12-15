@@ -630,12 +630,14 @@ class FakeMessages:
         return folder
 
 
-def _folder_account():
+def _folder_account(*, distinguished_archive=True, extra_top_level_archive=False):
     root = FakeFolder("root", "Root")
     inbox = FakeFolder("inbox-id", "Inbox", root)
     trash = FakeFolder("trash-id", "Deleted Items", root)
     junk = FakeFolder("junk-id", "Junk Email", root)
     archive = FakeFolder("archive-id", "Archive", root)
+    if extra_top_level_archive:
+        FakeFolder("custom-archive-id", "Archive", root)
     projects = FakeFolder("projects-id", "Projects", root)
     FakeFolder("project-archive-id", "Archive", projects)
     FakeFolder("project-sub-id", "Sub", projects)
@@ -644,7 +646,8 @@ def _folder_account():
     account.inbox = inbox
     account.trash = trash
     account.junk = junk
-    account.archive = archive
+    if distinguished_archive:
+        account.archive = archive
     return account
 
 
@@ -690,6 +693,27 @@ def test_folders_omit_archive_when_the_server_has_no_archive(monkeypatch):
 
     assert "@archive" not in ids_to_paths.values()
     assert "@archive" not in paths_to_ids
+
+
+def test_folders_use_top_level_archive_when_no_distinguished_archive_exists(monkeypatch):
+    client = _client(monkeypatch, _folder_account(distinguished_archive=False))
+
+    ids_to_paths, paths_to_ids = client.folders()
+
+    assert ids_to_paths["archive-id"] == "@archive"
+    assert ids_to_paths["project-archive-id"] == "Projects/Archive"
+    assert paths_to_ids["@archive"] == "archive-id"
+
+
+def test_distinguished_archive_wins_over_a_top_level_name_match(monkeypatch):
+    client = _client(monkeypatch, _folder_account(extra_top_level_archive=True))
+
+    ids_to_paths, paths_to_ids = client.folders()
+
+    assert ids_to_paths["archive-id"] == "@archive"
+    assert ids_to_paths["custom-archive-id"] == "Archive"
+    assert paths_to_ids["@archive"] == "archive-id"
+    assert paths_to_ids["archive"] == "custom-archive-id"
 
 
 def test_connect_reconnect_and_close_use_ews_account_lifecycle(monkeypatch):
