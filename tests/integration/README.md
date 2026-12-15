@@ -8,6 +8,7 @@ The integration compose project uses local-only host ports:
 | Stalwart IMAP | `10143` | `alice@example.org` / `Vx7-quartz-Falcon-river` |
 | Stalwart IMAPS | `10993` | `alice@example.org` / `Vx7-quartz-Falcon-river` |
 | Stalwart ManageSieve | `14190` | `alice@example.org` / `Vx7-quartz-Falcon-river`; `bob@example.org` / `V7q!M3p9X2rL8sK4` |
+| Stalwart SMTP | `10025` | Local delivery to Bob for filter integration tests |
 | Stalwart HTTPS | `18443` | admin recovery account `admin` / `adminpass` |
 | GreenMail IMAP | `3143` | `alice` / `sourcepass` |
 | Radicale CardDAV / CalDAV | `15232` | `alice` / `radicalepass` |
@@ -15,6 +16,10 @@ The integration compose project uses local-only host ports:
 These are throwaway credentials for the isolated integration stack only. The stack binds its
 ports to loopback. `setup.sh` starts the compose services, waits for their ports, and provisions
 the Stalwart domain and test accounts using the Stalwart CLI image.
+
+The Gmail-filter delivery integration test installs an active script for Bob, sends messages to
+Bob through loopback SMTP, and checks mailbox placement and flags over IMAPS. It creates temporary
+label and Archive folders and removes its messages and script afterward.
 
 ```sh
 docker compose -f tests/integration/docker-compose.yml up -d

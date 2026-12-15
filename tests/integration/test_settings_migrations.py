@@ -1,9 +1,14 @@
+import smtplib
+import time
+from email.message import EmailMessage
 from uuid import uuid4
 
 import pytest
+from imapclient import IMAPClient
 
 from emailsync import db
-from emailsync.connectors.jmap import CORE, SIEVE, JmapClient
+from emailsync.connectors.imap import ssl_context
+from emailsync.connectors.jmap import CORE, MAIL, SIEVE, JmapClient
 from emailsync.jobs.control import RunControl
 from emailsync.options import Endpoint, JobConfig, Options
 from emailsync.settings.managesieve import ManageSieveClient
@@ -11,6 +16,8 @@ from emailsync.settings.model import SieveScript
 from emailsync.settings.pipeline import SettingsMigration
 from emailsync.settings.rules import (
     Actions,
+    Leaf,
+    Rule,
     gmail_filters_to_rules,
     rules_to_sieve,
     sieve_scripts_to_rules,
@@ -43,6 +50,58 @@ def _managesieve_endpoint(username, password):
         username=username,
         password=password,
     )
+
+
+def _bob_imap():
+    client = IMAPClient(
+        "127.0.0.1",
+        port=10993,
+        ssl=True,
+        ssl_context=ssl_context(True),
+    )
+    client.login(STALWART_BOB, STALWART_BOB_PASSWORD)
+    return client
+
+
+def _imap_folder_names(client):
+    names = set()
+    for _flags, _delimiter, raw_name in client.list_folders():
+        name = raw_name.decode("utf-8") if isinstance(raw_name, bytes) else str(raw_name)
+        if name.casefold() != "inbox":
+            names.add(name)
+    names.add("INBOX")
+    return names
+
+
+def _delivery_message_state(client, folders, message_id):
+    placements = set()
+    flags = set()
+    for folder in folders:
+        client.select_folder(folder, readonly=True)
+        uids = client.search(["HEADER", "Message-ID", message_id])
+        if not uids:
+            continue
+        placements.add(folder)
+        for record in client.fetch(uids, ["FLAGS"]).values():
+            for flag in record.get(b"FLAGS", ()):
+                flags.add(flag.decode("utf-8") if isinstance(flag, bytes) else str(flag))
+    return placements, flags
+
+
+def _cleanup_delivery_messages(message_ids, created_folders):
+    client = _bob_imap()
+    try:
+        for folder in _imap_folder_names(client):
+            client.select_folder(folder)
+            for message_id in message_ids:
+                uids = client.search(["HEADER", "Message-ID", message_id])
+                if uids:
+                    client.delete_messages(uids)
+            client.expunge()
+        for folder in created_folders:
+            client.delete_folder(folder)
+    finally:
+        client.logout()
 
 
 def _connect_jmap(endpoint):
@@ -368,6 +427,12 @@ def test_gmail_filter_translates_through_stalwart_managesieve_and_parses_back():
             "criteria": {"from": "archive@example.org"},
             "action": {"removeLabelIds": ["INBOX"]},
         },
+        {
+            "id": "gmail-filter-4",
+            "name": "Flag only",
+            "criteria": {"from": "flags@example.org"},
+            "action": {"addLabelIds": ["STARRED"]},
+        },
     ]
     labels = [{"id": "Label_1", "name": "Projects", "type": "user"}]
     options = Options(verify=False)
@@ -385,10 +450,17 @@ def test_gmail_filter_translates_through_stalwart_managesieve_and_parses_back():
             [SieveScript(script_name, copied["content"], True)]
         )
         assert parsed_rules
-        non_archive_rules = [rule for rule in source_rules if not rule.actions.archive]
-        assert len(non_archive_rules) == 2
+        roundtrip_rules = [
+            rule
+            for rule in source_rules
+            if not rule.actions.archive
+            and not rule.actions.folders
+            and not rule.actions.trash
+            and not rule.actions.important
+        ]
+        assert len(roundtrip_rules) == 1
         assert any("set" in reason for _key, _name, reason in parse_skipped)
-        for source_rule in non_archive_rules:
+        for source_rule in roundtrip_rules:
             matching = [rule for rule in parsed_rules if rule.test == source_rule.test]
             assert matching
             parsed_actions = Actions(
@@ -407,3 +479,134 @@ def test_gmail_filter_translates_through_stalwart_managesieve_and_parses_back():
             before,
             {script_name},
         )
+
+
+def test_gmail_filter_script_delivers_messages_to_stalwart_mailboxes():
+    marker = uuid4().hex
+    destination_jmap = _jmap_endpoint(STALWART_BOB, STALWART_BOB_PASSWORD)
+    before = _sieve_snapshot(destination_jmap)
+    script_name = f"email-sync gmail delivery {marker}"
+    label_archive = f"Email Sync {marker} Label Archive"
+    label_only = f"Email Sync {marker} Label Only"
+    created_folders = []
+    message_ids = []
+
+    try:
+        client = JmapClient(destination_jmap).connect(MAIL)
+        try:
+            mailboxes = client.mailboxes()
+        finally:
+            client.close()
+        archive = next((box for box in mailboxes if box.get("role") == "archive"), None)
+        trash = next((box for box in mailboxes if box.get("role") == "trash"), None)
+        archive_name = archive["name"] if archive else "Archive"
+        trash_name = trash["name"] if trash else "Trash"
+
+        imap = _bob_imap()
+        try:
+            existing_folders = _imap_folder_names(imap)
+            for folder in (label_archive, label_only, archive_name, trash_name):
+                if folder not in existing_folders:
+                    imap.create_folder(folder)
+                    created_folders.append(folder)
+                    existing_folders.add(folder)
+        finally:
+            imap.logout()
+
+        subject_by_case = {
+            case: f"Email Sync {marker} {case}"
+            for case in (
+                "label-archive",
+                "label-only",
+                "archive-only",
+                "trash",
+                "mark-read",
+                "star",
+                "no-match",
+            )
+        }
+        rules = [
+            Rule(
+                f"gmail-filter:{case}",
+                case,
+                Leaf("subject", subject),
+                actions,
+            )
+            for case, subject, actions in (
+                (
+                    "label-archive",
+                    subject_by_case["label-archive"],
+                    Actions(folders=(label_archive,), archive=True),
+                ),
+                (
+                    "label-only",
+                    subject_by_case["label-only"],
+                    Actions(folders=(label_only,)),
+                ),
+                (
+                    "archive-only",
+                    subject_by_case["archive-only"],
+                    Actions(archive=True),
+                ),
+                ("trash", subject_by_case["trash"], Actions(trash=True)),
+                ("mark-read", subject_by_case["mark-read"], Actions(mark_read=True)),
+                ("star", subject_by_case["star"], Actions(star=True)),
+            )
+        ]
+
+        sieve = ManageSieveClient(
+            _managesieve_endpoint(STALWART_BOB, STALWART_BOB_PASSWORD)
+        ).connect()
+        try:
+            script, skipped = rules_to_sieve(rules, sieve.sieve_capabilities, Options(verify=False))
+            assert skipped == []
+            sieve.put_script(script_name, script)
+            sieve.set_active(script_name)
+        finally:
+            sieve.close()
+
+        cases = [
+            ("label-archive", {label_archive}, set()),
+            ("label-only", {label_only, "INBOX"}, set()),
+            ("archive-only", {archive_name}, set()),
+            ("trash", {trash_name}, set()),
+            ("mark-read", {"INBOX"}, {"\\Seen"}),
+            ("star", {"INBOX"}, {"\\Flagged"}),
+            ("no-match", {"INBOX"}, set()),
+        ]
+        with smtplib.SMTP("127.0.0.1", 10025, timeout=15) as smtp:
+            for case, subject in subject_by_case.items():
+                message_id = f"<email-sync-delivery-{marker}-{case}@example.org>"
+                message_ids.append(message_id)
+                message = EmailMessage()
+                message["From"] = STALWART_ALICE
+                message["To"] = STALWART_BOB
+                message["Subject"] = subject
+                message["Message-ID"] = message_id
+                message["X-Email-Sync-Delivery-Test"] = marker
+                message.set_content(f"Integration delivery test: {case}")
+                smtp.send_message(message)
+
+        imap = _bob_imap()
+        try:
+            folders = _imap_folder_names(imap)
+            for case, expected_folders, expected_flags in cases:
+                message_id = f"<email-sync-delivery-{marker}-{case}@example.org>"
+                deadline = time.monotonic() + 15
+                placements = set()
+                flags = set()
+                while time.monotonic() < deadline:
+                    placements, flags = _delivery_message_state(imap, folders, message_id)
+                    if placements:
+                        break
+                    time.sleep(0.2)
+                assert placements == expected_folders, (
+                    f"{case} landed in {placements!r}; expected {expected_folders!r}"
+                )
+                assert expected_flags <= flags, f"{case} flags were {flags!r}"
+        finally:
+            imap.logout()
+    finally:
+        if message_ids or created_folders:
+            _cleanup_delivery_messages(message_ids, created_folders)
+        _cleanup_new_scripts(destination_jmap, before, {script_name})
