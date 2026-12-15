@@ -30,7 +30,7 @@ def test_gmail_query_parser_supports_fields_groups_negation_and_sizes():
     assert parsed == All(
         (
             Leaf("from", "alice@example.test"),
-            Leaf("to", "bob@example.test"),
+            Leaf("cc", "bob@example.test"),
             Leaf("subject", "quarterly report"),
             Leaf("list", "weekly"),
             Leaf("has_attachment", True),
@@ -47,6 +47,23 @@ def test_gmail_query_parser_supports_fields_groups_negation_and_sizes():
     assert parse_gmail_query('from:(alice@example.test) subject:("quarterly report")') == All(
         (Leaf("from", "alice@example.test"), Leaf("subject", "quarterly report"))
     )
+
+
+@pytest.mark.parametrize(
+    ("expression", "field"),
+    [
+        ('header :contains "cc" "bob@example.test"', "cc"),
+        ('address :contains "cc" "bob@example.test"', "cc"),
+        ('header :contains ["to", "cc"] "bob@example.test"', "to"),
+        ('address :contains ["to", "cc"] "bob@example.test"', "to"),
+        ('header :contains "to" "bob@example.test"', "to"),
+    ],
+)
+def test_sieve_recipient_headers_preserve_cc_only(expression, field):
+    rules, skipped = sieve_scripts_to_rules([SieveScript("recipients", f"if {expression} {{ keep; }}", True)])
+
+    assert skipped == []
+    assert rules[0].test == Leaf(field, "bob@example.test")
 
 
 @pytest.mark.parametrize(
@@ -621,3 +638,19 @@ def test_rules_to_sieve_and_gmail_render_to_list_attachment_and_size_fields():
     }
     assert gmail[0][2] == {"addLabelIds": ["Label_Projects"]}
     assert parse_gmail_query(gmail[0][1]["query"]) == rule.test
+
+
+def test_cc_only_rule_stays_distinct_through_sieve_and_gmail():
+    rule = Rule("cc", "cc", Leaf("cc", "bob@example.test"), Actions(star=True))
+
+    sieve, sieve_skipped = rules_to_sieve([rule], {"imap4flags"}, Options())
+    parsed, parse_skipped = sieve_scripts_to_rules([SieveScript("cc", sieve, True)])
+    gmail, gmail_skipped = rules_to_gmail_filters([rule], [], Options())
+
+    assert sieve_skipped == []
+    assert 'header :contains "cc" "bob@example.test"' in sieve
+    assert parse_skipped == []
+    assert parsed[0].test == Leaf("cc", "bob@example.test")
+    assert gmail_skipped == []
+    assert gmail[0][1] == {"query": "cc:(bob@example.test)"}
+    assert parse_gmail_query(gmail[0][1]["query"]) == Leaf("cc", "bob@example.test")

@@ -213,7 +213,7 @@ def _leaf_for_query(token, default_field=None):
             return Leaf("has_attachment", True)
         if field in ("larger", "smaller"):
             return Leaf("size_over" if field == "larger" else "size_under", _query_size(value))
-        mapped = {"from": "from", "to": "to", "cc": "to", "subject": "subject", "list": "list"}
+        mapped = {"from": "from", "to": "to", "cc": "cc", "subject": "subject", "list": "list"}
         if field not in mapped:
             raise RuleTranslationError(f"unsupported search field {field!r}")
         if value.startswith("("):
@@ -522,18 +522,19 @@ def _sieve_test(command):
         and values == ["true"]
     ):
         return Leaf("has_attachment", True)
+    has_to = "to" in headers
     leaves = []
     for header in headers:
         if name == "address":
             if header not in ("from", "to", "cc"):
                 raise RuleTranslationError(f"unsupported Sieve address header {header!r}")
-            field = "to" if header in ("to", "cc") else "from"
+            field = "from" if header == "from" else "to" if header == "to" or has_to else "cc"
         elif header == "list-id" and match_type == ":contains":
             field = "list"
         elif header in ("from", "to", "cc", "subject") and match_type == ":contains":
-            field = "to" if header in ("to", "cc") else header
+            field = "to" if header == "cc" and has_to else header
         elif header in ("from", "to", "cc") and match_type == ":is":
-            field = "to" if header in ("to", "cc") else header
+            field = "to" if header == "cc" and has_to else header
         else:
             raise RuleTranslationError(f"unsupported Sieve header {header!r} with match type {match_type!r}")
         leaves.extend(Leaf(field, value, match_type == ":is") for value in values)
@@ -712,6 +713,8 @@ def _render_sieve_test(test):
         value = str(test.value)
         if test.field in ("from", "subject"):
             return f"header :contains {_sieve_quote(test.field)} {_sieve_quote(value)}", set()
+        if test.field == "cc":
+            return f'header :contains "cc" {_sieve_quote(value)}', set()
         if test.field == "to":
             return f'header :contains ["to", "cc"] {_sieve_quote(value)}', set()
         if test.field == "list":
@@ -913,7 +916,7 @@ def _render_gmail_query(test, *, nested=False):
         value = str(test.value)
         if any(char in value for char in '"(){}'):
             raise RuleTranslationError(f"search value {value!r} contains unsupported characters")
-        if test.field in ("from", "to", "subject", "list"):
+        if test.field in ("from", "to", "cc", "subject", "list"):
             field = "list" if test.field == "list" else test.field
             if any(char.isspace() for char in value):
                 value = json.dumps(value, ensure_ascii=False)

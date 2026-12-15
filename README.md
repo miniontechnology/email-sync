@@ -377,11 +377,12 @@ only the batch jobs that completed successfully without errors.
 
 Account settings migrations support Gmail API, ManageSieve, and JMAP endpoints. Gmail filters copy
 directly between Gmail accounts; between Gmail and Sieve, supported filters are translated rather
-than copied verbatim. Gmail criteria include `from`, `to`, `cc`, `subject`, `list`, body phrases,
-attachment and size tests, quoted phrases, negation, and OR groups. Sieve translation supports
-`header`/`address` contains tests (and exact address tests), `list-id`, body contains, size, `allof`,
-`anyof`, and `not`. Unsupported criteria and actions are reported and skipped as whole rules;
-forwarding is never copied. Only active Sieve scripts are translated to Gmail filters.
+than copied verbatim. Gmail criteria include `from`, `to` (which also matches Cc), `cc`-only,
+`subject`, `list`, body phrases, attachment and size tests, quoted phrases, negation, and OR groups.
+Sieve translation supports `header`/`address` contains tests (and exact address tests), `list-id`,
+body contains, size, `allof`, `anyof`, and `not`. Unsupported criteria and actions are reported and
+skipped as whole rules; forwarding is never copied. Only active Sieve scripts are translated to
+Gmail filters.
 
 Gmail filters are immutable: when a filter owned by this job changes, Email Sync creates its
 replacement before deleting the old copy. It only replaces a prior copy that still matches the
