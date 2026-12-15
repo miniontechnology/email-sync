@@ -68,6 +68,9 @@ def test_resolve_endpoint_constructs_admin_login(mode, endpoint_type, login_user
 
 def test_generic_saved_account_supports_settings_and_endpoint_connection_values_win():
     account = admin_account("")
+    account["config"]["port"] = 993
+    account["config"]["security"] = "ssl"
+    default_managesieve = Endpoint("managesieve", account_id=1, security="")
     managesieve = Endpoint(
         "managesieve",
         account_id=1,
@@ -75,16 +78,24 @@ def test_generic_saved_account_supports_settings_and_endpoint_connection_values_
         port=14190,
         security="none",
     )
+    saved_url_jmap = Endpoint("jmap", account_id=1)
     jmap = Endpoint("jmap", account_id=1, url="https://jmap.endpoint.test")
 
+    resolved_default_sieve = resolve_endpoint(default_managesieve, {1: account}, kind="settings")
     resolved_sieve = resolve_endpoint(managesieve, {1: account}, kind="settings")
+    resolved_saved_url_jmap = resolve_endpoint(saved_url_jmap, {1: account}, kind="settings")
     resolved_jmap = resolve_endpoint(jmap, {1: account}, kind="settings")
 
+    assert resolved_default_sieve.host == "imap.example.test"
+    assert resolved_default_sieve.port == 0
+    assert resolved_default_sieve.effective_port() == 4190
+    assert resolved_default_sieve.security == "starttls"
     assert resolved_sieve.host == "sieve.endpoint.test"
     assert resolved_sieve.port == 14190
     assert resolved_sieve.security == "none"
     assert resolved_sieve.username == "admin@example.test"
     assert resolved_sieve.password == "admin-secret"
+    assert resolved_saved_url_jmap.url == "https://mail.example.test"
     assert resolved_jmap.url == "https://jmap.endpoint.test"
     assert resolved_jmap.password == "admin-secret"
 

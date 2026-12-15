@@ -709,9 +709,7 @@ def _endpoint_from_form(
     files = list(dict.fromkeys(files))
     security_value = form.get(prefix + "security")
     if kind == "settings":
-        security = str(security_value or "")
-        if not security and not account_id:
-            security = "starttls" if endpoint_type == "managesieve" else "ssl"
+        security = str(security_value or ("starttls" if endpoint_type == "managesieve" else "ssl"))
     else:
         security = str(security_value or "ssl")
     endpoint = Endpoint(

@@ -174,7 +174,6 @@ def test_settings_form_creates_settings_endpoints_and_options(tmp_path):
                 "settings_source_type": "managesieve",
                 "settings_source_host": "sieve.source.test",
                 "settings_source_username": "alice",
-                "settings_source_security": "starttls",
                 "settings_dest_type": "jmap",
                 "settings_dest_url": "https://mail.destination.test",
                 "settings_dest_username": "alice",
@@ -198,7 +197,6 @@ def test_settings_form_creates_settings_endpoints_and_options(tmp_path):
                 "settings_source_type": "managesieve",
                 "settings_source_host": "sieve.source.test",
                 "settings_source_username": "alice",
-                "settings_source_security": "starttls",
                 "settings_dest_type": "jmap",
                 "settings_dest_url": "https://mail.destination.test",
                 "settings_dest_username": "alice",
@@ -214,6 +212,7 @@ def test_settings_form_creates_settings_endpoints_and_options(tmp_path):
     assert "Account settings" in new_page.text
     security = new_page.text.split('name="settings_source_security"', 1)[1].split("</select>", 1)[0]
     assert '<option value="starttls" selected>' in security
+    assert "Use saved account security" not in new_page.text
     for page in (new_page, bulk_page):
         assert '<option value="managesieve"' in page.text
         assert '<option value="jmap"' in page.text

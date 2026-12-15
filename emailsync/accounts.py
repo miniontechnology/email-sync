@@ -180,17 +180,26 @@ def resolve_endpoint(
         raise PermanentError(error)
     config = account.get("config", {})
     secrets = account.get("secrets", {})
-    connection_overrides = {}
-    if kind == "settings":
-        for field in ("host", "port", "security", "url", "insecure_tls"):
-            value = getattr(endpoint, field)
-            if field == "insecure_tls" or value not in ("", 0, None):
-                connection_overrides[field] = value
-    for field in ACCOUNT_CONNECTION_FIELDS:
-        if field in config:
-            setattr(endpoint, field, config[field])
-    for field, value in connection_overrides.items():
-        setattr(endpoint, field, value)
+    settings_managesieve = kind == "settings" and endpoint.type == "managesieve"
+    if settings_managesieve:
+        if not endpoint.host:
+            endpoint.host = config.get("host", "")
+        for field in ("username", "ews_auth"):
+            if field in config:
+                setattr(endpoint, field, config[field])
+        endpoint.security = endpoint.security or "starttls"
+    else:
+        connection_overrides = {}
+        if kind == "settings":
+            for field in ("host", "port", "security", "url", "insecure_tls"):
+                value = getattr(endpoint, field)
+                if field == "insecure_tls" or value not in ("", 0, None):
+                    connection_overrides[field] = value
+        for field in ACCOUNT_CONNECTION_FIELDS:
+            if field in config:
+                setattr(endpoint, field, config[field])
+        for field, value in connection_overrides.items():
+            setattr(endpoint, field, value)
     preset = PROVIDER_PRESETS.get(config.get("type"))
     if preset:
         for field, value in preset["endpoints"][endpoint.type].items():

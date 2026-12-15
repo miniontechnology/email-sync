@@ -68,9 +68,8 @@
               <label class="field"><span>Host</span><input name="{{ kind }}_{{ side }}_host" value="{{ values.get(kind ~ '_' ~ side ~ '_host','') }}" placeholder="{{ 'sieve.example.com' if kind == 'settings' else 'imap.example.com' }}"></label>
               <label class="field port-field"><span>Port</span><input type="number" name="{{ kind }}_{{ side }}_port" value="{{ values.get(kind ~ '_' ~ side ~ '_port','') }}" placeholder="{{ '4190' if kind == 'settings' else '993' }}"></label>
             </div>
-            {% set selected_security = values.get(kind ~ '_' ~ side ~ '_security', 'starttls' if kind == 'settings' else 'ssl') %}
-            {% if kind == "settings" and values.get(kind ~ '_' ~ side ~ '_account_id') and not selected_security %}{% set selected_security = "" %}{% endif %}
-            <label class="field"><span>Security</span><select name="{{ kind }}_{{ side }}_security">{% if kind == "settings" %}<option value="" {% if selected_security == "" %}selected{% endif %}>Use saved account security</option>{% endif %}<option value="ssl" {% if selected_security == "ssl" %}selected{% endif %}>SSL / TLS</option><option value="starttls" {% if selected_security == "starttls" %}selected{% endif %}>STARTTLS</option><option value="none" {% if selected_security == "none" %}selected{% endif %}>None</option></select></label>
+            {% set selected_security = values.get(kind ~ '_' ~ side ~ '_security') or ('starttls' if kind == 'settings' else 'ssl') %}
+            <label class="field"><span>Security</span><select name="{{ kind }}_{{ side }}_security"><option value="ssl" {% if selected_security == "ssl" %}selected{% endif %}>SSL / TLS</option><option value="starttls" {% if selected_security == "starttls" %}selected{% endif %}>STARTTLS</option><option value="none" {% if selected_security == "none" %}selected{% endif %}>None</option></select></label>
           </div>
           <div class="url-fields">
             <label class="field"><span>Server URL</span><input name="{{ kind }}_{{ side }}_url" value="{{ values.get(kind ~ '_' ~ side ~ '_url','') }}" placeholder="{{ 'https://mail.example.com' if kind == 'settings' else 'https://mail.example.com/EWS/Exchange.asmx' }}"></label>

@@ -140,15 +140,6 @@ document.addEventListener("DOMContentLoaded", () => {
     if (type === "mbox" && account) account.value = "";
     if (accountField) accountField.hidden = type === "mbox";
     const saved = account?.value;
-    const security = fields.querySelector(`[name="${prefix}_security"]`);
-    if (
-      settingsEndpoint
-      && type === "managesieve"
-      && !saved
-      && security
-      && !security.value
-      && !security.dataset.userSelected
-    ) security.value = "starttls";
     fields.hidden = Boolean(saved) && !settingsEndpoint;
     fields.querySelector(".imap-fields").hidden = !["imap", "gmail", "managesieve"].includes(type);
     fields.querySelector(".url-fields").hidden = !["jmap", "carddav", "caldav", "ews"].includes(type);
@@ -193,20 +184,9 @@ document.addEventListener("DOMContentLoaded", () => {
   document.querySelectorAll("[data-saved-account]").forEach(select => {
     select.addEventListener("change", () => {
       const prefix = select.name.replace(/_account_id$/, "");
-      if (prefix.startsWith("settings_")) {
-        const security = document.querySelector(`[name="${prefix}_security"]`);
-        if (security && !security.dataset.userSelected) {
-          security.value = select.value ? "" : "starttls";
-        }
-      }
       updateEndpoint(prefix);
     });
     updateEndpoint(select.name.replace(/_account_id$/, ""));
-  });
-  document.querySelectorAll('select[name$="_security"]').forEach(select => {
-    select.addEventListener("change", () => {
-      select.dataset.userSelected = "true";
-    });
   });
   document.querySelectorAll('[name$="_source_type"], [name$="_dest_type"]').forEach(select => {
     select.addEventListener("change", updateTwoWayAvailability);
@@ -345,7 +325,7 @@ document.addEventListener("DOMContentLoaded", () => {
     return {type, host: value(`${prefix}_host`),
       account_id: Number(value(`${prefix}_account_id`) || 0) || null,
       port: Number(value(`${prefix}_port`) || 0),
-      security: value(`${prefix}_security`) || (prefix.startsWith("settings_") ? "" : "ssl"),
+      security: value(`${prefix}_security`) || (type === "managesieve" ? "starttls" : "ssl"),
       username: value(`${prefix}_username`), password: value(`${prefix}_password`),
       act_as: actAs,
       token: value(`${prefix}_token`), url: value(`${prefix}_url`),
