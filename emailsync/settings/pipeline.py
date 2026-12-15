@@ -305,6 +305,23 @@ class SettingsMigration:
         serialized = json.dumps(canonical, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         return cls._digest(serialized)
 
+    @classmethod
+    def _gmail_vacation_digest(cls, vacation):
+        normalized = cls._normalize_gmail_vacation(vacation)
+        serialized = json.dumps(normalized, sort_keys=True, separators=(",", ":"))
+        return cls._digest(serialized)
+
+    @staticmethod
+    def _split_gmail_match_key(match_key):
+        source_digest, separator, destination_digest = str(match_key or "").partition(":")
+        if separator:
+            return source_digest, destination_digest
+        return source_digest, source_digest
+
+    @staticmethod
+    def _gmail_match_key(source_digest, destination_digest):
+        return f"{source_digest}:{destination_digest}"
+
     @staticmethod
     def _digest(value):
         return hashlib.sha256(value.encode("utf-8")).hexdigest()
@@ -464,6 +481,7 @@ class SettingsMigration:
         owned = bool(dest_ref and row.get("match_key"))
         by_id = {str(item.get("id")): item for item in destination_filters if item.get("id")}
         old = by_id.get(str(dest_ref)) if owned else None
+        desired_digest = self._gmail_filter_digest(desired, label_names_by_id)
         if owned and old is None:
             self.log(
                 "warning",
@@ -472,16 +490,40 @@ class SettingsMigration:
             self._mark_skipped(source_key, "owned destination filter was deleted")
             return
 
-        if old and self._gmail_filter_digest(old, label_names_by_id) != row["match_key"]:
-            self.log(
-                "warning",
-                f"Destination Gmail filter {dest_ref!r} for {source_key} was edited; "
-                "leaving the user's version unchanged.",
-            )
-            self._mark_skipped(source_key, "destination filter was edited")
-            return
+        if old:
+            current_digest = self._gmail_filter_digest(old, label_names_by_id)
+            if owned:
+                stored_source_digest, stored_destination_digest = self._split_gmail_match_key(
+                    row["match_key"]
+                )
+                if (
+                    stored_source_digest == desired_digest
+                    and current_digest == stored_destination_digest
+                ):
+                    self._mark_already(
+                        source_key,
+                        owned=True,
+                        match_key=self._gmail_match_key(desired_digest, current_digest),
+                        dest_ref=str(dest_ref),
+                    )
+                    return
+            if current_digest == desired_digest:
+                self._mark_already(
+                    source_key,
+                    owned=owned,
+                    match_key=self._gmail_match_key(desired_digest, current_digest) if owned else None,
+                    dest_ref=str(dest_ref) if owned else None,
+                )
+                return
+            if owned and current_digest != stored_destination_digest:
+                self.log(
+                    "warning",
+                    f"Destination Gmail filter {dest_ref!r} for {source_key} was edited; "
+                    "leaving the user's version unchanged.",
+                )
+                self._mark_skipped(source_key, "destination filter was edited")
+                return
 
-        desired_digest = self._gmail_filter_digest(desired, label_names_by_id)
         equal = [
             item
             for item in destination_filters
@@ -497,7 +539,14 @@ class SettingsMigration:
             self._mark_already(
                 source_key,
                 owned=is_owned,
-                match_key=desired_digest if is_owned else None,
+                match_key=(
+                    self._gmail_match_key(
+                        desired_digest,
+                        self._gmail_filter_digest(selected, label_names_by_id),
+                    )
+                    if is_owned
+                    else None
+                ),
                 dest_ref=selected_id if is_owned else None,
             )
             return
@@ -508,27 +557,40 @@ class SettingsMigration:
                 message += f" Then delete unchanged filter {dest_ref!r}."
             self.log("info", message)
             self.progress.update("copied")
-            self._write_ledger_after_copy(source_key, desired_digest, f"dry-run:{source_key}")
+            self._write_ledger_after_copy(
+                source_key,
+                self._gmail_match_key(desired_digest, desired_digest),
+                f"dry-run:{source_key}",
+            )
             return
 
-        new_id = str(
-            self._retry(
-                lambda: destination_client.create_filter(
-                    desired.get("criteria") or {}, desired.get("action") or {}
-                ),
-                destination_client,
-            )
+        created_filter = self._retry(
+            lambda: destination_client.create_filter(
+                desired.get("criteria") or {}, desired.get("action") or {}
+            ),
+            destination_client,
         )
-        new_filter = {
-            "id": new_id,
-            "criteria": dict(desired.get("criteria") or {}),
-            "action": dict(desired.get("action") or {}),
-        }
+        if isinstance(created_filter, dict):
+            new_filter = dict(created_filter)
+            new_id = str(new_filter.get("id") or "")
+        else:
+            new_id = str(created_filter or "")
+            new_filter = {}
+        if not new_id:
+            raise PermanentError("Gmail API create filter response did not include an ID.")
+        new_filter["id"] = new_id
+        new_filter.setdefault("criteria", dict(desired.get("criteria") or {}))
+        new_filter.setdefault("action", dict(desired.get("action") or {}))
         destination_filters.append(new_filter)
         if old:
             self._retry(lambda: destination_client.delete_filter(dest_ref), destination_client)
             destination_filters.remove(old)
-        self._write_ledger_after_copy(source_key, desired_digest, new_id)
+        destination_digest = self._gmail_filter_digest(new_filter, label_names_by_id)
+        self._write_ledger_after_copy(
+            source_key,
+            self._gmail_match_key(desired_digest, destination_digest),
+            new_id,
+        )
         self.progress.update("copied")
 
     def _copy_gmail_source_filters_to_sieve(
@@ -1380,26 +1442,31 @@ class SettingsMigration:
         destination = self._retry(client.vacation, client) or {}
         if self.control.stopped or self.control.aborted:
             return
-        desired_digest = self._digest(json.dumps(source_values, sort_keys=True, separators=(",", ":")))
+        desired_digest = self._gmail_vacation_digest(source_values)
+        destination_digest = self._gmail_vacation_digest(destination)
+        if owned:
+            stored_source_digest, stored_destination_digest = self._split_gmail_match_key(
+                row["match_key"]
+            )
+            if stored_source_digest == desired_digest and destination_digest == stored_destination_digest:
+                self._mark_already(
+                    _VACATION_KEY,
+                    owned=True,
+                    match_key=self._gmail_match_key(desired_digest, destination_digest),
+                    dest_ref="singleton",
+                )
+                return
         if self._normalize_gmail_vacation(destination) == self._normalize_gmail_vacation(source_values):
             self._mark_already(
                 _VACATION_KEY,
                 owned=owned,
-                match_key=desired_digest if owned else None,
+                match_key=(
+                    self._gmail_match_key(desired_digest, destination_digest) if owned else None
+                ),
                 dest_ref="singleton" if owned else None,
             )
             return
-        if (
-            owned
-            and self._digest(
-                json.dumps(
-                    self._normalize_gmail_vacation(destination),
-                    sort_keys=True,
-                    separators=(",", ":"),
-                )
-            )
-            != row["match_key"]
-        ):
+        if owned and destination_digest != stored_destination_digest:
             self.log(
                 "warning",
                 "Destination Gmail vacation response was edited after this job copied it; "
@@ -1410,12 +1477,24 @@ class SettingsMigration:
         if self.options.dry_run:
             self.log("info", "Would update Gmail vacation response.")
             self.progress.update("copied")
-            self._write_ledger_after_copy(_VACATION_KEY, desired_digest, "singleton")
+            self._write_ledger_after_copy(
+                _VACATION_KEY,
+                self._gmail_match_key(desired_digest, destination_digest),
+                "singleton",
+            )
             return
         result = self._retry(lambda: client.set_vacation(source_values), client)
         if result is None and (self.control.stopped or self.control.aborted):
             return
-        self._write_ledger_after_copy(_VACATION_KEY, desired_digest, "singleton")
+        saved_vacation = self._retry(client.vacation, client) or {}
+        if self.control.stopped or self.control.aborted:
+            return
+        saved_digest = self._gmail_vacation_digest(saved_vacation)
+        self._write_ledger_after_copy(
+            _VACATION_KEY,
+            self._gmail_match_key(desired_digest, saved_digest),
+            "singleton",
+        )
         self.progress.update("copied")
 
     def _migrate_signature(
@@ -1537,23 +1616,70 @@ class SettingsMigration:
         destination_email = self._text(destination.get(email_field))
         if dest_endpoint.type == "gmail_api":
             html_signature = self._signature_html(signature)
+            source_signature_digest = self._digest(
+                json.dumps({"signature": html_signature}, sort_keys=True, separators=(",", ":"))
+            )
+            destination_signature = destination.get("signature") or ""
+            destination_signature_digest = self._digest(
+                json.dumps(
+                    {"signature": destination_signature},
+                    sort_keys=True,
+                    separators=(",", ":"),
+                )
+            )
+            row = self._ledger_rows.get(source_key, {})
+            owned = bool(row.get("match_key") and row.get("dest_ref") == destination_email)
+            if owned:
+                stored_source_digest, stored_destination_digest = self._split_gmail_match_key(
+                    row["match_key"]
+                )
+                if (
+                    stored_source_digest == source_signature_digest
+                    and destination_signature_digest == stored_destination_digest
+                ):
+                    self._mark_already(
+                        source_key,
+                        owned=True,
+                        match_key=self._gmail_match_key(
+                            source_signature_digest,
+                            destination_signature_digest,
+                        ),
+                        dest_ref=destination_email,
+                    )
+                    return
             if (destination.get("signature") or "") == html_signature:
-                self._mark_already(source_key)
+                self._mark_already(
+                    source_key,
+                    owned=owned,
+                    match_key=(
+                        self._gmail_match_key(
+                            source_signature_digest,
+                            destination_signature_digest,
+                        )
+                        if owned
+                        else None
+                    ),
+                    dest_ref=destination_email if owned else None,
+                )
                 return
             if self.options.dry_run:
                 self.log("info", f"Would update signature for {destination_email!r}.")
                 self.progress.update("copied")
                 return
-            self._retry(
+            saved_signature = self._retry(
                 lambda: dest_client.set_signature(destination_email, html_signature),
                 dest_client,
             )
             if self.control.stopped or self.control.aborted:
                 return
+            saved_value = saved_signature.get("signature") or "" if isinstance(saved_signature, dict) else ""
+            saved_digest = self._digest(
+                json.dumps({"signature": saved_value}, sort_keys=True, separators=(",", ":"))
+            )
             self._mark_ledger(
                 source_key,
                 db.DONE,
-                match_key=self._digest(json.dumps({"html": html_signature}, sort_keys=True)),
+                match_key=self._gmail_match_key(source_signature_digest, saved_digest),
                 dest_ref=destination_email,
                 error=None,
             )

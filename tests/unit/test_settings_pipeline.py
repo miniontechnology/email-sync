@@ -49,6 +49,9 @@ class State:
     next_filter_id: int = 1
     next_label_id: int = 1
     on_put: object = None
+    filter_write_normalizer: object = None
+    gmail_vacation_write_normalizer: object = None
+    gmail_signature_write_normalizer: object = None
 
 
 class FakeSettingsClient:
@@ -167,11 +170,12 @@ class FakeSettingsClient:
             raise failure
         filter_id = f"filter-{self.state.next_filter_id}"
         self.state.next_filter_id += 1
-        self.state.filters.append(
-            {"id": filter_id, "criteria": deepcopy(criteria), "action": deepcopy(action)}
-        )
+        created = {"id": filter_id, "criteria": deepcopy(criteria), "action": deepcopy(action)}
+        if self.state.filter_write_normalizer:
+            created = self.state.filter_write_normalizer(created)
+        self.state.filters.append(deepcopy(created))
         self.state.operations.append(f"filter:create:{filter_id}")
-        return filter_id
+        return deepcopy(created)
 
     def delete_filter(self, filter_id):
         if failure := self.state.failures.get(f"filter:delete:{filter_id}"):
@@ -203,6 +207,10 @@ class FakeSettingsClient:
         if failure := self.state.failures.get("gmail-vacation"):
             raise failure
         self.state.gmail_vacation = deepcopy(values)
+        if self.state.gmail_vacation_write_normalizer:
+            self.state.gmail_vacation = self.state.gmail_vacation_write_normalizer(
+                self.state.gmail_vacation
+            )
         self.state.operations.append("gmail-vacation:set")
         return True
 
@@ -215,9 +223,13 @@ class FakeSettingsClient:
         if failure := self.state.failures.get(f"signature:{send_as_email}"):
             raise failure
         item = next(entry for entry in self.state.send_as if entry["sendAsEmail"] == send_as_email)
-        item["signature"] = html
+        item["signature"] = (
+            self.state.gmail_signature_write_normalizer(html)
+            if self.state.gmail_signature_write_normalizer
+            else html
+        )
         self.state.operations.append(f"gmail-signature:{send_as_email}")
-        return True
+        return deepcopy(item)
 
     def vacation_response(self):
         if error := self.state.read_errors.get("vacation"):
@@ -1352,6 +1364,118 @@ def test_gmail_to_gmail_filters_map_labels_and_rerun_already(tmp_path):
     assert h.task["copied"] == 0
     assert h.task["already"] == 1
     assert len(destination.filters) == 1
+
+
+def test_gmail_filter_uses_create_response_digest_after_server_normalization(tmp_path):
+    source = State(
+        filters=[
+            {
+                "id": "source-filter",
+                "criteria": {"query": "from:alice@example.org "},
+                "action": {"addLabelIds": ["STARRED"]},
+            }
+        ]
+    )
+    destination = State(
+        filter_write_normalizer=lambda item: {
+            **item,
+            "criteria": {**item["criteria"], "query": item["criteria"]["query"].strip()},
+        }
+    )
+    h = Harness(
+        tmp_path,
+        source_type="gmail_api",
+        dest_type="gmail_api",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    assert destination.filters[0]["criteria"]["query"] == "from:alice@example.org"
+    h.logs.clear()
+
+    assert h.run().status == "completed"
+    assert h.task["copied"] == 0
+    assert h.task["already"] == 1
+    assert destination.operations.count("filter:create:filter-1") == 1
+    assert not any("was edited" in message for _level, message in h.logs)
+
+
+def test_gmail_vacation_uses_post_write_digest_after_html_normalization(tmp_path):
+    source = State(
+        gmail_vacation={
+            "enableAutoReply": True,
+            "responseSubject": "Away",
+            "responseBodyHtml": "<div>Back soon</div>",
+        }
+    )
+    destination = State(
+        gmail_vacation_write_normalizer=lambda values: {
+            **values,
+            "responseBodyHtml": values["responseBodyHtml"]
+            .replace("<div>", "<p>")
+            .replace("</div>", "</p>"),
+        }
+    )
+    h = Harness(
+        tmp_path,
+        source_type="gmail_api",
+        dest_type="gmail_api",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_filters=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    assert destination.gmail_vacation["responseBodyHtml"] == "<p>Back soon</p>"
+    h.logs.clear()
+
+    assert h.run().status == "completed"
+    assert h.task["copied"] == 0
+    assert h.task["already"] == 1
+    assert destination.operations.count("gmail-vacation:set") == 1
+    assert not any("was edited" in message for _level, message in h.logs)
+
+
+def test_gmail_signature_uses_patch_response_digest_after_server_normalization(tmp_path):
+    source = State(
+        send_as=[
+            {
+                "sendAsEmail": "alice@example.org",
+                "signature": "<div>Regards</div>",
+            }
+        ]
+    )
+    destination = State(
+        send_as=[
+            {
+                "sendAsEmail": "alice@example.org",
+                "signature": "",
+            }
+        ],
+        gmail_signature_write_normalizer=lambda html: html.replace("<div>", "<p>").replace(
+            "</div>", "</p>"
+        ),
+    )
+    h = Harness(
+        tmp_path,
+        source_type="gmail_api",
+        dest_type="gmail_api",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_filters=False, settings_vacation=False),
+    )
+
+    assert h.run().status == "completed"
+    assert destination.send_as[0]["signature"] == "<p>Regards</p>"
+    h.logs.clear()
+
+    assert h.run().status == "completed"
+    assert h.task["copied"] == 0
+    assert h.task["already"] == 1
+    assert destination.operations.count("gmail-signature:alice@example.org") == 1
+    assert not any("edited" in message.casefold() for _level, message in h.logs)
 
 
 def test_gmail_filter_replacement_creates_before_deleting_owned_filter(tmp_path):

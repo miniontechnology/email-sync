@@ -33,7 +33,14 @@ def test_gmail_settings_client_uses_settings_api_paths_and_payloads():
             return httpx.Response(200, json={"filter": [{"id": "f1"}]})
         if request.method == "POST" and request.url.path.endswith("/settings/filters"):
             assert request.read() == b'{"criteria":{"from":"a@example.test"},"action":{"star":true}}'
-            return httpx.Response(200, json={"id": "created"})
+            return httpx.Response(
+                200,
+                json={
+                    "id": "created",
+                    "criteria": {"from": "a@example.test"},
+                    "action": {"star": True},
+                },
+            )
         if request.method == "DELETE":
             return httpx.Response(204)
         if request.method == "GET" and request.url.path.endswith("/labels"):
@@ -51,21 +58,31 @@ def test_gmail_settings_client_uses_settings_api_paths_and_payloads():
             return httpx.Response(200, json={"sendAs": [{"sendAsEmail": "a@example.test"}]})
         if request.method == "PATCH" and request.url.path.endswith("/settings/sendAs/a@example.test"):
             assert request.read() == b'{"signature":"<p>Hi</p>"}'
-            return httpx.Response(200, json={})
+            return httpx.Response(
+                200,
+                json={"sendAsEmail": "a@example.test", "signature": "<p>Hi</p>"},
+            )
         return httpx.Response(404, json={"error": {"message": "unexpected path"}})
 
     client = GmailSettingsClient(_endpoint(), transport=httpx.MockTransport(handler))
     try:
         assert client.connect() is client
         assert client.filters() == [{"id": "f1"}]
-        assert client.create_filter({"from": "a@example.test"}, {"star": True}) == "created"
+        assert client.create_filter({"from": "a@example.test"}, {"star": True}) == {
+            "id": "created",
+            "criteria": {"from": "a@example.test"},
+            "action": {"star": True},
+        }
         assert client.delete_filter("filter/1") is True
         assert client.labels() == [{"id": "Label_1", "name": "Project", "type": "user"}]
         assert client.create_label("New") == "Label_2"
         assert client.vacation() == {"enableAutoReply": True}
         assert client.set_vacation({"enableAutoReply": False}) is True
         assert client.send_as() == [{"sendAsEmail": "a@example.test"}]
-        assert client.set_signature("a@example.test", "<p>Hi</p>") is True
+        assert client.set_signature("a@example.test", "<p>Hi</p>") == {
+            "sendAsEmail": "a@example.test",
+            "signature": "<p>Hi</p>",
+        }
     finally:
         client.close()
 

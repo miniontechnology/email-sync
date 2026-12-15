@@ -169,7 +169,7 @@ class GmailSettingsClient:
         filter_id = result.get("id")
         if not filter_id:
             raise PermanentError("Gmail API create filter response did not include an ID.")
-        return str(filter_id)
+        return result
 
     def delete_filter(self, filter_id):
         self._request("DELETE", f"/settings/filters/{quote(str(filter_id), safe='')}")
@@ -214,9 +214,8 @@ class GmailSettingsClient:
         return result
 
     def set_signature(self, send_as_email, html):
-        self._request(
+        return self._request(
             "PATCH",
             f"/settings/sendAs/{quote(str(send_as_email), safe='')}",
             {"signature": html},
         )
-        return True
