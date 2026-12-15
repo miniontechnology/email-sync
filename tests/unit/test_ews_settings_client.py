@@ -546,6 +546,38 @@ def test_enabled_automatic_replies_fill_missing_message(
 
 
 @pytest.mark.parametrize("status", ["alwaysEnabled", "scheduled"])
+def test_empty_external_automatic_reply_is_internal_only(monkeypatch, status):
+    account = FakeAccount()
+    logs = []
+    client = _client(monkeypatch, account, log=lambda level, message: logs.append((level, message)))
+    setting = {
+        "status": status,
+        "externalAudience": "all",
+        "internalReplyMessage": "Internal-only reply",
+        "externalReplyMessage": "",
+    }
+    if status == "scheduled":
+        setting.update(
+            scheduledStartDateTime={"dateTime": "2025-05-01T09:00:00", "timeZone": "UTC"},
+            scheduledEndDateTime={"dateTime": "2025-05-08T17:00:00", "timeZone": "UTC"},
+        )
+
+    saved = client.set_automatic_replies(setting)
+
+    assert account.oof_settings.external_audience == "None"
+    assert account.oof_settings.internal_reply == "Internal-only reply"
+    assert account.oof_settings.external_reply == "Internal-only reply"
+    assert saved["externalAudience"] == "none"
+    assert saved["externalReplyMessage"] == "Internal-only reply"
+    assert logs == [
+        (
+            "info",
+            "External Exchange automatic-reply message is empty; limiting replies to internal senders.",
+        )
+    ]
+
+
+@pytest.mark.parametrize("status", ["alwaysEnabled", "scheduled"])
 def test_enabled_automatic_replies_use_and_log_default_when_both_messages_are_empty(monkeypatch, status):
     account = FakeAccount()
     logs = []

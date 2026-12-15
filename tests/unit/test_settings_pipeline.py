@@ -2557,6 +2557,42 @@ def test_empty_enabled_ews_vacation_is_already_on_rerun(tmp_path):
     assert h.task["copied"] == 0
 
 
+def test_internal_only_ews_vacation_is_already_on_rerun(tmp_path):
+    source = State(
+        graph_vacation={
+            "status": "alwaysEnabled",
+            "externalAudience": "none",
+            "internalReplyMessage": "Internal-only reply",
+            "externalReplyMessage": "",
+        }
+    )
+    destination = State(
+        graph_vacation_write_normalizer=lambda setting: {
+            **setting,
+            "externalReplyMessage": setting["internalReplyMessage"],
+        }
+    )
+    h = Harness(
+        tmp_path,
+        source_type="graph_settings",
+        dest_type="ews_settings",
+        source_state=source,
+        dest_state=destination,
+        options=Options(
+            verify=False, settings_filters=False, settings_vacation=True, settings_signatures=False
+        ),
+    )
+
+    assert h.run().status == "completed"
+    assert destination.graph_vacation["externalAudience"] == "none"
+    assert destination.graph_vacation["externalReplyMessage"] == "Internal-only reply"
+    assert destination.operations.count("graph-vacation:set") == 1
+    assert h.run().status == "completed"
+    assert destination.operations.count("graph-vacation:set") == 1
+    assert h.task["already"] == 1
+    assert h.task["copied"] == 0
+
+
 @pytest.mark.parametrize(
     ("action", "reason"),
     [

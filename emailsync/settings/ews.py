@@ -569,6 +569,10 @@ class EwsSettingsClient:
                 internal_reply = external_reply
             elif not external_reply:
                 external_reply = internal_reply
+                external_audience = "None"
+                self._log_info(
+                    "External Exchange automatic-reply message is empty; limiting replies to internal senders."
+                )
         values = {
             "state": state,
             "external_audience": external_audience,
