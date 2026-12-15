@@ -10,10 +10,10 @@ Roughly in priority order; open an issue/PR to reprioritise.
 - **JMAP Contacts / Calendars as destinations** (RFC 9610 / draft-ietf-jmap-calendars) — done.
 - **JMAP Contacts / Calendars as sources** (needs JSContact/JSCalendar → vCard/ICS).
 - Gmail mbox import from Google Takeout — done.
-- Microsoft 365 / Outlook.com mail over IMAP with OAuth — done; one-way contacts/calendars through
-  Microsoft Graph — done.
+- Microsoft 365 / Outlook.com mail over IMAP with OAuth and one-way contacts/calendars through
+  Microsoft Graph — done. Contacts destination — done; calendar destination is next.
 - Microsoft Graph delta change tracking for faster repeat runs.
-- Write-back / two-way Microsoft Graph migrations.
+- Two-way Microsoft Graph migrations are not planned yet.
 - Nested contact folders — done.
 - Contact photos and event attachments.
 - Shared-mailbox contacts and calendars — done.
@@ -44,6 +44,7 @@ Roughly in priority order; open an issue/PR to reprioritise.
 - IMAP destination: `APPEND` once + server-side `COPY`/`MULTIAPPEND` for messages with several
   labels (currently appended once per target folder).
 - JMAP destination: batching several `Email/import` calls per request.
+- Graph `$batch` for faster destination writes.
 - Streaming very large messages to disk instead of memory.
 
 ## App

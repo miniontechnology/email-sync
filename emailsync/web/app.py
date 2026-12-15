@@ -31,6 +31,7 @@ from emailsync.config import Settings, load_settings
 from emailsync.connectors.dav import DavClient
 from emailsync.crypto import SecretBox
 from emailsync.dav.collections import collection_rows
+from emailsync.dav.graph_dest import GraphContactsDestination
 from emailsync.dav.graph_source import GraphSource
 from emailsync.dav.jmap_dest import JmapDavDestination
 from emailsync.dav.source import DavSource, check_takeout_files
@@ -1415,7 +1416,7 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                 Endpoint.from_dict(mail_endpoints.get(side)) if isinstance(mail_endpoints, dict) else None
             )
             endpoint = _inherit_mail_settings(endpoint, mail_endpoint, accounts=accounts)
-        return resolve_endpoint(endpoint, accounts, token_manager), options
+        return resolve_endpoint(endpoint, accounts, token_manager, write=(side == "dest")), options
 
     @app.post("/api/test")
     async def test_endpoint(request: Request):
@@ -1446,6 +1447,15 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                     dest.connect()
                     folders = [
                         {"source": item["displayname"], "target": item["id"]} for item in dest.collections
+                    ]
+                finally:
+                    dest.close()
+            elif endpoint.type == "graph" and side == "dest" and kind == "contacts":
+                dest = GraphContactsDestination(endpoint, kind)
+                try:
+                    dest.connect()
+                    folders = [
+                        {"source": item["displayname"], "target": item["href"]} for item in dest.collections
                     ]
                 finally:
                     dest.close()
@@ -1683,6 +1693,17 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                             dest.close()
 
                     dest_collections = await asyncio.to_thread(discover_jmap_collections)
+                elif dest_endpoint.type == "graph" and kind == "contacts":
+
+                    def discover_graph_collections():
+                        dest = GraphContactsDestination(dest_endpoint, kind)
+                        try:
+                            dest.connect()
+                            return [item["displayname"] for item in dest.collections]
+                        finally:
+                            dest.close()
+
+                    dest_collections = await asyncio.to_thread(discover_graph_collections)
                 elif dest_endpoint.type == expected_source_type:
 
                     def discover_dav_collections():

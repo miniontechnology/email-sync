@@ -4,6 +4,7 @@ from urllib.parse import quote
 
 from emailsync.connectors.graph import GraphClient, GraphForbiddenError, GraphNotFoundError
 from emailsync.dav.graph_convert import contact_to_vcard, event_to_ics
+from emailsync.dav.graph_folders import contact_folder_entries
 from emailsync.dav.source import DavScope, _decode_objects
 from emailsync.errors import PermanentError
 
@@ -93,52 +94,7 @@ class GraphSource:
                     {"href": f"{self.user_path}/contacts", "displayname": "Contacts"},
                 )
             ]
-
-            def folder_sort_key(folder):
-                return (
-                    str(folder.get("displayName") or "").casefold(),
-                    str(folder.get("id") or ""),
-                )
-
-            visited = set()
-
-            def add_folder(folder, ancestors=(), depth=0):
-                folder_id = str(folder.get("id") or "")
-                if folder_id and folder_id in visited:
-                    return
-                if folder_id:
-                    visited.add(folder_id)
-                display_name = str(folder.get("displayName") or folder_id or "Contacts")
-                name = " › ".join((*ancestors, display_name)) if ancestors else display_name
-                entries.append(
-                    (
-                        name,
-                        {
-                            "href": f"{self.user_path}/contactFolders/{quote(folder_id, safe='')}/contacts",
-                            "id": folder.get("id"),
-                            "displayname": folder.get("displayName") or "",
-                        },
-                    )
-                )
-                if not folder_id or depth >= 10:
-                    return
-                try:
-                    children = list(
-                        self.client.iter_values(
-                            f"{self.user_path}/contactFolders/{quote(folder_id, safe='')}/childFolders",
-                            {"$top": 100},
-                        )
-                    )
-                except GraphNotFoundError:
-                    return
-                children.sort(key=folder_sort_key)
-                for child in children:
-                    add_folder(child, (*ancestors, display_name), depth + 1)
-
-            folders = list(self.client.iter_values(f"{self.user_path}/contactFolders", {"$top": 100}))
-            folders.sort(key=folder_sort_key)
-            for folder in folders:
-                add_folder(folder)
+            entries.extend(contact_folder_entries(self.client, self.user_path))
             return _unique_scopes(entries)
 
         calendars = list(self.client.iter_values(f"{self.user_path}/calendars", {"$top": 100}))

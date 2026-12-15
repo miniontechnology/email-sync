@@ -1,4 +1,4 @@
-"""Microsoft Graph HTTP client for read-only contacts and calendar access."""
+"""Microsoft Graph HTTP client for contacts and calendar access."""
 
 import datetime as dt
 from email.utils import parsedate_to_datetime
@@ -19,6 +19,14 @@ class GraphNotFoundError(PermanentError):
 
 class GraphForbiddenError(PermanentError):
     status_code = 403
+
+
+class GraphBadRequestError(PermanentError):
+    status_code = 400
+
+
+class GraphPreconditionFailedError(PermanentError):
+    status_code = 412
 
 
 def _response_message(response):
@@ -68,12 +76,24 @@ class GraphClient:
             return path_or_url
         return urljoin(f"{self.base}/", path_or_url.lstrip("/"))
 
-    def get(self, path_or_url, params=None, headers=None) -> dict:
+    def _request(self, method, path_or_url, params=None, json_body=None, headers=None) -> dict:
         url = self._url(path_or_url)
         try:
-            response = self.http.get(url, params=params, headers=headers, auth=self.auth)
+            response = self.http.request(
+                method,
+                url,
+                params=params,
+                json=json_body,
+                headers=headers,
+                auth=self.auth,
+            )
         except Exception as exc:
-            raise wrap(exc) from exc
+            wrapped = wrap(exc)
+            if method == "POST" and isinstance(wrapped, TransientError):
+                raise PermanentError(
+                    "Microsoft Graph POST outcome is unknown after a transport error."
+                ) from exc
+            raise wrapped from exc
 
         status = response.status_code
         message = _response_message(response)
@@ -83,6 +103,22 @@ class GraphClient:
             raise GraphForbiddenError(f"Microsoft Graph refused access (HTTP 403): {message}")
         if status == 404:
             raise GraphNotFoundError(f"Microsoft Graph returned HTTP 404: {message}")
+        if status == 400:
+            raise GraphBadRequestError(f"Microsoft Graph returned HTTP 400: {message}")
+        if status == 412:
+            raise GraphPreconditionFailedError(f"Microsoft Graph returned HTTP 412: {message}")
+        if method == "POST" and status in (429, 503):
+            retry_after = response.headers.get("Retry-After")
+            if retry_after:
+                raise ThrottledError(
+                    f"Microsoft Graph returned HTTP {status}: {message}",
+                    _retry_after(retry_after),
+                )
+            raise PermanentError(
+                f"Microsoft Graph POST returned HTTP {status} without Retry-After: {message}"
+            )
+        if method == "POST" and status >= 500:
+            raise PermanentError(f"Microsoft Graph POST outcome is unknown (HTTP {status}): {message}")
         if status in THROTTLED_STATUSES:
             raise ThrottledError(
                 f"Microsoft Graph returned HTTP {status}: {message}",
@@ -92,13 +128,31 @@ class GraphClient:
             raise TransientError(f"Microsoft Graph returned HTTP {status}: {message}")
         if status >= 400:
             raise PermanentError(f"Microsoft Graph returned HTTP {status}: {message}")
+        if status == 204 or (method != "GET" and not response.content):
+            return {}
         try:
             payload = response.json()
         except ValueError as exc:
+            if method == "POST":
+                raise PermanentError("Microsoft Graph POST outcome is unknown after invalid JSON.") from exc
             raise TransientError("Microsoft Graph returned invalid JSON") from exc
         if not isinstance(payload, dict):
+            if method == "POST":
+                raise PermanentError("Microsoft Graph POST outcome is unknown after an invalid response.")
             raise TransientError("Microsoft Graph returned an unexpected JSON value")
         return payload
+
+    def get(self, path_or_url, params=None, headers=None) -> dict:
+        return self._request("GET", path_or_url, params=params, headers=headers)
+
+    def post(self, path, json) -> dict:
+        return self._request("POST", path, json_body=json)
+
+    def patch(self, path, json, headers=None) -> dict:
+        return self._request("PATCH", path, json_body=json, headers=headers)
+
+    def delete(self, path) -> dict:
+        return self._request("DELETE", path)
 
     def iter_values(self, path, params=None, headers=None):
         url = path

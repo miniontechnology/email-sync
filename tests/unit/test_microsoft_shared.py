@@ -13,7 +13,7 @@ from emailsync.db import Store
 from emailsync.errors import PermanentError, ReauthRequired
 from emailsync.jobs.manager import JobManager
 from emailsync.oauth import TokenManager
-from emailsync.options import Endpoint
+from emailsync.options import Endpoint, JobConfig, Options
 from emailsync.providers import PROVIDER_PRESETS
 from emailsync.web.app import create_app
 
@@ -56,15 +56,33 @@ def test_microsoft_shared_scopes_preserve_default_resource_order():
         "openid email profile offline_access https://outlook.office.com/IMAP.AccessAsUser.All "
         "https://graph.microsoft.com/Contacts.Read https://graph.microsoft.com/Calendars.Read "
         "https://graph.microsoft.com/Contacts.Read.Shared "
-        "https://graph.microsoft.com/Calendars.Read.Shared"
+        "https://graph.microsoft.com/Calendars.Read.Shared "
+        "https://graph.microsoft.com/Contacts.ReadWrite "
+        "https://graph.microsoft.com/Calendars.ReadWrite "
+        "https://graph.microsoft.com/Contacts.ReadWrite.Shared "
+        "https://graph.microsoft.com/Calendars.ReadWrite.Shared"
     )
-    assert list(preset["token_scopes"]) == ["imap", "graph", "graph_shared"]
+    assert list(preset["token_scopes"]) == [
+        "imap",
+        "graph",
+        "graph_shared",
+        "graph_write",
+        "graph_shared_write",
+    ]
     assert preset["token_scopes"]["graph"] == (
         "https://graph.microsoft.com/Contacts.Read https://graph.microsoft.com/Calendars.Read offline_access"
     )
     assert preset["token_scopes"]["graph_shared"] == (
         "https://graph.microsoft.com/Contacts.Read.Shared "
         "https://graph.microsoft.com/Calendars.Read.Shared offline_access"
+    )
+    assert preset["token_scopes"]["graph_write"] == (
+        "https://graph.microsoft.com/Contacts.ReadWrite "
+        "https://graph.microsoft.com/Calendars.ReadWrite offline_access"
+    )
+    assert preset["token_scopes"]["graph_shared_write"] == (
+        "https://graph.microsoft.com/Contacts.ReadWrite.Shared "
+        "https://graph.microsoft.com/Calendars.ReadWrite.Shared offline_access"
     )
 
 
@@ -132,17 +150,101 @@ def test_resolve_delegated_microsoft_act_as_uses_imap_and_graph_shared_resources
         accounts,
         token_manager,
     )
+    resolve_endpoint(
+        Endpoint("graph", account_id=account_id),
+        accounts,
+        token_manager,
+        write=True,
+    )
+    resolve_endpoint(
+        Endpoint("graph", account_id=account_id, act_as="shared@example.test"),
+        accounts,
+        token_manager,
+        write=True,
+    )
     resolve_endpoint(Endpoint("graph", account_id=account_id), accounts, token_manager)
 
     assert imap.username == "shared@example.test"
     assert imap.login_username == imap.authzid == ""
     assert graph.login_username == graph.authzid == ""
-    assert [resource for resource in token_manager.resources] == ["imap", "graph_shared", "graph"]
+    assert [resource for resource in token_manager.resources] == [
+        "imap",
+        "graph_shared",
+        "graph_write",
+        "graph_shared_write",
+        "graph",
+    ]
     assert not imap.microsoft_app_only
     assert "microsoft_app_only" not in imap.to_dict()
 
 
-def test_graph_shared_refresh_uses_shared_scope_and_reauths_on_missing_consent(tmp_path):
+def test_job_manager_uses_graph_write_resource_only_for_destination(tmp_path):
+    settings = Settings(tmp_path, "test-key", 2, True, "INFO")
+    store = Store(settings.db_path)
+    secretbox = SecretBox.from_settings(settings.secret_key, settings.data_dir)
+    account_id = store.create_account("Microsoft", _microsoft_config(), None)
+    manager = JobManager(store, secretbox, settings)
+    config = JobConfig(
+        "Graph contacts",
+        {
+            "mail": {"source": None, "dest": None},
+            "contacts": {
+                "source": Endpoint("graph", account_id=account_id),
+                "dest": Endpoint("graph", account_id=account_id),
+            },
+            "calendars": {"source": None, "dest": None},
+        },
+        Options(),
+    )
+
+    job_id = manager.create_job(config)
+    resolved = manager._load_config(store.get_job(job_id))
+
+    assert resolved.endpoints["contacts"]["source"].token_provider.resource == "graph"
+    assert resolved.endpoints["contacts"]["dest"].token_provider.resource == "graph_write"
+
+
+def test_api_graph_destination_uses_shared_write_resource(tmp_path, monkeypatch):
+    settings = Settings(tmp_path, "test-key", 2, True, "INFO")
+    store = Store(settings.db_path)
+    secretbox = SecretBox.from_settings(settings.secret_key, settings.data_dir)
+    account_id = store.create_account("Microsoft", _microsoft_config(), None)
+    resources = []
+
+    class FakeGraphDestination:
+        def __init__(self, endpoint, kind):
+            resources.append(endpoint.token_provider.resource)
+            self.collections = []
+
+        def connect(self):
+            return self
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr("emailsync.web.app.GraphContactsDestination", FakeGraphDestination)
+    manager = JobManager(store, secretbox, settings)
+    manager._scheduler_loop = lambda: None
+    with TestClient(create_app(settings, store, manager)) as client:
+        response = client.post(
+            "/api/test",
+            json={
+                "kind": "contacts",
+                "side": "dest",
+                "endpoint": {
+                    "type": "graph",
+                    "account_id": account_id,
+                    "act_as": "shared@example.test",
+                },
+            },
+        )
+
+    assert response.status_code == 200
+    assert resources == ["graph_shared_write"]
+
+
+@pytest.mark.parametrize("resource", ("graph_shared", "graph_write", "graph_shared_write"))
+def test_graph_resource_refresh_uses_scope_and_reauths_on_missing_consent(tmp_path, resource):
     settings = Settings(tmp_path, "test-key", 2, True, "INFO")
     store = Store(settings.db_path)
     secretbox = SecretBox.from_settings(settings.secret_key, settings.data_dir)
@@ -174,7 +276,7 @@ def test_graph_shared_refresh_uses_shared_scope_and_reauths_on_missing_consent(t
                 },
             )
         form = dict(parse_qsl(request.content.decode()))
-        assert form["scope"] == PROVIDER_PRESETS["microsoft"]["token_scopes"]["graph_shared"]
+        assert form["scope"] == PROVIDER_PRESETS["microsoft"]["token_scopes"][resource]
         return httpx.Response(
             400,
             json={
@@ -185,11 +287,11 @@ def test_graph_shared_refresh_uses_shared_scope_and_reauths_on_missing_consent(t
 
     manager = TokenManager(store, secretbox, transport=httpx.MockTransport(handler))
     with pytest.raises(ReauthRequired):
-        manager.provider(account_id, resource="graph_shared").token()
+        manager.provider(account_id, resource=resource).token()
 
     request = next(request for request in requests if request.url.path.endswith("/token"))
     form = dict(parse_qsl(request.content.decode()))
-    assert form["scope"] == PROVIDER_PRESETS["microsoft"]["token_scopes"]["graph_shared"]
+    assert form["scope"] == PROVIDER_PRESETS["microsoft"]["token_scopes"][resource]
 
 
 @pytest.mark.parametrize("kind", ["contacts", "calendars"])

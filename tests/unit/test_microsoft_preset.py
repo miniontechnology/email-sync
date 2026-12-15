@@ -24,7 +24,10 @@ MICROSOFT_CLIENT_REQUIRED = (
 MICROSOFT_SCOPES = (
     "openid email profile offline_access https://outlook.office.com/IMAP.AccessAsUser.All "
     "https://graph.microsoft.com/Contacts.Read https://graph.microsoft.com/Calendars.Read "
-    "https://graph.microsoft.com/Contacts.Read.Shared https://graph.microsoft.com/Calendars.Read.Shared"
+    "https://graph.microsoft.com/Contacts.Read.Shared https://graph.microsoft.com/Calendars.Read.Shared "
+    "https://graph.microsoft.com/Contacts.ReadWrite https://graph.microsoft.com/Calendars.ReadWrite "
+    "https://graph.microsoft.com/Contacts.ReadWrite.Shared "
+    "https://graph.microsoft.com/Calendars.ReadWrite.Shared"
 )
 
 

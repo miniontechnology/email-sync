@@ -606,7 +606,9 @@ class JobManager:
             accounts = load_accounts(self.store, self.secretbox)
             for pair in config.endpoints.values():
                 for side, endpoint in pair.items():
-                    pair[side] = resolve_endpoint(endpoint, accounts, self.token_manager)
+                    pair[side] = resolve_endpoint(
+                        endpoint, accounts, self.token_manager, write=(side == "dest")
+                    )
         return config
 
     def _scheduler_loop(self):

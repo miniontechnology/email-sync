@@ -17,6 +17,7 @@ DAY_CODES = {
     "saturday": "SA",
 }
 RECURRENCE_INDEXES = {"first": 1, "second": 2, "third": 3, "fourth": 4, "last": -1}
+UID_PROPERTY_ID = "String {6f0f4b7e-2f6b-4a8e-9d3c-5b1e7c2a9f41} Name EmailSyncUid"
 RECUR_FREQS = {
     "daily": "DAILY",
     "weekly": "WEEKLY",
@@ -35,6 +36,10 @@ def _text(value):
 
 def _escape_text(value):
     return _text(value).replace("\\", "\\\\").replace("\n", "\\n").replace(",", "\\,").replace(";", "\\;")
+
+
+def _escape_parameter(value):
+    return _text(value).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
 
 
 def _fold_line(line):
@@ -96,7 +101,8 @@ def contact_to_vcard(contact: dict) -> str:
 
     for email in emails:
         if isinstance(email, dict) and _text(email.get("address")).strip():
-            lines.append(f"EMAIL;TYPE=INTERNET:{_escape_text(_text(email['address']).strip())}")
+            email_name = f';X-EMAIL-NAME="{_escape_parameter(email.get("name"))}"' if "name" in email else ""
+            lines.append(f"EMAIL;TYPE=INTERNET{email_name}:{_escape_text(_text(email['address']).strip())}")
 
     for number in contact.get("businessPhones") or []:
         if _text(number).strip():
@@ -107,6 +113,14 @@ def contact_to_vcard(contact: dict) -> str:
     mobile = _text(contact.get("mobilePhone")).strip()
     if mobile:
         lines.append(f"TEL;TYPE=CELL:{_escape_text(mobile)}")
+
+    profession = _text(contact.get("profession")).strip()
+    if profession:
+        lines.append(f"ROLE:{_escape_text(profession)}")
+
+    for address in contact.get("imAddresses") or []:
+        if _text(address).strip():
+            lines.append(f"IMPP:{_escape_text(address)}")
 
     for address_type, field in (("HOME", "homeAddress"), ("WORK", "businessAddress"), ("", "otherAddress")):
         address = contact.get(field) or {}
@@ -143,6 +157,250 @@ def contact_to_vcard(contact: dict) -> str:
 
     lines.append("END:VCARD")
     return "\r\n".join(_fold_line(line) for line in lines) + "\r\n"
+
+
+def _split_vcard(value, delimiter, *, quote_aware=False, maxsplit=-1):
+    parts = []
+    current = []
+    escaped = False
+    quoted = False
+    for char in value:
+        if escaped:
+            current.append(char)
+            escaped = False
+        elif char == "\\":
+            current.append(char)
+            escaped = True
+        elif char == '"' and quote_aware:
+            current.append(char)
+            quoted = not quoted
+        elif (
+            char == delimiter and (not quote_aware or not quoted) and (maxsplit < 0 or len(parts) < maxsplit)
+        ):
+            parts.append("".join(current))
+            current = []
+        else:
+            current.append(char)
+    parts.append("".join(current))
+    return parts
+
+
+def _unescape_vcard(value):
+    result = []
+    escaped = False
+    for char in value:
+        if escaped:
+            result.append("\n" if char in "nN" else char)
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        else:
+            result.append(char)
+    if escaped:
+        result.append("\\")
+    return "".join(result)
+
+
+def _vcard_properties(data):
+    text = data.decode("utf-8", "replace") if isinstance(data, bytes) else str(data)
+    unfolded = re.sub(r"\r?\n[ \t]", "", text)
+    for line in unfolded.splitlines():
+        name_value = _split_vcard(line, ":", quote_aware=True, maxsplit=1)
+        if len(name_value) < 2:
+            continue
+        raw_name, value = name_value
+        name_parts = _split_vcard(raw_name, ";", quote_aware=True)
+        name = name_parts[0].rsplit(".", 1)[-1].upper()
+        parameters = {}
+        for parameter in name_parts[1:]:
+            key, separator, raw_value = parameter.partition("=")
+            if not separator:
+                key, raw_value = "TYPE", parameter
+            key = key.strip().upper()
+            raw_value = raw_value.strip()
+            if len(raw_value) >= 2 and raw_value[0] == raw_value[-1] == '"':
+                raw_value = raw_value[1:-1]
+            if key == "TYPE":
+                values = _split_vcard(raw_value, ",", quote_aware=True)
+                parameters.setdefault(key, []).extend(_unescape_vcard(item).strip() for item in values)
+            else:
+                parameters[key] = _unescape_vcard(raw_value)
+        yield name, parameters, value
+
+
+def _empty_graph_address():
+    return {"street": "", "city": "", "state": "", "postalCode": "", "countryOrRegion": ""}
+
+
+def vcard_to_graph_contact(data: bytes) -> dict:
+    contact = {
+        "displayName": "",
+        "surname": "",
+        "givenName": "",
+        "middleName": "",
+        "title": "",
+        "generation": "",
+        "nickName": "",
+        "emailAddresses": [],
+        "businessPhones": [],
+        "homePhones": [],
+        "mobilePhone": "",
+        "businessAddress": _empty_graph_address(),
+        "homeAddress": _empty_graph_address(),
+        "otherAddress": _empty_graph_address(),
+        "companyName": "",
+        "department": "",
+        "jobTitle": "",
+        "profession": "",
+        "birthday": None,
+        "personalNotes": "",
+        "businessHomePage": "",
+        "categories": [],
+        "imAddresses": [],
+    }
+    extra = []
+    notes = []
+    properties = list(_vcard_properties(data))
+    contact["displayName"] = next(
+        (_unescape_vcard(value) for name, _parameters, value in properties if name == "FN"),
+        "",
+    )
+
+    def preserve(label, value):
+        if value:
+            extra.append(f"{label}: {value}")
+
+    im_properties = {"X-AIM", "X-ICQ", "X-JABBER", "X-MSN", "X-SKYPE", "X-YAHOO"}
+    for name, parameters, raw_value in properties:
+        if name in ("BEGIN", "END", "VERSION", "UID", "REV"):
+            continue
+        value = _unescape_vcard(raw_value)
+        if name == "FN" and not contact["displayName"]:
+            contact["displayName"] = value
+        elif name == "N":
+            components = [_unescape_vcard(part) for part in _split_vcard(raw_value, ";")]
+            components += [""] * max(0, 5 - len(components))
+            for field, component in zip(
+                ("surname", "givenName", "middleName", "title", "generation"),
+                components[:5],
+                strict=True,
+            ):
+                if component:
+                    contact[field] = component
+            for component in components[5:]:
+                preserve("N", component)
+        elif name == "NICKNAME" and not contact["nickName"]:
+            contact["nickName"] = value
+        elif name == "EMAIL":
+            address = value.strip()
+            if not address:
+                continue
+            if len(contact["emailAddresses"]) >= 3:
+                preserve("EMAIL", address)
+                continue
+            if "X-EMAIL-NAME" in parameters:
+                email_name = parameters["X-EMAIL-NAME"]
+            else:
+                email_name = parameters.get("CN") or contact["displayName"] or address
+            contact["emailAddresses"].append({"address": address, "name": email_name})
+        elif name == "TEL":
+            number = value.strip()
+            if not number:
+                continue
+            types = {item.casefold() for item in parameters.get("TYPE", [])}
+            if types & {"cell", "mobile"}:
+                if not contact["mobilePhone"]:
+                    contact["mobilePhone"] = number
+                else:
+                    contact["businessPhones"].append(number)
+            elif "home" in types:
+                contact["homePhones"].append(number)
+            else:
+                contact["businessPhones"].append(number)
+        elif name == "ADR":
+            components = [_unescape_vcard(part) for part in _split_vcard(raw_value, ";")]
+            components += [""] * max(0, 7 - len(components))
+            po_box, extended, street, city, state, postal_code, country = components[:7]
+            types = {item.casefold() for item in parameters.get("TYPE", [])}
+            target = (
+                "homeAddress" if "home" in types else "businessAddress" if "work" in types else "otherAddress"
+            )
+            address = {
+                "street": "\n".join(part for part in (street, extended) if part),
+                "city": city,
+                "state": state,
+                "postalCode": postal_code,
+                "countryOrRegion": country,
+            }
+            if any(address.values()):
+                if any(contact[target].values()):
+                    if target != "otherAddress" and not any(contact["otherAddress"].values()):
+                        target = "otherAddress"
+                    else:
+                        preserve("ADR", value)
+                        continue
+                contact[target] = address
+            preserve("ADR PO Box", po_box)
+            for component in components[7:]:
+                preserve("ADR", component)
+        elif name == "ORG":
+            components = [_unescape_vcard(part) for part in _split_vcard(raw_value, ";")]
+            if components and not contact["companyName"]:
+                contact["companyName"] = components[0]
+            if len(components) > 1 and not contact["department"]:
+                contact["department"] = components[1]
+            for component in components[2:]:
+                preserve("ORG", component)
+        elif name == "TITLE" and not contact["jobTitle"]:
+            contact["jobTitle"] = value
+        elif name == "ROLE" and not contact["profession"]:
+            contact["profession"] = value
+        elif name == "BDAY":
+            birthday = value.strip()
+            if birthday.startswith("--"):
+                preserve("BDAY", birthday)
+                continue
+            normalized = re.match(r"^(\d{4})-?(\d{2})-?(\d{2})", birthday)
+            if not normalized:
+                preserve("BDAY", birthday)
+                continue
+            try:
+                date = dt.date(*(int(part) for part in normalized.groups()))
+            except ValueError:
+                preserve("BDAY", birthday)
+                continue
+            if contact["birthday"]:
+                preserve("BDAY", birthday)
+            else:
+                contact["birthday"] = f"{date.isoformat()}T00:00:00Z"
+        elif name == "NOTE":
+            if value:
+                notes.append(value)
+        elif name == "URL":
+            if not contact["businessHomePage"]:
+                contact["businessHomePage"] = value
+            else:
+                preserve("URL", value)
+        elif name == "CATEGORIES":
+            contact["categories"].extend(
+                item
+                for item in (_unescape_vcard(part).strip() for part in _split_vcard(raw_value, ","))
+                if item
+            )
+        elif name == "IMPP" or name in im_properties:
+            address = value.strip()
+            if not address:
+                continue
+            if len(contact["imAddresses"]) >= 3:
+                preserve(name, address)
+            else:
+                contact["imAddresses"].append(address)
+
+    contact["personalNotes"] = "\n\n".join(notes)
+    if extra:
+        imported = "Additional details (imported):\n" + "\n".join(extra)
+        contact["personalNotes"] = "\n\n".join(note for note in (contact["personalNotes"], imported) if note)
+    return contact
 
 
 def tz_for(name):

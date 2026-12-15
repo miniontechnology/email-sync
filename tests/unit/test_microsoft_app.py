@@ -262,6 +262,7 @@ def test_microsoft_app_endpoint_resolution_targets_mailbox_and_scope(tmp_path, e
             }
         },
         manager,
+        write=endpoint_type == "graph",
     )
 
     assert endpoint.username == "alice@example.com"
@@ -636,3 +637,26 @@ def test_bulk_preview_accepts_microsoft_app_source_and_sets_act_as(tmp_path):
     assert endpoints["source"]["act_as"] == "source@example.test"
     assert endpoints["dest"]["act_as"] == "destination@example.test"
     assert job["config"]["options"]["dry_run"] is True
+
+
+def test_bulk_preview_accepts_microsoft_app_graph_contacts_both_sides(tmp_path):
+    settings, store, secretbox = _system(tmp_path)
+    app_id = _create_app_account(store, secretbox)
+    manager = JobManager(store, secretbox, settings)
+    manager._scheduler_loop = lambda: None
+    form = {
+        "name": "App contacts",
+        "users": "source@example.test -> destination@example.test",
+        "contacts_source_type": "graph",
+        "contacts_source_account_id": str(app_id),
+        "contacts_dest_type": "graph",
+        "contacts_dest_account_id": str(app_id),
+        "workers": "1",
+    }
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        preview = client.post("/jobs/bulk", data=form)
+
+    assert preview.status_code == 200
+    assert "App contacts: source@example.test → destination@example.test" in preview.text
+    assert store.list_jobs() == []
