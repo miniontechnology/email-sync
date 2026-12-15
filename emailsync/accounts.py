@@ -30,9 +30,9 @@ ADMIN_MODES = {
     "ews_delegate",
 }
 ADMIN_ENDPOINT_TYPES = {
-    "stalwart": {"imap", "jmap", "carddav", "caldav", "ews"},
-    "master": {"imap"},
-    "authzid": {"imap"},
+    "stalwart": {"imap", "jmap", "carddav", "caldav", "ews", "managesieve"},
+    "master": {"imap", "managesieve"},
+    "authzid": {"imap", "managesieve"},
     "google": {"gmail", "imap", "carddav", "caldav"},
     "microsoft": {"imap", "graph"},
     "ews_impersonation": {"ews"},
@@ -65,6 +65,17 @@ def check_account_compat(endpoint: Endpoint, account) -> str | None:
     auth_method = config.get("auth_method", "password")
     preset = PROVIDER_PRESETS.get(config.get("type"))
     admin_mode = config.get("admin_mode", "")
+    if endpoint.type in ("managesieve", "jmap") and config.get("type") in (
+        "ews",
+        "google",
+        "google_workspace",
+        "microsoft",
+        "microsoft_app",
+    ):
+        return (
+            f"Account '{name}' is not compatible with ManageSieve or JMAP account settings; "
+            "use a generic password account."
+        )
     if admin_mode not in ADMIN_MODES:
         return f"Account '{name}' has an unsupported admin access mode."
     if config.get("type") == "google_workspace" and admin_mode != "google":
@@ -138,7 +149,11 @@ def check_account_compat(endpoint: Endpoint, account) -> str | None:
         return f"Account '{name}' uses a static token, which IMAP can't use; use a password or OAuth"
     if endpoint.type in ("imap", "gmail") and not config.get("host"):
         return f"Account '{name}' is missing a host required by IMAP"
-    if endpoint.type in ("jmap", "carddav", "caldav") and not config.get("url"):
+    if endpoint.type == "managesieve" and not (endpoint.host or config.get("host")):
+        return f"Account '{name}' is missing a host required by ManageSieve"
+    if endpoint.type == "jmap" and not (endpoint.url or config.get("url")):
+        return f"Account '{name}' is missing a URL required by JMAP"
+    if endpoint.type in ("jmap", "carddav", "caldav") and not config.get("url") and not endpoint.url:
         return f"Account '{name}' is missing a URL required by {endpoint.type.upper()}"
     return None
 
@@ -160,9 +175,17 @@ def resolve_endpoint(
         raise PermanentError(error)
     config = account.get("config", {})
     secrets = account.get("secrets", {})
+    connection_overrides = {}
+    if endpoint.type in ("managesieve", "jmap"):
+        for field in ("host", "port", "security", "url", "insecure_tls"):
+            value = getattr(endpoint, field)
+            if field == "insecure_tls" or value not in ("", 0, None):
+                connection_overrides[field] = value
     for field in ACCOUNT_CONNECTION_FIELDS:
         if field in config:
             setattr(endpoint, field, config[field])
+    for field, value in connection_overrides.items():
+        setattr(endpoint, field, value)
     preset = PROVIDER_PRESETS.get(config.get("type"))
     if preset:
         for field, value in preset["endpoints"][endpoint.type].items():

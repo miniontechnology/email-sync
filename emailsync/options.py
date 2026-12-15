@@ -5,7 +5,7 @@ from dataclasses import asdict, dataclass, field, fields
 from typing import Any
 
 SECRET_FIELDS = ("password", "token")
-KINDS = ("mail", "contacts", "calendars")
+KINDS = ("mail", "contacts", "calendars", "settings")
 
 MAIL_SOURCE_TYPES = ("imap", "gmail", "ews")
 MAIL_TWO_WAY_SOURCE_TYPES = ("imap", "gmail")
@@ -19,6 +19,8 @@ CONTACTS_TWO_WAY_SOURCE_TYPES = ("carddav",)
 CONTACTS_TWO_WAY_DEST_TYPES = ("carddav",)
 CALENDARS_TWO_WAY_SOURCE_TYPES = ("caldav",)
 CALENDARS_TWO_WAY_DEST_TYPES = ("caldav",)
+SETTINGS_SOURCE_TYPES = ("managesieve", "jmap")
+SETTINGS_DEST_TYPES = ("managesieve", "jmap")
 
 
 def act_as_error(act_as: str, admin_mode: str = "", master_separator: str = "*") -> str | None:
@@ -84,6 +86,8 @@ class Endpoint:
             return f"Microsoft 365 / Outlook {username}".strip()
         if self.type in ("imap", "gmail"):
             return f"{self.type.upper()} {username}@{self.host}:{self.effective_port()}"
+        if self.type == "managesieve":
+            return f"ManageSieve {username}@{self.host}:{self.effective_port()}"
         if self.type == "mbox":
             return f"{len(self.files)} Takeout file(s)"
         if self.type == "file":
@@ -93,6 +97,8 @@ class Endpoint:
     def effective_port(self) -> int:
         if self.port:
             return self.port
+        if self.type == "managesieve":
+            return 4190
         return 993 if self.security == "ssl" else 143
 
 
@@ -122,6 +128,9 @@ class Options:
     dav_match_fingerprint: bool = True
     graph_contact_photos: bool = True
     graph_event_attachments: bool = True
+    settings_filters: bool = True
+    settings_vacation: bool = True
+    settings_signatures: bool = True
     two_way: bool = False
     max_deletions: int = 50
     max_deletion_percent: int = 10
@@ -153,6 +162,12 @@ class JobConfig:
     name: str
     endpoints: dict[str, dict[str, Endpoint | None]]  # kind -> {"source": ep, "dest": ep}
     options: Options
+
+    def __post_init__(self):
+        for kind in KINDS:
+            pair = self.endpoints.setdefault(kind, {})
+            pair.setdefault("source", None)
+            pair.setdefault("dest", None)
 
     @classmethod
     def from_dict(cls, data: dict, secrets: dict | None = None) -> "JobConfig":
@@ -230,7 +245,8 @@ class JobConfig:
             errors.append("Name is required.")
         if not self.enabled_kinds():
             errors.append(
-                "Configure a source and a destination for at least one of mail, contacts or calendars."
+                "Configure a source and a destination for at least one of mail, contacts, calendars "
+                "or account settings."
             )
         if self.options.two_way:
             mail = self.endpoints["mail"]
@@ -249,6 +265,7 @@ class JobConfig:
             "mail": (MAIL_SOURCE_TYPES + ("mbox",), MAIL_DEST_TYPES),
             "contacts": (CONTACTS_SOURCE_TYPES, CONTACTS_DEST_TYPES),
             "calendars": (CALENDARS_SOURCE_TYPES, CALENDARS_DEST_TYPES),
+            "settings": (SETTINGS_SOURCE_TYPES, SETTINGS_DEST_TYPES),
         }
         for kind in KINDS:
             for side, idx in (("source", 0), ("dest", 1)):
@@ -282,7 +299,7 @@ class JobConfig:
                     )
                 label = f"{kind.capitalize()} {side}"
                 if not ep.account_id:
-                    if ep.type in ("imap", "gmail") and not ep.host:
+                    if ep.type in ("imap", "gmail", "managesieve") and not ep.host:
                         errors.append(f"{label}: host is required.")
                     if ep.type in ("jmap", "carddav", "caldav") and not ep.url:
                         errors.append(f"{label}: URL is required.")

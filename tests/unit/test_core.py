@@ -111,6 +111,47 @@ def test_options_split_secret_roundtrip_and_validation(tmp_path):
     assert restored.validate() == []
 
 
+def test_settings_endpoints_validate_without_participating_in_two_way():
+    config = JobConfig(
+        "Account settings",
+        {
+            "settings": {
+                "source": Endpoint("managesieve", host="source", username="alice"),
+                "dest": Endpoint("jmap", url="https://destination", username="bob"),
+            }
+        },
+        Options(),
+    )
+
+    assert config.enabled_kinds() == ["settings"]
+    assert config.two_way_kinds() == []
+    assert config.validate() == []
+    assert config.options.settings_filters is True
+    assert config.options.settings_vacation is True
+    assert config.options.settings_signatures is True
+
+
+def test_settings_endpoint_validation_requires_host_and_manage_sieve_port_is_independent_of_security():
+    config = JobConfig(
+        "Account settings",
+        {
+            "settings": {
+                "source": Endpoint("managesieve", username="alice"),
+                "dest": Endpoint("jmap", url="https://destination", username="bob"),
+            }
+        },
+        Options(),
+    )
+
+    assert "Settings source: host is required." in config.validate()
+    assert Endpoint("managesieve", security="ssl").effective_port() == 4190
+    assert Endpoint("managesieve", security="none").effective_port() == 4190
+    assert Endpoint("managesieve", port=4191).effective_port() == 4191
+    assert Endpoint("managesieve", host="sieve.example").describe() == (
+        "ManageSieve @sieve.example:4190"
+    )
+
+
 def test_db_ledger_transitions_count_attempts(tmp_path):
     store = Store(tmp_path / "test.db")
     job_id = store.create_job("job", {}, None)

@@ -53,7 +53,7 @@ def url_key(url):
 def _same_transport(new, old):
     if new.insecure_tls != old.insecure_tls:
         return False
-    if new.type in ("imap", "gmail"):
+    if new.type in ("imap", "gmail", "managesieve"):
         return new.security == old.security and new.effective_port() == old.effective_port()
     return True
 
@@ -128,7 +128,7 @@ def _identity(endpoint):
         endpoint.type,
         endpoint.account_id,
         endpoint.host.lower(),
-        endpoint.effective_port() if endpoint.type in ("imap", "gmail") else 0,
+        endpoint.effective_port() if endpoint.type in ("imap", "gmail", "managesieve") else 0,
         endpoint.username.lower(),
         endpoint.act_as.lower(),
         endpoint.url.rstrip("/").lower(),

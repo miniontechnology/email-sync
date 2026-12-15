@@ -43,10 +43,13 @@ def admin_account(mode, separator="*"):
     [
         ("stalwart", "imap", "target@example.test%admin@example.test", ""),
         ("stalwart", "jmap", "target@example.test%admin@example.test", ""),
+        ("stalwart", "managesieve", "target@example.test%admin@example.test", ""),
         ("stalwart", "carddav", "target@example.test%admin@example.test", ""),
         ("stalwart", "caldav", "target@example.test%admin@example.test", ""),
         ("master", "imap", "target@example.test*admin@example.test", ""),
+        ("master", "managesieve", "target@example.test*admin@example.test", ""),
         ("authzid", "imap", "admin@example.test", "target@example.test"),
+        ("authzid", "managesieve", "admin@example.test", "target@example.test"),
     ],
 )
 def test_resolve_endpoint_constructs_admin_login(mode, endpoint_type, login_username, authzid):
@@ -61,6 +64,52 @@ def test_resolve_endpoint_constructs_admin_login(mode, endpoint_type, login_user
     assert "target@example.test" in resolved.describe()
     assert "login_username" not in resolved.to_dict()
     assert "authzid" not in resolved.to_dict()
+
+
+def test_generic_saved_account_supports_settings_and_endpoint_connection_values_win():
+    account = admin_account("")
+    managesieve = Endpoint(
+        "managesieve",
+        account_id=1,
+        host="sieve.endpoint.test",
+        port=14190,
+        security="none",
+    )
+    jmap = Endpoint("jmap", account_id=1, url="https://jmap.endpoint.test")
+
+    resolved_sieve = resolve_endpoint(managesieve, {1: account})
+    resolved_jmap = resolve_endpoint(jmap, {1: account})
+
+    assert resolved_sieve.host == "sieve.endpoint.test"
+    assert resolved_sieve.port == 14190
+    assert resolved_sieve.security == "none"
+    assert resolved_sieve.username == "admin@example.test"
+    assert resolved_sieve.password == "admin-secret"
+    assert resolved_jmap.url == "https://jmap.endpoint.test"
+    assert resolved_jmap.password == "admin-secret"
+
+
+@pytest.mark.parametrize(
+    "account_type",
+    ["ews", "google_workspace", "microsoft_app", "microsoft"],
+)
+def test_provider_accounts_are_rejected_for_settings_endpoints(account_type):
+    account = {
+        "name": "Provider account",
+        "config": {
+            "type": account_type,
+            "auth_method": "password",
+            "admin_mode": "",
+            "host": "mail.example.test",
+            "url": "https://mail.example.test",
+        },
+    }
+
+    error = check_account_compat(
+        Endpoint("managesieve", account_id=1, host="sieve.example.test"), account
+    )
+
+    assert error and "not compatible with ManageSieve or JMAP account settings" in error
 
 
 @pytest.mark.parametrize(
