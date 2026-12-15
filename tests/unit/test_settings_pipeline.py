@@ -2569,6 +2569,52 @@ def test_outlook_direct_copy_skips_later_rule_after_unwriteable_stop(tmp_path, s
     assert any("follows a stop rule that could not be translated" in message for _level, message in h.logs)
 
 
+@pytest.mark.parametrize(
+    ("source_type", "provider_label"),
+    [("graph_settings", "Microsoft 365"), ("ews_settings", "Exchange")],
+)
+def test_outlook_settings_use_stable_outlook_sieve_script_name(tmp_path, source_type, provider_label):
+    source = State(
+        outlook_rules=[
+            {
+                "id": "unsupported",
+                "sequence": 1,
+                "displayName": "Unsupported",
+                "isEnabled": True,
+                "conditions": {"unsupportedCondition": True},
+                "actions": {"markAsRead": True},
+            },
+            {
+                "id": "supported",
+                "sequence": 2,
+                "displayName": "Supported",
+                "isEnabled": True,
+                "conditions": {"subjectContains": ["notice"]},
+                "actions": {"markAsRead": True},
+            },
+        ]
+    )
+    destination = State()
+    h = Harness(
+        tmp_path,
+        source_type=source_type,
+        dest_type="managesieve",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    assert [script["name"] for script in destination.scripts] == ["email-sync outlook rules"]
+    assert any(
+        f"Skipping {provider_label} rule 'Unsupported'" in message
+        for _level, message in h.logs
+    )
+
+    assert h.run().status == "completed"
+    assert [script["name"] for script in destination.scripts] == ["email-sync outlook rules"]
+
+
 def test_unowned_equal_graph_rule_is_already_without_folder_creation(tmp_path):
     source = State(
         outlook_rules=[

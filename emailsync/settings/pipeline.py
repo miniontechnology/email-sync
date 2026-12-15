@@ -944,7 +944,9 @@ class SettingsMigration:
         destination_scripts,
         destination_script_error,
         capabilities,
+        script_name=None,
     ):
+        script_name = script_name or source_label
         for skipped_item in skipped:
             if self.control.stopped or self.control.aborted:
                 break
@@ -965,12 +967,15 @@ class SettingsMigration:
         if not translated:
             return
 
+        script_key = f"{script_name.casefold()}-rules:script"
+        script_title = f"email-sync {script_name.casefold()} rules"
+
         def upsert():
             if destination_script_error is not None:
                 self._raise(destination_script_error)
             self._upsert_script(
-                f"{source_label.casefold()}-rules:script",
-                f"email-sync {source_label.casefold()} rules",
+                script_key,
+                script_title,
                 script,
                 True,
                 destination_scripts,
@@ -980,9 +985,9 @@ class SettingsMigration:
             )
 
         self._handle_item(
-            f"{source_label.casefold()}-rules:script",
+            script_key,
             upsert,
-            f"email-sync {source_label.casefold()} rules",
+            script_title,
             progress_count=len(translated),
         )
 
@@ -3059,6 +3064,7 @@ class SettingsMigration:
                             destination_scripts,
                             destination_script_error,
                             capabilities,
+                            script_name="Outlook",
                         )
                 elif dest_endpoint.type == "gmail_api":
                     if source_script_error is None:
