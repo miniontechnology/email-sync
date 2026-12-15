@@ -118,15 +118,23 @@ def test_ews_settings_account_compatibility_and_resolution(mode, access_type):
             "url": "https://exchange.example.test/EWS/Exchange.asmx",
             "username": "admin@example.test",
             "ews_auth": "basic",
+            "insecure_tls": True,
         },
         "secrets": {"password": "admin-secret"},
     }
-    endpoint = Endpoint("ews_settings", account_id=1, act_as="target@example.test")
+    endpoint = Endpoint(
+        "ews_settings",
+        account_id=1,
+        url="https://form.example.test/EWS/Exchange.asmx",
+        insecure_tls=False,
+        act_as="target@example.test",
+    )
 
     resolved = resolve_endpoint(endpoint, {1: account}, kind="settings")
 
     assert resolved.type == "ews_settings"
     assert resolved.url == "https://exchange.example.test/EWS/Exchange.asmx"
+    assert resolved.insecure_tls is True
     assert resolved.ews_auth == "basic"
     assert resolved.ews_access_type == access_type
     assert resolved.act_as == "target@example.test"

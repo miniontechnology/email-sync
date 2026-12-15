@@ -201,6 +201,7 @@ def resolve_endpoint(
     config = account.get("config", {})
     secrets = account.get("secrets", {})
     settings_managesieve = kind == "settings" and endpoint.type == "managesieve"
+    settings_api = kind == "settings" and endpoint.type in ("gmail_api", "graph_settings", "ews_settings")
     if settings_managesieve:
         if not endpoint.host:
             endpoint.host = config.get("host", "")
@@ -210,7 +211,7 @@ def resolve_endpoint(
         endpoint.security = endpoint.security or "starttls"
     else:
         connection_overrides = {}
-        if kind == "settings":
+        if kind == "settings" and not settings_api:
             for field in ("host", "port", "security", "url", "insecure_tls"):
                 value = getattr(endpoint, field)
                 if field == "insecure_tls" or value not in ("", 0, None):
