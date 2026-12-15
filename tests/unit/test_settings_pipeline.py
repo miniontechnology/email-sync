@@ -9,6 +9,7 @@ from emailsync.connectors.jmap import SIEVE, VACATIONRESPONSE
 from emailsync.errors import PermanentError
 from emailsync.jobs.control import RunControl
 from emailsync.options import Endpoint, JobConfig, Options
+from emailsync.settings import pipeline as pipeline_module
 from emailsync.settings.model import SieveScript, Signature, Vacation
 from emailsync.settings.pipeline import SettingsMigration
 
@@ -2887,7 +2888,8 @@ def test_vacation_to_graph_maps_text_domain_and_skips_contacts_only(tmp_path):
     assert contacts.task["skipped"] == 1
 
 
-def test_vacation_to_graph_uses_now_for_missing_start_and_ten_years_for_missing_end(tmp_path):
+def test_vacation_to_graph_uses_start_of_current_day_for_missing_start(tmp_path):
+    today_start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
     source = State(
         capabilities={VACATIONRESPONSE},
         vacation={
@@ -2905,9 +2907,7 @@ def test_vacation_to_graph_uses_now_for_missing_start_and_ten_years_for_missing_
         dest_state=destination,
         options=Options(verify=False, settings_filters=False, settings_signatures=False),
     )
-    before = datetime.now(UTC).replace(microsecond=0) - timedelta(seconds=1)
     assert h.run().status == "completed"
-    after = datetime.now(UTC).replace(microsecond=0) + timedelta(seconds=1)
 
     assert destination.graph_vacation["status"] == "scheduled"
     start = datetime.fromisoformat(destination.graph_vacation["scheduledStartDateTime"]["dateTime"]).replace(
@@ -2916,7 +2916,7 @@ def test_vacation_to_graph_uses_now_for_missing_start_and_ten_years_for_missing_
     end = datetime.fromisoformat(destination.graph_vacation["scheduledEndDateTime"]["dateTime"]).replace(
         tzinfo=UTC
     )
-    assert before <= start <= after
+    assert start == today_start
     assert end == datetime(2099, 1, 1, tzinfo=UTC)
     assert destination.graph_vacation["scheduledStartDateTime"]["timeZone"] == "UTC"
     assert destination.graph_vacation["scheduledEndDateTime"]["timeZone"] == "UTC"
@@ -2949,6 +2949,47 @@ def test_vacation_to_graph_uses_now_for_missing_start_and_ten_years_for_missing_
     ).replace(tzinfo=UTC)
     assert start == datetime(2090, 1, 1, tzinfo=UTC)
     assert end == start + timedelta(days=3650)
+
+
+def test_missing_graph_vacation_start_is_stable_on_same_day_rerun(tmp_path, monkeypatch):
+    class FixedDateTime(datetime):
+        current = datetime(2028, 6, 12, 9, 15, tzinfo=UTC)
+
+        @classmethod
+        def now(cls, tz=None):
+            if tz is None:
+                return cls.current.replace(tzinfo=None)
+            return cls.current.astimezone(tz)
+
+    monkeypatch.setattr(pipeline_module, "datetime", FixedDateTime)
+    source = State(
+        capabilities={VACATIONRESPONSE},
+        vacation={
+            "isEnabled": True,
+            "textBody": "Away",
+            "toDate": "2099-01-01T00:00:00Z",
+        },
+    )
+    destination = State()
+    h = Harness(
+        tmp_path,
+        source_type="jmap",
+        dest_type="graph_settings",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_filters=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    start = destination.graph_vacation["scheduledStartDateTime"]["dateTime"]
+    assert start == "2028-06-12T00:00:00"
+
+    FixedDateTime.current = datetime(2028, 6, 12, 17, 45, tzinfo=UTC)
+    h.logs.clear()
+    assert h.run().status == "completed"
+    assert h.task["already"] == 1
+    assert h.task["copied"] == 0
+    assert destination.operations.count("graph-vacation:set") == 1
 
 
 def test_past_graph_vacation_schedule_is_disabled_and_signatures_are_skipped_once(tmp_path):

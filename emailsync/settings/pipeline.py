@@ -530,7 +530,7 @@ class SettingsMigration:
             start = (
                 datetime.fromisoformat(str(vacation.from_date).replace("Z", "+00:00"))
                 if vacation.from_date
-                else now
+                else now.replace(hour=0, minute=0, second=0, microsecond=0)
             )
             if start.tzinfo is None:
                 start = start.replace(tzinfo=UTC)
