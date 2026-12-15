@@ -446,7 +446,10 @@ for another mailbox's settings; use an app-only account with Act as for shared m
 
 Exchange (EWS) settings reuse the Outlook rule translation and copy rules directly between
 Microsoft 365 and Exchange, preserving predicates and actions both services can store. Exchange-only
-conditions are retained when copying to Exchange but skipped when the destination is Microsoft 365.
+conditions (`fromConnectedAccounts`, `itemClasses`, `messageClassifications`, and `withinDateRange`)
+are retained when copying to Exchange but skipped when the destination is Microsoft 365. Rule writes
+preserve Outlook client-side send rules; if Exchange reports that such rules block a write, remove or
+convert them in Outlook before retrying.
 EWS minimum and maximum size bounds use kilobytes, matching Graph's `sizeRange`, so direct Outlook
 copies preserve those values without unit conversion. EWS automatic
 replies map to the same Graph-shaped setting, including scheduled dates and the internal/external

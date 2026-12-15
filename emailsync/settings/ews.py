@@ -3,6 +3,7 @@
 from datetime import UTC, datetime
 
 from exchangelib import EWSDateTime, EWSTimeZone
+from exchangelib.errors import ErrorOutlookRuleBlobExists
 from exchangelib.folders import Messages
 from exchangelib.properties import (
     Actions as EwsActions,
@@ -128,6 +129,10 @@ _OOF_STATUS_TO_AUDIENCE = {
     "contactsonly": "Known",
     "all": "All",
 }
+_OUTLOOK_RULE_BLOB_ERROR = (
+    "This mailbox has Outlook client-side rules that Exchange would delete if server rules were changed; "
+    "remove or convert them in Outlook first."
+)
 
 
 class _MailboxInboxRuleService:
@@ -447,6 +452,18 @@ class EwsSettingsClient:
         rules = call_ews(lambda: self._account().rules)
         return [_rule_to_graph(rule) for rule in rules]
 
+    def _write_rule(self, service_class, rule):
+        account = self._account()
+        try:
+            return call_ews(
+                lambda: service_class(account=account).get(
+                    rule=rule,
+                    remove_outlook_rule_blob=False,
+                )
+            )
+        except ErrorOutlookRuleBlobExists as exc:
+            raise PermanentError(_OUTLOOK_RULE_BLOB_ERROR) from exc
+
     def _saved_rule(self, rule_id):
         rule = next((item for item in self._account().rules if str(item.id) == str(rule_id)), None)
         if rule is None:
@@ -460,11 +477,31 @@ class EwsSettingsClient:
         return saved
 
     def create_rule(self, body):
+        account = self._account()
         rule = _rule_from_graph(body)
-        call_ews(self._account().create_rule, rule)
-        if not rule.id:
+        existing_ids = {
+            str(item.id)
+            for item in call_ews(lambda: account.rules)
+            if item.id is not None
+        }
+        self._write_rule(EwsCreateInboxRule, rule)
+        desired = _rule_to_graph(rule)
+        created = next(
+            (
+                item
+                for item in call_ews(lambda: account.rules)
+                if item.id is not None
+                and str(item.id) not in existing_ids
+                and item.display_name == desired["displayName"]
+                and (stored := _rule_to_graph(item))["conditions"] == desired["conditions"]
+                and stored["exceptions"] == desired["exceptions"]
+                and stored["actions"] == desired["actions"]
+            ),
+            None,
+        )
+        if created is None:
             raise PermanentError("Exchange did not return the saved inbox rule ID.")
-        return self._reread_rule(rule.id)
+        return _rule_to_graph(created)
 
     def update_rule(self, rule_id, body):
         rule = call_ews(self._saved_rule, rule_id)
@@ -472,12 +509,12 @@ class EwsSettingsClient:
             rule.priority = int(body["sequence"])
         else:
             rule = _rule_from_graph(body, existing=rule)
-        call_ews(self._account().set_rule, rule)
+        self._write_rule(EwsSetInboxRule, rule)
         return self._reread_rule(rule_id)
 
     def delete_rule(self, rule_id):
         rule = call_ews(self._saved_rule, rule_id)
-        call_ews(self._account().delete_rule, rule)
+        self._write_rule(EwsDeleteInboxRule, rule)
         return True
 
     def automatic_replies(self):

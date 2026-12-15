@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 from exchangelib import EWSDateTime, EWSTimeZone
-from exchangelib.errors import ErrorAccessDenied
+from exchangelib.errors import ErrorAccessDenied, ErrorOutlookRuleBlobExists
 from exchangelib.properties import (
     Actions as EwsActions,
 )
@@ -26,7 +26,7 @@ from exchangelib.util import MNS
 from exchangelib.version import Build, Version
 from exchangelib.settings import OofSettings
 
-from emailsync.errors import AuthError
+from emailsync.errors import AuthError, PermanentError
 from emailsync.options import Endpoint
 from emailsync.settings import ews
 from emailsync.settings.ews import (
@@ -64,6 +64,7 @@ class FakeAccount:
         self.create_calls = []
         self.set_calls = []
         self.delete_calls = []
+        self.rule_blob_options = []
 
     @property
     def rules(self):
@@ -72,7 +73,7 @@ class FakeAccount:
     def create_rule(self, rule):
         self.create_calls.append(rule)
         rule.id = f"rule-{len(self._rules) + 1}"
-        rule.display_name = f"stored:{rule.display_name}"
+        rule.priority += 1
         self._rules.append(deepcopy(rule))
 
     def set_rule(self, rule):
@@ -102,6 +103,23 @@ def _client(monkeypatch, account):
     )
     monkeypatch.setattr(ews, "make_ews_account", lambda _endpoint: account)
     return EwsSettingsClient(endpoint)
+
+
+def _patch_rule_services(monkeypatch):
+    def service_for(method):
+        class FakeRuleService:
+            def __init__(self, account):
+                self.account = account
+
+            def get(self, *, rule, remove_outlook_rule_blob):
+                self.account.rule_blob_options.append(remove_outlook_rule_blob)
+                return getattr(self.account, method)(rule)
+
+        return FakeRuleService
+
+    monkeypatch.setattr(ews, "EwsCreateInboxRule", service_for("create_rule"))
+    monkeypatch.setattr(ews, "EwsSetInboxRule", service_for("set_rule"))
+    monkeypatch.setattr(ews, "EwsDeleteInboxRule", service_for("delete_rule"))
 
 
 def _rule(rule_id="rule-1", **kwargs):
@@ -298,6 +316,7 @@ def test_all_action_fields_round_trip_and_folder_changekeys_are_ignored():
 
 def test_rule_crud_returns_the_server_stored_form_and_sequence_only_update_works(monkeypatch):
     account = FakeAccount()
+    _patch_rule_services(monkeypatch)
     client = _client(monkeypatch, account)
     created = client.create_rule(
         {
@@ -311,7 +330,8 @@ def test_rule_crud_returns_the_server_stored_form_and_sequence_only_update_works
     )
 
     assert created["id"] == "rule-1"
-    assert created["displayName"] == "stored:New rule"
+    assert created["displayName"] == "New rule"
+    assert created["sequence"] == 3
     assert created["actions"]["moveToFolder"] == "folder-id"
 
     updated = client.update_rule("rule-1", {"sequence": 7})
@@ -322,7 +342,54 @@ def test_rule_crud_returns_the_server_stored_form_and_sequence_only_update_works
 
     assert client.delete_rule("rule-1") is True
     assert account.delete_calls[0].id == "rule-1"
+    assert account.rule_blob_options == [False, False, False]
     assert client.rules() == []
+
+
+def test_create_rule_does_not_match_an_existing_same_named_rule(monkeypatch):
+    existing = _rule(
+        display_name="New rule",
+        conditions=Conditions(contains_subject_strings=["old"]),
+        actions=EwsActions(mark_as_read=True),
+    )
+    account = FakeAccount(rules=[existing])
+    _patch_rule_services(monkeypatch)
+    client = _client(monkeypatch, account)
+
+    created = client.create_rule(
+        {
+            "displayName": "New rule",
+            "conditions": {"subjectContains": ["new"]},
+            "actions": {"moveToFolder": "folder-id"},
+        }
+    )
+
+    assert created["id"] == "rule-2"
+    assert created["conditions"] == {"subjectContains": ["new"]}
+    assert created["actions"] == {"moveToFolder": "folder-id"}
+
+
+def test_outlook_client_side_rule_error_is_mapped_to_permanent_error(monkeypatch):
+    account = FakeAccount()
+    client = _client(monkeypatch, account)
+    _patch_rule_services(monkeypatch)
+
+    class ClientSideRuleService:
+        def __init__(self, account):
+            pass
+
+        def get(self, **kwargs):
+            raise ErrorOutlookRuleBlobExists("client-side rule blob")
+
+    monkeypatch.setattr(ews, "EwsCreateInboxRule", ClientSideRuleService)
+
+    with pytest.raises(PermanentError) as exc_info:
+        client.create_rule({"displayName": "Rule"})
+
+    assert str(exc_info.value) == (
+        "This mailbox has Outlook client-side rules that Exchange would delete if server rules were changed; "
+        "remove or convert them in Outlook first."
+    )
 
 
 def test_rules_map_all_metadata_and_reread_the_server_list(monkeypatch):
