@@ -67,6 +67,25 @@ def test_sieve_recipient_headers_preserve_cc_only(expression, field):
     assert rules[0].test == Leaf(field, "bob@example.test")
 
 
+def test_sieve_exact_addresses_render_with_address_is_and_round_trip():
+    test = All(
+        (
+            Leaf("from", "alice@example.test", exact=True),
+            Leaf("to", "bob@example.test", exact=True),
+        )
+    )
+    rule = Rule("addresses", "addresses", test, Actions(mark_read=True))
+
+    rendered, skipped = rules_to_sieve([rule], {"imap4flags"}, Options())
+    parsed, parse_skipped = sieve_scripts_to_rules([SieveScript("addresses", rendered, True)])
+
+    assert skipped == []
+    assert parse_skipped == []
+    assert 'address :is "from" "alice@example.test"' in rendered
+    assert 'address :is ["to", "cc"] "bob@example.test"' in rendered
+    assert parsed[0].test == test
+
+
 @pytest.mark.parametrize(
     "query",
     [

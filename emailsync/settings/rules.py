@@ -856,11 +856,17 @@ def _sieve_quote(value):
 def _render_sieve_test(test):
     if isinstance(test, Leaf):
         value = str(test.value)
-        if test.field in ("from", "subject"):
+        if test.field == "from":
+            if test.exact:
+                return f'address :is "from" {_sieve_quote(value)}', set()
+            return f'header :contains "from" {_sieve_quote(value)}', set()
+        if test.field == "subject":
             return f"header :contains {_sieve_quote(test.field)} {_sieve_quote(value)}", set()
         if test.field == "cc":
             return f'header :contains "cc" {_sieve_quote(value)}', set()
         if test.field == "to":
+            if test.exact:
+                return f'address :is ["to", "cc"] {_sieve_quote(value)}', set()
             return f'header :contains ["to", "cc"] {_sieve_quote(value)}', set()
         if test.field == "list":
             return f'header :contains "list-id" {_sieve_quote(value)}', set()
