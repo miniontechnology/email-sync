@@ -139,9 +139,16 @@ def test_google_oauth_discovery_pkce_authorization_and_completion(tmp_path):
     account_id = _google_account(
         store,
         secretbox,
-        config=_google_config(scopes="", username="old-user@example.com"),
+        config=_google_config(
+            scopes="openid email https://mail.google.com/ https://custom.example/scope",
+            username="old-user@example.com",
+        ),
         secrets={"client_secret": "desktop-secret"},
     )
+    old_scopes = "openid email https://mail.google.com/ https://custom.example/scope".split()
+    expected_scopes = old_scopes + [
+        scope for scope in PROVIDER_PRESETS["google"]["scopes"].split() if scope not in old_scopes
+    ]
     seen = []
 
     def handler(request):
@@ -183,10 +190,11 @@ def test_google_oauth_discovery_pkce_authorization_and_completion(tmp_path):
     )
     assert query["access_type"] == ["offline"]
     assert query["prompt"] == ["consent"]
-    assert query["scope"] == [PROVIDER_PRESETS["google"]["scopes"]]
+    assert query["scope"] == [" ".join(expected_scopes)]
+    assert "https://www.googleapis.com/auth/gmail.settings.basic" in query["scope"][0].split()
     assert query["code_challenge_method"] == ["S256"]
     assert query["code_challenge"][0]
-    assert store.get_account(account_id)["config"]["scopes"] == PROVIDER_PRESETS["google"]["scopes"]
+    assert store.get_account(account_id)["config"]["scopes"] == " ".join(expected_scopes)
     assert [str(request.url) for request in seen] == [
         "https://accounts.google.com/.well-known/oauth-authorization-server",
         "https://accounts.google.com/.well-known/openid-configuration",
