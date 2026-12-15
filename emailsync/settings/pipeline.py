@@ -525,6 +525,8 @@ class SettingsMigration:
         by_id = {str(item.get("id")): item for item in destination_filters if item.get("id")}
         old = by_id.get(str(dest_ref)) if owned else None
         desired_digest = self._gmail_filter_digest(desired, label_names_by_id)
+        current_digest = None
+        stored_destination_digest = None
         if owned and old is None:
             self.log(
                 "warning",
@@ -575,19 +577,33 @@ class SettingsMigration:
                 equal[0],
             )
             selected_id = str(selected.get("id") or "")
-            is_owned = owned and selected_id == str(dest_ref)
+            selected_digest = self._gmail_filter_digest(selected, label_names_by_id)
+            selected_is_owned = any(
+                ledger.get("dest_ref") == selected_id
+                and ledger.get("match_key")
+                and self._split_gmail_match_key(ledger["match_key"])[1] == selected_digest
+                for ledger in self._ledger_rows.values()
+            )
+            if owned and old and selected_id != str(dest_ref) and current_digest == stored_destination_digest:
+                if self.options.dry_run:
+                    self.log(
+                        "info",
+                        f"Would delete unchanged Gmail filter {dest_ref!r} after finding "
+                        f"equivalent filter {selected_id!r}.",
+                    )
+                else:
+                    self._retry(
+                        lambda: destination_client.delete_filter(dest_ref),
+                        destination_client,
+                    )
+                    destination_filters.remove(old)
             self._mark_already(
                 source_key,
-                owned=is_owned,
+                owned=selected_is_owned,
                 match_key=(
-                    self._gmail_match_key(
-                        desired_digest,
-                        self._gmail_filter_digest(selected, label_names_by_id),
-                    )
-                    if is_owned
-                    else None
+                    self._gmail_match_key(desired_digest, selected_digest) if selected_is_owned else None
                 ),
-                dest_ref=selected_id if is_owned else None,
+                dest_ref=selected_id if selected_is_owned else None,
             )
             return
 
@@ -904,6 +920,7 @@ class SettingsMigration:
         match_key=None,
         dest_ref=None,
         error=None,
+        clear_ownership=False,
     ):
         old = self._ledger_rows.get(source_key, {})
         if not self.options.dry_run:
@@ -915,13 +932,18 @@ class SettingsMigration:
                 match_key=match_key,
                 dest_ref=dest_ref,
                 error=error,
+                clear_ownership=clear_ownership,
             )
         self._ledger_rows[source_key] = {
             **old,
             "source_key": source_key,
             "status": status,
-            "match_key": match_key if match_key is not None else old.get("match_key"),
-            "dest_ref": dest_ref if dest_ref is not None else old.get("dest_ref"),
+            "match_key": (
+                None if clear_ownership else match_key if match_key is not None else old.get("match_key")
+            ),
+            "dest_ref": (
+                None if clear_ownership else dest_ref if dest_ref is not None else old.get("dest_ref")
+            ),
             "error": error,
         }
 
@@ -939,7 +961,7 @@ class SettingsMigration:
                 error=None,
             )
         else:
-            self._mark_ledger(source_key, db.SKIPPED, error=None)
+            self._mark_ledger(source_key, db.SKIPPED, error=None, clear_ownership=True)
         self.progress.update("already", count)
 
     def _mark_failed(self, source_key, error, dest_ref=None, *, progress_count=1):

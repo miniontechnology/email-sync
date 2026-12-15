@@ -1583,6 +1583,80 @@ def test_gmail_filter_replacement_creates_before_deleting_owned_filter(tmp_path)
     assert create_new < delete_old
 
 
+@pytest.mark.parametrize("selected_is_owned", [False, True])
+def test_gmail_filter_deletes_unchanged_owned_copy_when_equal_filter_exists(tmp_path, selected_is_owned):
+    source = State(filters=[{"id": "source-filter", "criteria": {"from": "old@example.org"}, "action": {}}])
+    destination = State()
+    h = Harness(
+        tmp_path,
+        source_type="gmail_api",
+        dest_type="gmail_api",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    old_id = destination.filters[0]["id"]
+    source.filters[0]["criteria"]["from"] = "new@example.org"
+    selected = {"id": "selected-filter", "criteria": {"from": "new@example.org"}, "action": {}}
+    destination.filters.append(selected)
+    selected_digest = SettingsMigration._gmail_filter_digest(selected, {})
+    if selected_is_owned:
+        h.store.ledger_mark(
+            h.job_id,
+            "settings",
+            "gmail-filter:other",
+            db.DONE,
+            match_key=f"{selected_digest}:{selected_digest}",
+            dest_ref=selected["id"],
+        )
+
+    assert h.run().status == "completed"
+
+    assert destination.filters == [selected]
+    assert destination.operations.count(f"filter:delete:{old_id}") == 1
+    assert h.task["already"] == 1
+    row = next(
+        row
+        for row in h.store.ledger_items(h.job_id, "settings", limit=None)
+        if row["source_key"] == "gmail-filter:source-filter"
+    )
+    if selected_is_owned:
+        assert row["dest_ref"] == selected["id"]
+        assert row["match_key"] == f"{selected_digest}:{selected_digest}"
+    else:
+        assert row["dest_ref"] is None
+        assert row["match_key"] is None
+
+
+def test_gmail_filter_dry_run_logs_deletion_when_equal_filter_exists(tmp_path):
+    source = State(filters=[{"id": "source-filter", "criteria": {"from": "old@example.org"}, "action": {}}])
+    destination = State()
+    h = Harness(
+        tmp_path,
+        source_type="gmail_api",
+        dest_type="gmail_api",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    old_id = destination.filters[0]["id"]
+    destination.operations.clear()
+    source.filters[0]["criteria"]["from"] = "new@example.org"
+    selected = {"id": "selected-filter", "criteria": {"from": "new@example.org"}, "action": {}}
+    destination.filters.append(selected)
+    h.options.dry_run = True
+
+    assert h.run().status == "completed"
+
+    assert {item["id"] for item in destination.filters} == {old_id, selected["id"]}
+    assert not any(operation.startswith("filter:delete:") for operation in destination.operations)
+    assert any("Would delete" in message for _level, message in h.logs)
+
+
 @pytest.mark.parametrize("destination_change", ["edited", "deleted"])
 def test_gmail_filter_does_not_recreate_deleted_or_overwrite_edited_owned_filter(
     tmp_path, destination_change
