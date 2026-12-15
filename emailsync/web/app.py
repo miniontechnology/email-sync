@@ -62,6 +62,7 @@ from emailsync.options import KINDS, Endpoint, JobConfig, Options, act_as_error
 from emailsync.providers import GOOGLE_WORKSPACE_ADMIN_SCOPES, PROVIDER_PRESETS
 from emailsync.settings.gmail import GmailSettingsClient
 from emailsync.settings.managesieve import ManageSieveClient
+from emailsync.settings.outlook import GraphSettingsClient
 from emailsync.web.auth import SESSION_COOKIE, SESSION_MAX_AGE_SECONDS, WebAuth, require_auth, safe_next
 
 PACKAGE_DIR = Path(__file__).parent
@@ -709,7 +710,7 @@ def _endpoint_from_form(
     account_id = int(account_id) if account_id and str(account_id).isdigit() else None
     files = list(dict.fromkeys(files))
     security_value = form.get(prefix + "security")
-    gmail_settings = kind == "settings" and endpoint_type == "gmail_api"
+    settings_api = kind == "settings" and endpoint_type in ("gmail_api", "graph_settings")
     if kind == "settings":
         security = str(security_value or ("starttls" if endpoint_type == "managesieve" else "ssl"))
     else:
@@ -717,14 +718,14 @@ def _endpoint_from_form(
     endpoint = Endpoint(
         type=endpoint_type,
         account_id=account_id,
-        host="" if gmail_settings else str(form.get(prefix + "host") or "").strip(),
-        port=0 if gmail_settings else int(form.get(prefix + "port") or 0),
+        host="" if settings_api else str(form.get(prefix + "host") or "").strip(),
+        port=0 if settings_api else int(form.get(prefix + "port") or 0),
         security=security,
-        username="" if gmail_settings else username,
-        password="" if gmail_settings else password,
-        token="" if gmail_settings else token,
-        url="" if gmail_settings else url,
-        insecure_tls=False if gmail_settings else bool(form.get(prefix + "insecure_tls")),
+        username="" if settings_api else username,
+        password="" if settings_api else password,
+        token="" if settings_api else token,
+        url="" if settings_api else url,
+        insecure_tls=False if settings_api else bool(form.get(prefix + "insecure_tls")),
         files=files,
         act_as=str(form.get(prefix + "act_as") or "").strip(),
         ews_auth=str(form.get(prefix + "ews_auth") or "ntlm").strip().lower(),
@@ -996,7 +997,12 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                         add_error(f"Bulk create: {kind} source cannot use file/mbox endpoints.")
                     account = accounts.get(int(endpoint.account_id)) if endpoint.account_id else None
                     account_config = (account or {}).get("config", {})
-                    if not supports_act_as(account_config, endpoint.type):
+                    delegated_graph_settings = (
+                        kind == "settings"
+                        and endpoint.type == "graph_settings"
+                        and account_config.get("type") == "microsoft"
+                    )
+                    if not delegated_graph_settings and not supports_act_as(account_config, endpoint.type):
                         add_error(
                             f"Bulk create: {kind} {side} must use a saved account with admin access "
                             "or a Microsoft 365 account (shared mailboxes)."
@@ -1020,9 +1026,16 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                     for side, endpoint in pair.items():
                         if endpoint is None:
                             continue
-                        endpoint.act_as = source if side == "source" else destination
                         account = accounts.get(int(endpoint.account_id)) if endpoint.account_id else None
                         account_config = (account or {}).get("config", {})
+                        delegated_graph_settings = (
+                            _kind == "settings"
+                            and endpoint.type == "graph_settings"
+                            and account_config.get("type") == "microsoft"
+                        )
+                        endpoint.act_as = (
+                            "" if delegated_graph_settings else source if side == "source" else destination
+                        )
                         mode = account_config.get("admin_mode", "")
                         if supports_act_as(account_config, endpoint.type):
                             separator = str(account_config.get("master_separator") or "*").strip() or "*"
@@ -1545,6 +1558,8 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
             raise ValueError(
                 "Gmail settings require a saved Google OAuth or Google Workspace service-account account."
             )
+        if kind == "settings" and endpoint.type == "graph_settings" and not endpoint.account_id:
+            raise ValueError("Microsoft 365 settings require a saved Microsoft account.")
         endpoints = {configured_kind: {"source": None, "dest": None} for configured_kind in KINDS}
         if kind not in endpoints or side not in ("source", "dest"):
             raise ValueError("Invalid migration endpoint.")
@@ -1616,8 +1631,18 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                     )
                 finally:
                     client.close()
+            elif kind == "settings" and endpoint.type == "graph_settings":
+                client = GraphSettingsClient(endpoint)
+                try:
+                    client.connect()
+                    rules = client.rules()
+                    detail = f"Connection successful; found {len(rules)} Microsoft 365 inbox rule(s)."
+                finally:
+                    client.close()
             elif kind == "settings":
-                raise ValueError("Account settings need a ManageSieve, JMAP or Gmail settings endpoint.")
+                raise ValueError(
+                    "Account settings need a ManageSieve, JMAP, Gmail, or Microsoft 365 settings endpoint."
+                )
             elif endpoint.type in ("imap", "gmail") and side == "source":
                 source = make_source(endpoint, options)
                 try:
