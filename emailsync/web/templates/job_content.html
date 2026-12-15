@@ -21,7 +21,7 @@
 <div class="task-grid">
   {% for task in tasks %}
   <section class="panel task-card">
-    <div class="task-card-head"><div><p class="eyebrow">{{ task.kind|upper }}</p><h2>{{ task.message or task.status|title }}</h2></div><span class="badge badge-{{ task.status }}">{{ task.status|replace('_',' ') }}</span></div>
+    <div class="task-card-head"><div><p class="eyebrow">{{ "ACCOUNT SETTINGS" if task.kind == "settings" else task.kind|upper }}</p><h2>{{ task.message or task.status|title }}</h2></div><span class="badge badge-{{ task.status }}">{{ task.status|replace('_',' ') }}</span></div>
     <div class="progress large"><span style="width: {{ task.progress }}%"></span></div>
     <div class="stats">
       <div><strong>{{ task.total }}</strong><span>Total</span></div><div><strong>{{ task.already }}</strong><span>Already</span></div>

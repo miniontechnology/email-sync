@@ -4,16 +4,17 @@ The integration compose project uses local-only host ports:
 
 | Service | Host port | Test account |
 | --- | ---: | --- |
-| Stalwart JMAP / DAV | `18080` | `alice@example.org` / `Vx7-quartz-Falcon-river` |
+| Stalwart JMAP / DAV | `18080` | `alice@example.org` / `Vx7-quartz-Falcon-river`; `bob@example.org` / `V7q!M3p9X2rL8sK4` |
 | Stalwart IMAP | `10143` | `alice@example.org` / `Vx7-quartz-Falcon-river` |
 | Stalwart IMAPS | `10993` | `alice@example.org` / `Vx7-quartz-Falcon-river` |
+| Stalwart ManageSieve | `14190` | `alice@example.org` / `Vx7-quartz-Falcon-river`; `bob@example.org` / `V7q!M3p9X2rL8sK4` |
 | Stalwart HTTPS | `18443` | admin recovery account `admin` / `adminpass` |
 | GreenMail IMAP | `3143` | `alice` / `sourcepass` |
 | Radicale CardDAV / CalDAV | `15232` | `alice` / `radicalepass` |
 
 These are throwaway credentials for the isolated integration stack only. The stack binds its
 ports to loopback. `setup.sh` starts the compose services, waits for their ports, and provisions
-the Stalwart domain and account using the Stalwart CLI image.
+the Stalwart domain and test accounts using the Stalwart CLI image.
 
 ```sh
 docker compose -f tests/integration/docker-compose.yml up -d

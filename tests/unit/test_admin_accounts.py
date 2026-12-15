@@ -43,10 +43,13 @@ def admin_account(mode, separator="*"):
     [
         ("stalwart", "imap", "target@example.test%admin@example.test", ""),
         ("stalwart", "jmap", "target@example.test%admin@example.test", ""),
+        ("stalwart", "managesieve", "target@example.test%admin@example.test", ""),
         ("stalwart", "carddav", "target@example.test%admin@example.test", ""),
         ("stalwart", "caldav", "target@example.test%admin@example.test", ""),
         ("master", "imap", "target@example.test*admin@example.test", ""),
+        ("master", "managesieve", "target@example.test*admin@example.test", ""),
         ("authzid", "imap", "admin@example.test", "target@example.test"),
+        ("authzid", "managesieve", "admin@example.test", "target@example.test"),
     ],
 )
 def test_resolve_endpoint_constructs_admin_login(mode, endpoint_type, login_username, authzid):
@@ -61,6 +64,65 @@ def test_resolve_endpoint_constructs_admin_login(mode, endpoint_type, login_user
     assert "target@example.test" in resolved.describe()
     assert "login_username" not in resolved.to_dict()
     assert "authzid" not in resolved.to_dict()
+
+
+def test_generic_saved_account_supports_settings_and_endpoint_connection_values_win():
+    account = admin_account("")
+    account["config"]["port"] = 993
+    account["config"]["security"] = "ssl"
+    default_managesieve = Endpoint("managesieve", account_id=1, security="")
+    managesieve = Endpoint(
+        "managesieve",
+        account_id=1,
+        host="sieve.endpoint.test",
+        port=14190,
+        security="none",
+    )
+    saved_url_jmap = Endpoint("jmap", account_id=1)
+    jmap = Endpoint("jmap", account_id=1, url="https://jmap.endpoint.test")
+
+    resolved_default_sieve = resolve_endpoint(default_managesieve, {1: account}, kind="settings")
+    resolved_sieve = resolve_endpoint(managesieve, {1: account}, kind="settings")
+    resolved_saved_url_jmap = resolve_endpoint(saved_url_jmap, {1: account}, kind="settings")
+    resolved_jmap = resolve_endpoint(jmap, {1: account}, kind="settings")
+
+    assert resolved_default_sieve.host == "imap.example.test"
+    assert resolved_default_sieve.port == 0
+    assert resolved_default_sieve.effective_port() == 4190
+    assert resolved_default_sieve.security == "starttls"
+    assert resolved_sieve.host == "sieve.endpoint.test"
+    assert resolved_sieve.port == 14190
+    assert resolved_sieve.security == "none"
+    assert resolved_sieve.username == "admin@example.test"
+    assert resolved_sieve.password == "admin-secret"
+    assert resolved_saved_url_jmap.url == "https://mail.example.test"
+    assert resolved_jmap.url == "https://jmap.endpoint.test"
+    assert resolved_jmap.password == "admin-secret"
+
+
+@pytest.mark.parametrize(
+    "account_type",
+    ["ews", "google_workspace", "microsoft_app", "microsoft"],
+)
+def test_provider_accounts_are_rejected_for_settings_endpoints(account_type):
+    account = {
+        "name": "Provider account",
+        "config": {
+            "type": account_type,
+            "auth_method": "password",
+            "admin_mode": "",
+            "host": "mail.example.test",
+            "url": "https://mail.example.test",
+        },
+    }
+
+    error = check_account_compat(
+        Endpoint("managesieve", account_id=1, host="sieve.example.test"),
+        account,
+        kind="settings",
+    )
+
+    assert error and "not compatible with ManageSieve or JMAP account settings" in error
 
 
 @pytest.mark.parametrize(
@@ -235,6 +297,7 @@ def test_edit_values_restore_act_as_and_mail_settings_inherit_it():
 
     mail = Endpoint("imap", account_id=8, act_as="source@example.test")
     same_account = Endpoint("carddav", account_id=8)
+    same_account_sieve = Endpoint("managesieve", account_id=8)
     graph_account = Endpoint("graph", account_id=8)
     delegated_graph_account = Endpoint("graph", account_id=8)
     different_account = Endpoint("carddav", account_id=9)
@@ -242,6 +305,9 @@ def test_edit_values_restore_act_as_and_mail_settings_inherit_it():
     delegated_accounts = {8: {"config": {"type": "microsoft", "auth_method": "oauth", "admin_mode": ""}}}
 
     assert _inherit_mail_settings(same_account, mail, accounts=admin_accounts).act_as == (
+        "source@example.test"
+    )
+    assert _inherit_mail_settings(same_account_sieve, mail, accounts=admin_accounts).act_as == (
         "source@example.test"
     )
     assert _inherit_mail_settings(graph_account, mail, accounts=admin_accounts).act_as == (

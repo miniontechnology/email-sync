@@ -136,6 +136,160 @@ def test_graph_event_attachments_option_persists_in_edit_values():
     assert _safe_form_values({"graph_event_attachments": ""})["graph_event_attachments"] == ""
 
 
+def test_settings_options_persist_in_edit_values():
+    config = JobConfig(
+        "Account settings",
+        {
+            "settings": {
+                "source": Endpoint("managesieve", host="sieve.example.test", username="alice"),
+                "dest": Endpoint("jmap", url="https://mail.example.test", username="alice"),
+            }
+        },
+        Options(settings_filters=False, settings_vacation=True, settings_signatures=False),
+    )
+    public, _secrets = config.split()
+
+    values = _config_to_values(public)
+
+    assert values["settings_filters"] == ""
+    assert values["settings_vacation"] == "on"
+    assert values["settings_signatures"] == ""
+    assert (
+        _safe_form_values({"settings_options_present": "1", "settings_vacation": "on"})["settings_filters"]
+        == ""
+    )
+
+
+def test_settings_form_creates_settings_endpoints_and_options(tmp_path):
+    settings, store, manager = make_manager(tmp_path)
+    manager._schedule_once = lambda: None
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        new_page = client.get("/jobs/new")
+        bulk_page = client.get("/jobs/bulk")
+        response = client.post(
+            "/jobs",
+            data={
+                "name": "Account settings",
+                "settings_source_type": "managesieve",
+                "settings_source_host": "sieve.source.test",
+                "settings_source_username": "alice",
+                "settings_dest_type": "jmap",
+                "settings_dest_url": "https://mail.destination.test",
+                "settings_dest_username": "alice",
+                "settings_options_present": "1",
+                "settings_filters": "on",
+                "settings_vacation": "on",
+            },
+            follow_redirects=False,
+        )
+        job_id = int(response.headers["location"].rsplit("/", 1)[1])
+        store.reset_task(job_id, "settings", "pending")
+        job_detail = client.get(f"/jobs/{job_id}")
+        job_fragment = client.get("/jobs/fragment")
+        initial_config = manager._load_config(store.get_job(job_id), resolve=False)
+        store.update_job(job_id, status="completed")
+        edit_page = client.get(f"/jobs/{job_id}/edit")
+        edit_response = client.post(
+            f"/jobs/{job_id}/edit",
+            data={
+                "name": "Account settings",
+                "settings_source_type": "managesieve",
+                "settings_source_host": "sieve.source.test",
+                "settings_source_username": "alice",
+                "settings_dest_type": "jmap",
+                "settings_dest_url": "https://mail.destination.test",
+                "settings_dest_username": "alice",
+                "settings_options_present": "1",
+                "settings_filters": "on",
+                "settings_signatures": "on",
+            },
+            follow_redirects=False,
+        )
+
+    assert new_page.status_code == 200
+    assert 'name="settings_source_type"' in new_page.text
+    assert "Account settings" in new_page.text
+    security = new_page.text.split('name="settings_source_security"', 1)[1].split("</select>", 1)[0]
+    assert '<option value="starttls" selected>' in security
+    assert "Use saved account security" not in new_page.text
+    for page in (new_page, bulk_page):
+        assert '<option value="managesieve"' in page.text
+        assert '<option value="jmap"' in page.text
+        assert 'name="settings_filters"' in page.text
+    assert response.status_code == 303
+    assert "ACCOUNT SETTINGS" in job_detail.text
+    assert "Account settings" in job_fragment.text
+    assert edit_page.status_code == 200
+    assert 'name="settings_source_type"' in edit_page.text
+    assert edit_response.status_code == 303
+
+    job = store.get_job(job_id)
+    config = initial_config
+    source = config.endpoints["settings"]["source"]
+    assert source.type == "managesieve"
+    assert source.security == "starttls"
+    assert source.effective_port() == 4190
+    assert config.endpoints["settings"]["dest"].type == "jmap"
+    assert config.options.settings_filters is True
+    assert config.options.settings_vacation is True
+    assert config.options.settings_signatures is False
+    edited = manager._load_config(job, resolve=False)
+    assert edited.endpoints["settings"]["source"].type == "managesieve"
+    assert edited.endpoints["settings"]["dest"].type == "jmap"
+    assert edited.options.settings_filters is True
+    assert edited.options.settings_vacation is False
+    assert edited.options.settings_signatures is True
+
+
+def test_bulk_settings_endpoints_apply_mailbox_substitution(tmp_path):
+    settings, store, manager = make_manager(tmp_path)
+    manager._schedule_once = lambda: None
+    account_id = store.create_account(
+        "Stalwart admin",
+        {
+            "type": "imap",
+            "auth_method": "password",
+            "admin_mode": "stalwart",
+            "host": "mail.example.test",
+            "url": "https://mail.example.test",
+            "username": "admin@example.test",
+            "security": "starttls",
+        },
+        manager.secretbox.encrypt({"password": "strong-password"}),
+    )
+    form = {
+        "name": "Settings",
+        "users": "alice@example.test -> bob@example.test",
+        "settings_source_type": "managesieve",
+        "settings_source_account_id": str(account_id),
+        "settings_dest_type": "jmap",
+        "settings_dest_account_id": str(account_id),
+        "settings_options_present": "1",
+        "settings_filters": "on",
+        "settings_vacation": "on",
+        "settings_signatures": "on",
+    }
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        preview = client.post("/jobs/bulk", data=form)
+        created = client.post("/jobs/bulk", data={**form, "confirm": "1"}, follow_redirects=False)
+
+    assert preview.status_code == 200
+    assert "alice@example.test" in preview.text
+    assert created.status_code == 303
+    batch = created.headers["location"].rsplit("/", 1)[1]
+    [job] = [job for job in store.list_jobs() if job["config"]["options"]["bulk_batch"] == batch]
+    config = JobConfig.from_dict(job["config"])
+    source = config.endpoints["settings"]["source"]
+    destination = config.endpoints["settings"]["dest"]
+    assert source.account_id == account_id
+    assert source.act_as == "alice@example.test"
+    assert destination.account_id == account_id
+    assert destination.act_as == "bob@example.test"
+    assert config.options.dry_run is True
+
+
 def test_two_way_option_validation_and_edit_values(tmp_path):
     config = mail_config()
     config.options.two_way = True
@@ -387,6 +541,37 @@ def test_job_manager_encrypts_credentials_and_runs_queued_jobs(tmp_path):
         time.sleep(0.02)
     assert store.get_job(job_id)["status"] == "completed"
     assert manager.api_job(job_id)["config"]["endpoints"]["mail"]["source"].get("password") is None
+
+
+def test_job_manager_dispatches_settings_migration(monkeypatch, tmp_path):
+    captured = {}
+
+    class FakeSettingsMigration:
+        def __init__(self, store, job_id, config, control, log=None):
+            captured.update(store=store, job_id=job_id, config=config, control=control, log=log)
+
+    monkeypatch.setattr("emailsync.jobs.manager.SettingsMigration", FakeSettingsMigration)
+    _settings, store, manager = make_manager(tmp_path)
+    config = JobConfig(
+        "Account settings",
+        {
+            "settings": {
+                "source": Endpoint("managesieve", host="sieve.example.test", username="alice"),
+                "dest": Endpoint("jmap", url="https://mail.example.test", username="alice"),
+            }
+        },
+        Options(),
+    )
+    control = object()
+
+    migration = manager._migration(42, "settings", config, control)
+
+    assert isinstance(migration, FakeSettingsMigration)
+    assert captured["store"] is store
+    assert captured["job_id"] == 42
+    assert captured["config"] is config
+    assert captured["control"] is control
+    assert callable(captured["log"])
 
 
 def test_edit_job_refuses_queued_or_running_jobs(tmp_path):
@@ -847,6 +1032,101 @@ def test_contacts_jmap_destination_inherits_mail_jmap_url_and_token(tmp_path):
     assert destination.username == "alice"
     assert destination.token == "mail-token"
     assert destination.password == ""
+
+
+def test_api_test_manage_sieve_login_lists_scripts(tmp_path, monkeypatch):
+    calls = []
+
+    class FakeManageSieveClient:
+        def __init__(self, endpoint):
+            self.endpoint = endpoint
+
+        def connect(self):
+            calls.append(("connect", self.endpoint.host))
+
+        def scripts(self):
+            calls.append(("scripts",))
+            return [{"name": "active", "active": True}]
+
+        def close(self):
+            calls.append(("close",))
+
+    monkeypatch.setattr("emailsync.web.app.ManageSieveClient", FakeManageSieveClient)
+    settings, store, manager = make_manager(tmp_path)
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        response = client.post(
+            "/api/test",
+            json={
+                "kind": "settings",
+                "side": "source",
+                "endpoint": {
+                    "type": "managesieve",
+                    "host": "sieve.example.test",
+                    "username": "alice",
+                },
+            },
+        )
+
+    assert response.json() == {
+        "ok": True,
+        "detail": "Connection successful; found 1 Sieve script(s).",
+        "folders": [],
+    }
+    assert calls == [("connect", "sieve.example.test"), ("scripts",), ("close",)]
+
+
+@pytest.mark.parametrize(
+    ("available", "ok", "detail"),
+    (
+        (True, True, "Connection successful."),
+        (
+            False,
+            False,
+            "JMAP server does not advertise the Sieve capability required for account settings.",
+        ),
+    ),
+)
+def test_api_test_jmap_settings_requires_sieve_capability(tmp_path, monkeypatch, available, ok, detail):
+    calls = []
+
+    class FakeJmapClient:
+        def __init__(self, endpoint):
+            self.endpoint = endpoint
+
+        def connect(self, capability):
+            calls.append(("connect", capability))
+
+        def has_capability(self, capability):
+            calls.append(("has_capability", capability))
+            return available
+
+        def close(self):
+            calls.append(("close",))
+
+    monkeypatch.setattr("emailsync.web.app.JmapClient", FakeJmapClient)
+    settings, store, manager = make_manager(tmp_path)
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        response = client.post(
+            "/api/test",
+            json={
+                "kind": "settings",
+                "side": "dest",
+                "endpoint": {
+                    "type": "jmap",
+                    "url": "https://jmap.example.test",
+                    "username": "alice",
+                },
+            },
+        )
+
+    data = response.json()
+    assert data["ok"] is ok
+    assert data["detail"] == detail
+    assert calls[0] == ("connect", "urn:ietf:params:jmap:sieve")
+    assert calls[1] == ("has_capability", "urn:ietf:params:jmap:sieve")
+    assert calls[-1] == ("close",)
 
 
 def test_api_test_lists_jmap_dav_destination_collections(tmp_path, monkeypatch):

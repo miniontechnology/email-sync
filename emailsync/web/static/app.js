@@ -128,6 +128,7 @@ document.addEventListener("DOMContentLoaded", () => {
       return;
     }
     const type = select.value;
+    const settingsEndpoint = prefix.startsWith("settings_");
     const photoOption = fields.closest(".endpoint-card")?.querySelector("[data-graph-contact-photos]");
     if (photoOption) photoOption.hidden = !["graph", "ews"].includes(type);
     const eventAttachmentOption = fields
@@ -139,12 +140,14 @@ document.addEventListener("DOMContentLoaded", () => {
     if (type === "mbox" && account) account.value = "";
     if (accountField) accountField.hidden = type === "mbox";
     const saved = account?.value;
-    fields.hidden = Boolean(saved);
-    fields.querySelector(".imap-fields").hidden = !["imap", "gmail"].includes(type);
+    fields.hidden = Boolean(saved) && !settingsEndpoint;
+    fields.querySelector(".imap-fields").hidden = !["imap", "gmail", "managesieve"].includes(type);
     fields.querySelector(".url-fields").hidden = !["jmap", "carddav", "caldav", "ews"].includes(type);
     const ewsAuth = fields.querySelector("[data-ews-auth]");
     if (ewsAuth) ewsAuth.hidden = type !== "ews";
-    fields.querySelector(".credential-fields").hidden = ["none", "file", "mbox", "graph"].includes(type);
+    fields.querySelector(".credential-fields").hidden = settingsEndpoint
+      ? Boolean(saved) || ["none", "file", "mbox", "graph"].includes(type)
+      : ["none", "file", "mbox", "graph"].includes(type);
     fields.querySelector(".file-fields").hidden = type !== "file";
     const actAsField = fields.closest("form")?.querySelector(`[name="${prefix}_act_as"]`)?.closest("[data-act-as-field]");
     const selectedAccount = account?.selectedOptions[0];
@@ -179,7 +182,10 @@ document.addEventListener("DOMContentLoaded", () => {
     updateEndpoint(select.name.replace(/_type$/, ""));
   });
   document.querySelectorAll("[data-saved-account]").forEach(select => {
-    select.addEventListener("change", () => updateEndpoint(select.name.replace(/_account_id$/, "")));
+    select.addEventListener("change", () => {
+      const prefix = select.name.replace(/_account_id$/, "");
+      updateEndpoint(prefix);
+    });
     updateEndpoint(select.name.replace(/_account_id$/, ""));
   });
   document.querySelectorAll('[name$="_source_type"], [name$="_dest_type"]').forEach(select => {
@@ -318,7 +324,8 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     return {type, host: value(`${prefix}_host`),
       account_id: Number(value(`${prefix}_account_id`) || 0) || null,
-      port: Number(value(`${prefix}_port`) || 0), security: value(`${prefix}_security`) || "ssl",
+      port: Number(value(`${prefix}_port`) || 0),
+      security: value(`${prefix}_security`) || (type === "managesieve" ? "starttls" : "ssl"),
       username: value(`${prefix}_username`), password: value(`${prefix}_password`),
       act_as: actAs,
       token: value(`${prefix}_token`), url: value(`${prefix}_url`),

@@ -21,9 +21,11 @@
   </section>
 
   <div class="section-heading outside"><div><h2>What to migrate</h2><p>Configure a source and destination for each data type you want to move.</p></div></div>
-  {% for kind in ("mail", "contacts", "calendars") %}
+  {% for kind in ("mail", "contacts", "calendars", "settings") %}
   <section class="panel kind-panel">
-    <div class="kind-title"><span class="kind-icon">{{ "✉" if kind == "mail" else ("♧" if kind == "contacts" else "▦") }}</span><div><h2>{{ kind|title }}</h2><p>{{ "Messages, folders and labels" if kind == "mail" else ("People and address books" if kind == "contacts" else "Events and calendars") }}</p></div></div>
+    {% set kind_title = "Account settings" if kind == "settings" else kind|title %}
+    {% set kind_description = "Sieve filters, vacation replies and signatures" if kind == "settings" else ("Messages, folders and labels" if kind == "mail" else ("People and address books" if kind == "contacts" else "Events and calendars")) %}
+    <div class="kind-title"><span class="kind-icon">{{ "✉" if kind == "mail" else ("♧" if kind == "contacts" else ("▦" if kind == "calendars" else "⚙")) }}</span><div><h2>{{ kind_title }}</h2><p>{{ kind_description }}</p></div></div>
     <div class="endpoint-grid">
       {% for side in ("source", "dest") %}
       <fieldset class="endpoint-card">
@@ -32,7 +34,9 @@
         <label class="field"><span>Connection type</span>
           <select name="{{ kind }}_{{ side }}_type" data-endpoint-type>
             <option value="none" {% if selected_type == "none" %}selected{% endif %}>Not configured</option>
-            {% if kind == "mail" %}
+            {% if kind == "settings" %}
+              <option value="managesieve" {% if selected_type == "managesieve" %}selected{% endif %}>ManageSieve (Sieve filters)</option><option value="jmap" {% if selected_type == "jmap" %}selected{% endif %}>JMAP (Stalwart)</option>
+            {% elif kind == "mail" %}
               {% if side == "source" %}<option value="gmail" {% if selected_type == "gmail" %}selected{% endif %}>Gmail (IMAP)</option><option value="imap" {% if selected_type == "imap" %}selected{% endif %}>Generic IMAP</option><option value="ews" {% if selected_type == "ews" %}selected{% endif %}>Exchange Web Services</option><option value="mbox" {% if selected_type == "mbox" %}selected{% endif %}>Google Takeout (mbox)</option>{% else %}<option value="jmap" {% if selected_type == "jmap" %}selected{% endif %}>JMAP</option><option value="imap" {% if selected_type == "imap" %}selected{% endif %}>Generic IMAP</option><option value="ews" {% if selected_type == "ews" %}selected{% endif %}>Exchange Web Services</option>{% endif %}
               {% elif kind == "contacts" %}
               {% if side == "source" %}<option value="carddav" {% if selected_type == "carddav" %}selected{% endif %}>CardDAV</option><option value="file" {% if selected_type == "file" %}selected{% endif %}>Takeout file (.vcf / .zip)</option><option value="graph" {% if selected_type == "graph" %}selected{% endif %}>Microsoft 365 / Outlook</option><option value="ews" {% if selected_type == "ews" %}selected{% endif %}>Exchange Web Services</option>{% else %}<option value="carddav" {% if selected_type == "carddav" %}selected{% endif %}>CardDAV</option><option value="jmap" {% if selected_type == "jmap" %}selected{% endif %}>JMAP</option><option value="graph" {% if selected_type == "graph" %}selected{% endif %}>Microsoft 365 / Outlook</option><option value="ews" {% if selected_type == "ews" %}selected{% endif %}>Exchange Web Services</option>{% endif %}
@@ -55,26 +59,26 @@
         <div class="preset-row">
           {% if kind == "mail" and side == "source" %}<button type="button" class="text-button" data-preset="gmail" data-target="{{ kind }}_{{ side }}">Use Gmail settings</button>{% endif %}
           {% if kind == "mail" and side == "dest" %}<button type="button" class="text-button" data-preset="jmap" data-target="{{ kind }}_{{ side }}">Use Stalwart JMAP</button>{% endif %}
-          {% if kind != "mail" %}<button type="button" class="text-button" data-preset="dav" data-target="{{ kind }}_{{ side }}">Use Stalwart DAV</button>{% endif %}
+          {% if kind in ("contacts", "calendars") %}<button type="button" class="text-button" data-preset="dav" data-target="{{ kind }}_{{ side }}">Use Stalwart DAV</button>{% endif %}
           <button type="button" class="text-button test-endpoint" data-kind="{{ kind }}" data-side="{{ side }}">Test connection</button>
         </div>
         <div class="endpoint-fields" data-endpoint-fields="{{ kind }}_{{ side }}">
           <div class="imap-fields">
             <div class="field-row">
-              <label class="field"><span>Host</span><input name="{{ kind }}_{{ side }}_host" value="{{ values.get(kind ~ '_' ~ side ~ '_host','') }}" placeholder="imap.example.com"></label>
-              <label class="field port-field"><span>Port</span><input type="number" name="{{ kind }}_{{ side }}_port" value="{{ values.get(kind ~ '_' ~ side ~ '_port','') }}" placeholder="993"></label>
+              <label class="field"><span>Host</span><input name="{{ kind }}_{{ side }}_host" value="{{ values.get(kind ~ '_' ~ side ~ '_host','') }}" placeholder="{{ 'sieve.example.com' if kind == 'settings' else 'imap.example.com' }}"></label>
+              <label class="field port-field"><span>Port</span><input type="number" name="{{ kind }}_{{ side }}_port" value="{{ values.get(kind ~ '_' ~ side ~ '_port','') }}" placeholder="{{ '4190' if kind == 'settings' else '993' }}"></label>
             </div>
-            {% set selected_security = values.get(kind ~ '_' ~ side ~ '_security', 'ssl') %}
+            {% set selected_security = values.get(kind ~ '_' ~ side ~ '_security') or ('starttls' if kind == 'settings' else 'ssl') %}
             <label class="field"><span>Security</span><select name="{{ kind }}_{{ side }}_security"><option value="ssl" {% if selected_security == "ssl" %}selected{% endif %}>SSL / TLS</option><option value="starttls" {% if selected_security == "starttls" %}selected{% endif %}>STARTTLS</option><option value="none" {% if selected_security == "none" %}selected{% endif %}>None</option></select></label>
           </div>
           <div class="url-fields">
-            <label class="field"><span>Server URL</span><input name="{{ kind }}_{{ side }}_url" value="{{ values.get(kind ~ '_' ~ side ~ '_url','') }}" placeholder="https://mail.example.com/EWS/Exchange.asmx"></label>
+            <label class="field"><span>Server URL</span><input name="{{ kind }}_{{ side }}_url" value="{{ values.get(kind ~ '_' ~ side ~ '_url','') }}" placeholder="{{ 'https://mail.example.com' if kind == 'settings' else 'https://mail.example.com/EWS/Exchange.asmx' }}"></label>
             <label class="field" data-ews-auth hidden><span>EWS authentication</span><select name="{{ kind }}_{{ side }}_ews_auth"><option value="ntlm" {% if values.get(kind ~ '_' ~ side ~ '_ews_auth','ntlm') == 'ntlm' %}selected{% endif %}>NTLM</option><option value="basic" {% if values.get(kind ~ '_' ~ side ~ '_ews_auth') == 'basic' %}selected{% endif %}>Basic</option></select></label>
           </div>
           <div class="credential-fields">
             <label class="field"><span>Username</span><input name="{{ kind }}_{{ side }}_username" value="{{ values.get(kind ~ '_' ~ side ~ '_username','') }}" autocomplete="username"></label>
             <label class="field"><span>Password</span><input type="password" name="{{ kind }}_{{ side }}_password" autocomplete="new-password" placeholder="{{ 'Leave blank to keep the saved password' if editing else 'Stored securely' }}"></label>
-            {% if side == "dest" %}<label class="field"><span>JMAP token (optional)</span><input type="password" name="{{ kind }}_{{ side }}_token" autocomplete="new-password" placeholder="{{ 'Leave blank to keep the saved token' if editing else '' }}"></label>{% endif %}
+            {% if side == "dest" and kind != "settings" %}<label class="field"><span>JMAP token (optional)</span><input type="password" name="{{ kind }}_{{ side }}_token" autocomplete="new-password" placeholder="{{ 'Leave blank to keep the saved token' if editing else '' }}"></label>{% endif %}
           </div>
           <div class="file-fields"><label class="field"><span>Choose files</span><input type="file" name="{{ kind }}_{{ side }}_files" multiple accept=".vcf,.ics,.zip"><small>Google Takeout exports are supported.</small>{% if editing and values.get(kind ~ '_' ~ side ~ '_files_existing') %}<small>Currently: {{ values.get(kind ~ '_' ~ side ~ '_files_existing') }} — choose files to replace them</small>{% endif %}</label></div>
           {% if kind == "mail" and side == "source" %}
@@ -123,6 +127,14 @@
           <label class="field full"><span>Exclude source {{ "address books" if kind == "contacts" else "calendars" }} (one per line)</span><textarea name="{{ exclude_field }}" rows="3">{{ values.get(exclude_field, '') }}</textarea></label>
         </div>
       </details>
+    </div>
+    {% endif %}
+    {% if kind == "settings" %}
+    <input type="hidden" name="settings_options_present" value="1">
+    <div class="checks-row">
+      <label class="check-field"><input type="checkbox" name="settings_filters" {% if 'settings_filters' not in values or values.get('settings_filters') %}checked{% endif %}><span>Filters (Sieve scripts)</span></label>
+      <label class="check-field"><input type="checkbox" name="settings_vacation" {% if 'settings_vacation' not in values or values.get('settings_vacation') %}checked{% endif %}><span>Vacation reply</span></label>
+      <label class="check-field"><input type="checkbox" name="settings_signatures" {% if 'settings_signatures' not in values or values.get('settings_signatures') %}checked{% endif %}><span>Signatures</span></label>
     </div>
     {% endif %}
   </section>

@@ -31,6 +31,7 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 from emailsync.accounts import ADMIN_MODES, load_accounts, resolve_endpoint, supports_act_as
 from emailsync.config import Settings, load_settings
 from emailsync.connectors.dav import DavClient
+from emailsync.connectors.jmap import SIEVE, JmapClient
 from emailsync.crypto import SecretBox
 from emailsync.dav.collections import collection_rows
 from emailsync.dav.ews_dest import EwsCalendarsDestination, EwsContactsDestination
@@ -57,8 +58,9 @@ from emailsync.notify.settings import (
     save_notification_settings,
 )
 from emailsync.oauth import OAuthService, TokenManager
-from emailsync.options import Endpoint, JobConfig, Options, act_as_error
+from emailsync.options import KINDS, Endpoint, JobConfig, Options, act_as_error
 from emailsync.providers import GOOGLE_WORKSPACE_ADMIN_SCOPES, PROVIDER_PRESETS
+from emailsync.settings.managesieve import ManageSieveClient
 from emailsync.web.auth import SESSION_COOKIE, SESSION_MAX_AGE_SECONDS, WebAuth, require_auth, safe_next
 
 PACKAGE_DIR = Path(__file__).parent
@@ -85,7 +87,8 @@ def _format_job(job, store=None):
     for kind, pair in config.get("endpoints", {}).items():
         source, dest = pair.get("source"), pair.get("dest")
         if source and dest:
-            summaries.append(f"{kind}: {source.get('type', '?')} → {dest.get('type', '?')}")
+            label = "Account settings" if kind == "settings" else kind
+            summaries.append(f"{label}: {source.get('type', '?')} → {dest.get('type', '?')}")
     return {
         **job,
         "summary": " · ".join(summaries) or "No configured migrations",
@@ -214,7 +217,7 @@ def _config_to_values(public_config, import_dir=None):
         "act_as",
         "ews_auth",
     )
-    for kind in ("mail", "contacts", "calendars"):
+    for kind in KINDS:
         pair = endpoints.get(kind) or {}
         for side in ("source", "dest"):
             prefix = f"{kind}_{side}_"
@@ -277,6 +280,8 @@ def _config_to_values(public_config, import_dir=None):
     ):
         if getattr(options, field):
             values[field] = "on"
+    for field in ("settings_filters", "settings_vacation", "settings_signatures"):
+        values[field] = "on" if getattr(options, field) else ""
     values["graph_contact_photos"] = "on" if options.graph_contact_photos else ""
     values["graph_event_attachments"] = "on" if options.graph_event_attachments else ""
     return values
@@ -564,6 +569,9 @@ def _safe_form_values(form):
             ]
     values["graph_contact_photos"] = "on" if form.get("graph_contact_photos") else ""
     values["graph_event_attachments"] = "on" if form.get("graph_event_attachments") else ""
+    if form.get("settings_options_present"):
+        for option in ("settings_filters", "settings_vacation", "settings_signatures"):
+            values[option] = "on" if form.get(option) else ""
     return values
 
 
@@ -611,7 +619,7 @@ def _inherit_mail_settings(endpoint, mail_endpoint=None, inherit_credentials=Tru
     admin_mode = (account or {}).get("config", {}).get("admin_mode", "")
     if (
         mail_endpoint
-        and endpoint.type in ("carddav", "caldav", "jmap", "graph", "ews")
+        and endpoint.type in ("carddav", "caldav", "jmap", "graph", "ews", "managesieve")
         and endpoint.account_id
         and endpoint.account_id == mail_endpoint.account_id
         and not endpoint.act_as
@@ -699,12 +707,17 @@ def _endpoint_from_form(
     account_id = form.get(prefix + "account_id")
     account_id = int(account_id) if account_id and str(account_id).isdigit() else None
     files = list(dict.fromkeys(files))
+    security_value = form.get(prefix + "security")
+    if kind == "settings":
+        security = str(security_value or ("starttls" if endpoint_type == "managesieve" else "ssl"))
+    else:
+        security = str(security_value or "ssl")
     endpoint = Endpoint(
         type=endpoint_type,
         account_id=account_id,
         host=str(form.get(prefix + "host") or "").strip(),
         port=int(form.get(prefix + "port") or 0),
-        security=str(form.get(prefix + "security") or "ssl"),
+        security=security,
         username=username,
         password=password,
         token=token,
@@ -723,7 +736,7 @@ async def _build_config(
     form = await request.form()
     upload_dir = settings.uploads_dir
     upload_dirs = upload_dirs if upload_dirs is not None else set()
-    endpoints = {kind: {"source": None, "dest": None} for kind in ("mail", "contacts", "calendars")}
+    endpoints = {kind: {"source": None, "dest": None} for kind in KINDS}
     for kind in endpoints:
         for side in ("source", "dest"):
             mail_endpoint = endpoints["mail"][side] if kind != "mail" else None
@@ -750,6 +763,16 @@ async def _build_config(
         and all(source is None or source.type == "file" for source in other_sources)
     ):
         sync_interval_minutes = 0
+    settings_options = {
+        field: (
+            bool(form.get(field))
+            if form.get("settings_options_present")
+            else getattr(previous_config.options, field)
+            if previous_config
+            else True
+        )
+        for field in ("settings_filters", "settings_vacation", "settings_signatures")
+    }
     options = Options(
         workers=int(form.get("workers") or 4),
         dedup_scope=str(form.get("dedup_scope") or "folder"),
@@ -794,6 +817,7 @@ async def _build_config(
             else True
         ),
         two_way=bool(form.get("two_way")),
+        **settings_options,
         max_deletions=int(form.get("max_deletions") or 50),
         max_deletion_percent=int(form.get("max_deletion_percent") or 10),
         bulk_batch=previous_config.options.bulk_batch if previous_config else "",
@@ -1515,10 +1539,7 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
             return None, options
         accounts = load_accounts(store, secretbox)
         _confine_request_files(endpoint, kind, side)
-        endpoints = {
-            configured_kind: {"source": None, "dest": None}
-            for configured_kind in ("mail", "contacts", "calendars")
-        }
+        endpoints = {configured_kind: {"source": None, "dest": None} for configured_kind in KINDS}
         if kind not in endpoints or side not in ("source", "dest"):
             raise ValueError("Invalid migration endpoint.")
         if body.get("job_id") is not None:
@@ -1535,7 +1556,13 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                 Endpoint.from_dict(mail_endpoints.get(side)) if isinstance(mail_endpoints, dict) else None
             )
             endpoint = _inherit_mail_settings(endpoint, mail_endpoint, accounts=accounts)
-        return resolve_endpoint(endpoint, accounts, token_manager, write=(side == "dest")), options
+        return resolve_endpoint(
+            endpoint,
+            accounts,
+            token_manager,
+            write=(side == "dest"),
+            kind=kind,
+        ), options
 
     @app.post("/api/test")
     async def test_endpoint(request: Request):
@@ -1551,8 +1578,29 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
         if endpoint is None:
             return JSONResponse({"ok": False, "detail": "Endpoint is not configured.", "folders": []}, 422)
         folders = []
+        detail = "Connection successful."
         try:
-            if endpoint.type in ("imap", "gmail") and side == "source":
+            if kind == "settings" and endpoint.type == "managesieve":
+                client = ManageSieveClient(endpoint)
+                try:
+                    client.connect()
+                    scripts = client.scripts()
+                    detail = f"Connection successful; found {len(scripts)} Sieve script(s)."
+                finally:
+                    client.close()
+            elif kind == "settings" and endpoint.type == "jmap":
+                client = JmapClient(endpoint)
+                try:
+                    client.connect(SIEVE)
+                    if not client.has_capability(SIEVE):
+                        raise ValueError(
+                            "JMAP server does not advertise the Sieve capability required for account settings."
+                        )
+                finally:
+                    client.close()
+            elif kind == "settings":
+                raise ValueError("Account settings need a ManageSieve or JMAP endpoint.")
+            elif endpoint.type in ("imap", "gmail") and side == "source":
                 source = make_source(endpoint, options)
                 try:
                     source.connect()
@@ -1651,7 +1699,7 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                 folders = [{"source": scope.name, "target": scope.name} for scope in scopes]
             else:
                 raise ValueError(f"Unsupported endpoint type {endpoint.type!r}")
-            return {"ok": True, "detail": "Connection successful.", "folders": folders}
+            return {"ok": True, "detail": detail, "folders": folders}
         except Exception as exc:
             return {"ok": False, "detail": str(exc), "folders": []}
 

@@ -9,6 +9,7 @@ Supported sources and destinations:
 - Mail: generic IMAP, Gmail over IMAP, Microsoft 365 / Outlook.com over IMAP with OAuth, EWS for on-premises Exchange and Stalwart Exchange mode, Google Takeout mbox files, and JMAP destinations. EWS mail is supported as a one-way source or destination.
 - Contacts: CardDAV, Microsoft 365 / Outlook through Microsoft Graph, and Exchange Web Services as sources and destinations; JMAP destinations and vCard files.
 - Calendars: CalDAV, Microsoft 365 / Outlook through Microsoft Graph, and Exchange Web Services as sources and destinations; JMAP destinations and iCalendar files.
+- Account settings: ManageSieve and JMAP (including Stalwart) for Sieve filters, vacation replies, and signatures.
 - Takeout `.zip` archives containing `.vcf` or `.ics` files are supported.
 
 Mail migrations use incremental checks on repeat runs. The per-job **Full check every N hours**
@@ -370,6 +371,30 @@ destination`, `source destination`, `source -> destination`, or `source → dest
 lines and lines beginning with `#` are ignored. Bulk creation previews one migration per line and
 creates all of them as dry runs in a batch. Review the dry-run results; **Run all for real** starts
 only the batch jobs that completed successfully without errors.
+
+## Account settings
+
+Account settings migrations copy Sieve filters, vacation replies, and signatures per server. This
+PR supports ManageSieve and JMAP endpoints. JMAP copies Sieve scripts, VacationResponse settings,
+and signatures on existing identities; ManageSieve copies Sieve scripts and can receive a JMAP
+vacation reply as an `email-sync vacation` script. ManageSieve cannot store signatures, and
+unmatched JMAP identities are skipped rather than created.
+
+Stalwart exposes its generated vacation script as `managed`. When a JMAP source advertises
+VacationResponse support, Email Sync skips that generated script and copies the vacation response
+separately. Stalwart's generated `managed` script can also contain mail rules and blocked/safe
+sender lists, so those generated rules and lists are not migrated by this skip.
+
+Inactive scripts are copied before the active script. Email Sync activates a copied source script
+only when the destination has no active script or the active script is already the copy owned by
+this job; otherwise it leaves the copy inactive and preserves the destination's active script.
+When a destination name is already used by different content that this job does not own, the copy
+uses a ` (migrated)` suffix. A destination script previously copied by the job is updated only if
+its content still matches the recorded copy; user edits are never overwritten.
+
+Vacation replies can be copied between JMAP and ManageSieve, but Sieve filters are copied as scripts
+without cross-format translation. Gmail, Microsoft, and EWS account settings are not supported yet;
+they are planned for later migration work.
 
 ## Resume and duplicate handling
 

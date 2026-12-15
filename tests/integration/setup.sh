@@ -10,7 +10,7 @@ import socket
 import sys
 import time
 
-ports = (18080, 3143, 15232)
+ports = (18080, 3143, 15232, 14190)
 deadline = time.monotonic() + 120
 pending = set(ports)
 while pending and time.monotonic() < deadline:
@@ -50,10 +50,12 @@ while time.monotonic() < deadline:
             connection.settimeout(2)
             if connection.recv(100).startswith(b"* OK "):
                 connection.sendall(b"A LOGOUT\r\n")
+                with socket.create_connection(("127.0.0.1", 14190), timeout=2):
+                    pass
                 break
     except OSError:
         pass
     time.sleep(1)
 else:
-    sys.exit("Stalwart IMAP listener did not start on port 10143")
+    sys.exit("Stalwart IMAP or ManageSieve listener did not start")
 PY
