@@ -11,6 +11,7 @@ services:
       - "127.0.0.1:10993:993"
       - "127.0.0.1:14190:4190"
       - "127.0.0.1:10025:25"
+      - "127.0.0.1:10465:465"
     volumes:
       - ./stalwart:/etc/stalwart
       - stalwart-data:/var/lib/stalwart

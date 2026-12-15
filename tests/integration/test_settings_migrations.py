@@ -73,12 +73,12 @@ def _imap_folder_names(client):
     return names
 
 
-def _delivery_message_state(client, folders, message_id):
+def _delivery_message_state(client, folders, subject):
     placements = set()
     flags = set()
     for folder in folders:
         client.select_folder(folder, readonly=True)
-        uids = client.search(["HEADER", "Message-ID", message_id])
+        uids = client.search(["SUBJECT", subject])
         if not uids:
             continue
         placements.add(folder)
@@ -88,13 +88,13 @@ def _delivery_message_state(client, folders, message_id):
     return placements, flags
 
 
-def _cleanup_delivery_messages(message_ids, created_folders):
+def _cleanup_delivery_messages(subjects, created_folders):
     client = _bob_imap()
     try:
         for folder in _imap_folder_names(client):
             client.select_folder(folder)
-            for message_id in message_ids:
-                uids = client.search(["HEADER", "Message-ID", message_id])
+            for subject in subjects:
+                uids = client.search(["SUBJECT", subject])
                 if uids:
                     client.delete_messages(uids)
             client.expunge()
@@ -449,7 +449,9 @@ def test_gmail_filter_translates_through_stalwart_managesieve_and_parses_back():
         parsed_rules, parse_skipped = sieve_scripts_to_rules(
             [SieveScript(script_name, copied["content"], True)]
         )
-        assert parsed_rules
+        assert parsed_rules == []
+        assert parse_skipped
+        assert any("string" in reason for _key, _name, reason in parse_skipped)
         roundtrip_rules = [
             rule
             for rule in source_rules
@@ -459,7 +461,17 @@ def test_gmail_filter_translates_through_stalwart_managesieve_and_parses_back():
             and not rule.actions.important
         ]
         assert len(roundtrip_rules) == 1
-        assert any("set" in reason for _key, _name, reason in parse_skipped)
+        roundtrip_script, roundtrip_skipped = rules_to_sieve(
+            roundtrip_rules,
+            client.sieve_capabilities,
+            options,
+        )
+        assert roundtrip_skipped == []
+        parsed_rules, parse_skipped = sieve_scripts_to_rules(
+            [SieveScript(script_name, roundtrip_script, True)]
+        )
+        assert parse_skipped == []
+        assert parsed_rules
         for source_rule in roundtrip_rules:
             matching = [rule for rule in parsed_rules if rule.test == source_rule.test]
             assert matching
@@ -489,7 +501,7 @@ def test_gmail_filter_script_delivers_messages_to_stalwart_mailboxes():
     label_archive = f"Email Sync {marker} Label Archive"
     label_only = f"Email Sync {marker} Label Only"
     created_folders = []
-    message_ids = []
+    cleanup_subjects = []
 
     try:
         client = JmapClient(destination_jmap).connect(MAIL)
@@ -554,9 +566,7 @@ def test_gmail_filter_script_delivers_messages_to_stalwart_mailboxes():
             )
         ]
 
-        sieve = ManageSieveClient(
-            _managesieve_endpoint(STALWART_BOB, STALWART_BOB_PASSWORD)
-        ).connect()
+        sieve = ManageSieveClient(_managesieve_endpoint(STALWART_BOB, STALWART_BOB_PASSWORD)).connect()
         try:
             script, skipped = rules_to_sieve(rules, sieve.sieve_capabilities, Options(verify=False))
             assert skipped == []
@@ -574,10 +584,17 @@ def test_gmail_filter_script_delivers_messages_to_stalwart_mailboxes():
             ("star", {"INBOX"}, {"\\Flagged"}),
             ("no-match", {"INBOX"}, set()),
         ]
-        with smtplib.SMTP("127.0.0.1", 10025, timeout=15) as smtp:
+        with smtplib.SMTP_SSL(
+            "127.0.0.1",
+            10465,
+            timeout=15,
+            context=ssl_context(True),
+        ) as smtp:
+            smtp.ehlo()
+            smtp.login(STALWART_ALICE, STALWART_ALICE_PASSWORD)
             for case, subject in subject_by_case.items():
                 message_id = f"<email-sync-delivery-{marker}-{case}@example.org>"
-                message_ids.append(message_id)
+                cleanup_subjects.append(subject)
                 message = EmailMessage()
                 message["From"] = STALWART_ALICE
                 message["To"] = STALWART_BOB
@@ -591,12 +608,15 @@ def test_gmail_filter_script_delivers_messages_to_stalwart_mailboxes():
         try:
             folders = _imap_folder_names(imap)
             for case, expected_folders, expected_flags in cases:
-                message_id = f"<email-sync-delivery-{marker}-{case}@example.org>"
                 deadline = time.monotonic() + 15
                 placements = set()
                 flags = set()
                 while time.monotonic() < deadline:
-                    placements, flags = _delivery_message_state(imap, folders, message_id)
+                    placements, flags = _delivery_message_state(
+                        imap,
+                        folders,
+                        subject_by_case[case],
+                    )
                     if placements:
                         break
                     time.sleep(0.2)
@@ -607,6 +627,6 @@ def test_gmail_filter_script_delivers_messages_to_stalwart_mailboxes():
         finally:
             imap.logout()
     finally:
-        if message_ids or created_folders:
-            _cleanup_delivery_messages(message_ids, created_folders)
+        if cleanup_subjects or created_folders:
+            _cleanup_delivery_messages(cleanup_subjects, created_folders)
         _cleanup_new_scripts(destination_jmap, before, {script_name})
