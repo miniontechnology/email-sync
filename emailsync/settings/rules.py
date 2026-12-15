@@ -774,6 +774,7 @@ def sieve_scripts_to_rules(scripts, *, skip_managed=False, log=None):
                         key,
                         display_name,
                         "top-level actions outside if are not translated",
+                        order=event_order,
                     )
                 index += 1
                 continue
@@ -794,7 +795,13 @@ def sieve_scripts_to_rules(scripts, *, skip_managed=False, log=None):
                         order=event_order,
                     )
                 else:
-                    _skip(skipped, key, display_name, "elsif/else chains are not supported")
+                    _skip(
+                        skipped,
+                        key,
+                        display_name,
+                        "elsif/else chains are not supported",
+                        order=event_order,
+                    )
                 index += 1
                 while index < len(parsed_commands) and parsed_commands[index].name in ("elsif", "else"):
                     index += 1
@@ -824,7 +831,7 @@ def sieve_scripts_to_rules(scripts, *, skip_managed=False, log=None):
                         order=event_order,
                     )
                 else:
-                    _skip(skipped, key, display_name, str(exc))
+                    _skip(skipped, key, display_name, str(exc), order=event_order)
             index += 1
     return rules, skipped
 

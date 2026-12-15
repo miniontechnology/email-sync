@@ -2329,6 +2329,80 @@ def test_graph_to_graph_rule_copy_preserves_graph_fields_and_maps_folders(tmp_pa
     assert any("rule is read-only" in message for _level, message in h.logs)
 
 
+def test_graph_direct_copy_ignores_empty_forwarding_action_properties(tmp_path):
+    source = State(
+        outlook_rules=[
+            {
+                "id": "source-rule",
+                "sequence": 1,
+                "displayName": "Metadata",
+                "isEnabled": True,
+                "conditions": {"subjectContains": ["notice"]},
+                "actions": {
+                    "forwardTo": [],
+                    "forwardAsAttachmentTo": None,
+                    "redirectTo": {},
+                    "@odata.type": "#microsoft.graph.messageRuleActions",
+                    "markAsRead": True,
+                },
+            }
+        ]
+    )
+    destination = State()
+    h = Harness(
+        tmp_path,
+        source_type="graph_settings",
+        dest_type="graph_settings",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    assert len(destination.outlook_rules) == 1
+    assert destination.outlook_rules[0]["actions"]["markAsRead"] is True
+    assert not any("forwarding actions are not copied" in message for _level, message in h.logs)
+
+
+def test_graph_direct_copy_skips_later_rule_after_unwriteable_stop(tmp_path):
+    source = State(
+        outlook_rules=[
+            {
+                "id": "forwarding-stop",
+                "sequence": 1,
+                "displayName": "Forwarding stop",
+                "isEnabled": True,
+                "conditions": {"subjectContains": ["first"]},
+                "actions": {
+                    "forwardTo": [{"emailAddress": {"address": "other@example.test"}}],
+                    "stopProcessingRules": True,
+                },
+            },
+            {
+                "id": "later",
+                "sequence": 2,
+                "displayName": "Later",
+                "isEnabled": True,
+                "conditions": {"subjectContains": ["later"]},
+                "actions": {"markAsRead": True},
+            },
+        ]
+    )
+    destination = State()
+    h = Harness(
+        tmp_path,
+        source_type="graph_settings",
+        dest_type="graph_settings",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    assert destination.outlook_rules == []
+    assert any("follows a stop rule that could not be translated" in message for _level, message in h.logs)
+
+
 def test_unowned_equal_graph_rule_is_already_without_folder_creation(tmp_path):
     source = State(
         outlook_rules=[
@@ -2541,6 +2615,111 @@ def test_outlook_stop_rules_expand_for_gmail_and_remain_native_for_graph(tmp_pat
     assert top_level.run().status == "completed"
     assert top_level_destination.outlook_rules == []
     assert any("unreachable after a stop rule" in message for _level, message in top_level.logs)
+
+
+def test_graph_destination_skips_later_rules_after_unwriteable_stops(tmp_path):
+    cases = [
+        (
+            "unsupported-action",
+            (
+                'require ["fileinto"]; '
+                'if header :contains "subject" "first" { redirect "forward@example.test"; stop; } '
+                'if header :contains "subject" "later" { fileinto "Later"; }'
+            ),
+            "unsupported Sieve action 'redirect'",
+            "follows a stop rule that could not be translated",
+            0,
+        ),
+        (
+            "unsupported-test",
+            (
+                'require ["fileinto"]; '
+                'if header :matches "subject" "first" { fileinto "First"; stop; } '
+                'if header :contains "subject" "later" { fileinto "Later"; }'
+            ),
+            "matches",
+            "follows a stop rule that could not be translated",
+            0,
+        ),
+        (
+            "unsupported-outlook-action",
+            (
+                'require ["fileinto", "imap4flags"]; '
+                'if header :contains "subject" "first" { addflag ["\\\\Flagged"]; stop; } '
+                'if header :contains "subject" "later" { fileinto "Later"; }'
+            ),
+            "Outlook rules cannot flag messages",
+            "follows a stop rule that could not be translated",
+            0,
+        ),
+        (
+            "non-stop-failure",
+            (
+                'require ["fileinto", "imap4flags"]; '
+                'if header :contains "subject" "first" { addflag ["\\\\Flagged"]; } '
+                'if header :contains "subject" "later" { fileinto "Later"; }'
+            ),
+            "Outlook rules cannot flag messages",
+            None,
+            1,
+        ),
+    ]
+
+    for name, content, failure_reason, later_reason, expected_rules in cases:
+        case_dir = tmp_path / name
+        case_dir.mkdir()
+        source = State(scripts=[{"name": "rules", "content": content, "active": True}])
+        destination = State()
+        h = Harness(
+            case_dir,
+            source_type="managesieve",
+            dest_type="graph_settings",
+            source_state=source,
+            dest_state=destination,
+            options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+        )
+
+        assert h.run().status == "completed"
+        assert len(destination.outlook_rules) == expected_rules
+        assert any(failure_reason in message for _level, message in h.logs)
+        if later_reason:
+            assert any(later_reason in message for _level, message in h.logs)
+        else:
+            assert not any("follows a stop rule" in message for _level, message in h.logs)
+
+
+def test_graph_destination_skips_rule_when_folder_mapping_removes_all_actions(tmp_path):
+    source = State(
+        scripts=[
+            {
+                "name": "rules",
+                "content": (
+                    'require ["fileinto"]; '
+                    'if header :contains "from" "alice@example.org" { fileinto "Work"; }'
+                ),
+                "active": True,
+            }
+        ]
+    )
+    destination = State()
+    h = Harness(
+        tmp_path,
+        source_type="managesieve",
+        dest_type="graph_settings",
+        source_state=source,
+        dest_state=destination,
+        options=Options(
+            verify=False,
+            settings_vacation=False,
+            settings_signatures=False,
+            folder_map={"Work": ""},
+        ),
+    )
+
+    assert h.run().status == "completed"
+    assert destination.outlook_rules == []
+    assert h.task["skipped"] == 1
+    assert any("folder mapping removed all Outlook rule actions" in message for _level, message in h.logs)
 
 
 def test_graph_vacation_uses_patch_response_and_protects_user_edits(tmp_path):

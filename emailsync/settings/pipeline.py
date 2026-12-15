@@ -24,6 +24,7 @@ from emailsync.settings.managesieve import ManageSieveClient
 from emailsync.settings.model import SieveScript, Signature, Vacation
 from emailsync.settings.outlook import (
     GraphSettingsClient,
+    _outlook_populated_properties,
     outlook_rule_to_ids,
     outlook_rule_to_paths,
     outlook_rules_to_rules,
@@ -31,6 +32,7 @@ from emailsync.settings.outlook import (
 )
 from emailsync.settings.rules import (
     RuleTranslationError,
+    _skip,
     expand_stop,
     gmail_filters_to_rules,
     rules_to_gmail_filters,
@@ -1141,54 +1143,114 @@ class SettingsMigration:
         rules = []
         skipped = []
         ordered = sorted(source_rules, key=self._outlook_sequence)
-        for index, source_rule in enumerate(ordered, 1):
-            rule_id = source_rule.get("id") or f"unknown-{index}"
+        for order, source_rule in enumerate(ordered):
+            rule_id = source_rule.get("id") or f"unknown-{order + 1}"
             source_key = f"outlook-rule:{rule_id}"
             name = source_rule.get("displayName") or str(rule_id)
-            actions = source_rule.get("actions") or {}
+            actions = _outlook_populated_properties(source_rule.get("actions") or {})
+            stop = bool(actions.get("stopProcessingRules")) and bool(source_rule.get("isEnabled", True))
             if source_rule.get("isReadOnly"):
-                skipped.append((source_key, name, "rule is read-only"))
+                _skip(skipped, source_key, name, "rule is read-only", stop=stop, order=order)
                 continue
             if any(actions.get(field) for field in ("forwardTo", "forwardAsAttachmentTo", "redirectTo")):
-                skipped.append((source_key, name, "forwarding actions are not copied"))
+                _skip(
+                    skipped,
+                    source_key,
+                    name,
+                    "forwarding actions are not copied",
+                    stop=stop,
+                    order=order,
+                )
                 continue
             try:
                 canonical = outlook_rule_to_paths(source_rule, ids_to_paths)
             except RuleTranslationError as exc:
-                skipped.append((source_key, name, str(exc)))
+                _skip(skipped, source_key, name, str(exc), stop=stop, order=order)
                 continue
-            rules.append((source_key, self._outlook_rule_body(canonical)))
+            rules.append((source_key, self._outlook_rule_body(canonical), order))
         return rules, skipped
 
     @staticmethod
-    def _skip_after_top_level_sieve_stop(rules, skipped):
-        stop_orders = [
-            item.order
-            for item in skipped
+    def _skip_after_unwriteable_outlook_stop(rules, skipped):
+        stop_items = [
+            (getattr(item, "order", None), index, item)
+            for index, item in enumerate(skipped)
             if getattr(item, "stop", False)
-            and getattr(item, "test_known", False)
-            and getattr(item, "test", None) is None
-            and item[2] == "top-level actions outside if are not translated"
-            and item.order is not None
         ]
-        if not stop_orders:
+        if not stop_items:
             return rules, skipped
-        stop_order = min(stop_orders)
-        remaining_rules = []
-        unreachable = []
-        for rule in rules:
-            if rule.order is not None and rule.order > stop_order:
-                unreachable.append((rule.key, rule.name, "unreachable after a stop rule"))
-            else:
-                remaining_rules.append(rule)
+        stop_order, _index, stop_item = min(
+            stop_items,
+            key=lambda entry: entry[0] if entry[0] is not None else -1,
+        )
+        stop_order = stop_order if stop_order is not None else -1
+        reason = (
+            "unreachable after a stop rule"
+            if stop_item[2] == "top-level actions outside if are not translated"
+            else "follows a stop rule that could not be translated"
+        )
         remaining_skipped = []
+        later_skipped = []
         for item in skipped:
             order = getattr(item, "order", None)
             if order is not None and order > stop_order:
-                unreachable.append((item[0], item[1], "unreachable after a stop rule"))
+                _skip(later_skipped, item[0], item[1], reason, order=order)
             else:
                 remaining_skipped.append(item)
-        return remaining_rules, [*remaining_skipped, *unreachable]
+
+        remaining_rules = []
+        for source_key, source_rule, desired, order, name in rules:
+            if order > stop_order:
+                _skip(later_skipped, source_key, name, reason, order=order)
+            else:
+                remaining_rules.append((source_key, source_rule, desired, order, name))
+        return remaining_rules, [*remaining_skipped, *later_skipped]
+
+    def _prepare_outlook_rules(self, rules, skipped, *, direct, folders_mapped):
+        prepared = []
+        prepared_skipped = list(skipped)
+        for index, item in enumerate(rules):
+            if direct:
+                source_key, source_rule, order = item
+                name = source_rule.get("displayName") or source_key
+                desired = source_rule
+                actions = _outlook_populated_properties(source_rule.get("actions") or {})
+                stop = bool(actions.get("stopProcessingRules")) and bool(source_rule.get("isEnabled", True))
+            else:
+                source_rule = item
+                source_key = source_rule.key
+                name = source_rule.name
+                order = source_rule.order if source_rule.order is not None else index
+                stop = bool(source_rule.actions.stop)
+                try:
+                    desired = rule_to_outlook_rule(source_rule)
+                except RuleTranslationError as exc:
+                    _skip(
+                        prepared_skipped,
+                        source_key,
+                        name,
+                        str(exc),
+                        stop=stop,
+                        order=order,
+                    )
+                    continue
+
+            had_actions = bool(_outlook_populated_properties(desired.get("actions") or {}))
+            if not folders_mapped:
+                desired = self._map_outlook_rule_folders(desired)
+            if had_actions and not _outlook_populated_properties(desired.get("actions") or {}):
+                _skip(
+                    prepared_skipped,
+                    source_key,
+                    name,
+                    "folder mapping removed all Outlook rule actions",
+                    stop=stop,
+                    order=order,
+                )
+                continue
+            prepared.append((source_key, source_rule, desired, order, name))
+
+        return self._skip_after_unwriteable_outlook_stop(prepared, prepared_skipped)
 
     def _copy_rules_to_outlook(
         self,
@@ -1205,6 +1267,12 @@ class SettingsMigration:
         source_label="Sieve",
         folders_mapped=False,
     ):
+        rules, skipped = self._prepare_outlook_rules(
+            rules,
+            skipped,
+            direct=direct,
+            folders_mapped=folders_mapped,
+        )
         processed_keys = set()
         for skipped_item in skipped:
             if self.control.stopped or self.control.aborted:
@@ -1236,33 +1304,20 @@ class SettingsMigration:
                 )
 
         current_keys = set(processed_keys)
-        for item in rules:
-            if direct:
-                source_key, source_rule = item
-                name = source_rule.get("displayName") or source_key
-            else:
-                source_rule = item
-                source_key = source_rule.key
-                name = source_rule.name
+        for source_key, source_rule, desired, _order, name in rules:
             current_keys.add(source_key)
 
-            def copy_rule(source_rule=source_rule, source_key=source_key, name=name):
+            def copy_rule(
+                source_rule=source_rule,
+                source_key=source_key,
+                desired=desired,
+                name=name,
+            ):
                 if destination_rule_error is not None:
                     self._raise(destination_rule_error)
                 if destination_folder_error is not None:
                     self._raise(destination_folder_error)
 
-                if direct:
-                    desired = source_rule
-                else:
-                    try:
-                        desired = rule_to_outlook_rule(source_rule)
-                    except RuleTranslationError as exc:
-                        self.log("warning", f"Skipping {source_label} rule {name!r}: {exc}")
-                        self._mark_skipped(source_key, str(exc))
-                        return
-                if not folders_mapped:
-                    desired = self._map_outlook_rule_folders(desired)
                 desired = self._outlook_rule_body(desired)
                 desired_digest = self._outlook_rule_digest(desired)
                 row = self._ledger_rows.get(source_key, {})
@@ -1423,7 +1478,7 @@ class SettingsMigration:
         if self.control.stopped or self.control.aborted:
             return
         if direct:
-            current_keys.update(source_key for source_key, _rule in rules)
+            current_keys.update(source_key for source_key, _rule, _desired, _order, _name in rules)
             current_keys.update(source_key for source_key, _name, _reason in skipped)
         for source_key in self._ledger_rows:
             if source_key.startswith(("gmail-filter:", "sieve-rule:", "outlook-rule:")) and (
@@ -2616,11 +2671,6 @@ class SettingsMigration:
                                 source_rule_skipped,
                             )
                             source_rule_skipped.extend(stop_skipped)
-                        elif dest_endpoint.type == "graph_settings":
-                            source_rules, source_rule_skipped = self._skip_after_top_level_sieve_stop(
-                                source_rules,
-                                source_rule_skipped,
-                            )
                         source_rules_for_graph = source_scripts_for_gmail
 
             source_vacation = None

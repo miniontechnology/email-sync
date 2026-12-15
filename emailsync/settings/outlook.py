@@ -75,6 +75,19 @@ def _outlook_values(value):
     return [value]
 
 
+def _outlook_populated_properties(value):
+    if not isinstance(value, dict):
+        return {}
+    return {
+        name: item
+        for name, item in value.items()
+        if not str(name).startswith("@odata.")
+        and item is not None
+        and item is not False
+        and not (isinstance(item, (str, list, dict)) and not item)
+    }
+
+
 def _outlook_address(value):
     if isinstance(value, dict):
         address = value.get("emailAddress", value)
@@ -133,7 +146,7 @@ def _outlook_test(conditions, exceptions):
     if not isinstance(conditions, dict):
         raise RuleTranslationError("Outlook conditions are not an object")
     tests = []
-    for name, value in conditions.items():
+    for name, value in _outlook_populated_properties(conditions).items():
         terms = _outlook_predicate_terms(name, value)
         if terms:
             group = All if name == "withinSizeRange" else Any
@@ -144,6 +157,7 @@ def _outlook_test(conditions, exceptions):
         exceptions = {}
     if not isinstance(exceptions, dict):
         raise RuleTranslationError("Outlook exceptions are not an object")
+    exceptions = _outlook_populated_properties(exceptions)
     if not exceptions:
         return condition
     if len(exceptions) != 1:

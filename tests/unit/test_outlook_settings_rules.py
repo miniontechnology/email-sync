@@ -99,6 +99,43 @@ def test_outlook_predicate_lists_or_and_distinct_predicates_and_exceptions_and()
     )
 
 
+def test_outlook_predicates_ignore_empty_graph_properties():
+    rules, skipped = outlook_rules_to_rules(
+        [
+            {
+                "id": "empty-properties",
+                "sequence": 1,
+                "isEnabled": True,
+                "conditions": {
+                    "subjectContains": ["invoice"],
+                    "isAutomaticReply": False,
+                    "hasAttachments": False,
+                    "categories": [],
+                    "bodyContains": "",
+                    "notSentToMe": None,
+                    "importance": {},
+                    "@odata.type": "#microsoft.graph.messageRulePredicates",
+                },
+                "exceptions": {
+                    "fromAddresses": [{"emailAddress": {"address": "vip@example.test"}}],
+                    "categories": [],
+                    "isAutomaticReply": False,
+                    "@odata.type": "#microsoft.graph.messageRulePredicates",
+                },
+                "actions": {"markAsRead": True},
+            }
+        ]
+    )
+
+    assert skipped == []
+    assert rules[0].test == All(
+        (
+            Leaf("subject", "invoice"),
+            Not(Leaf("from", "vip@example.test", exact=True)),
+        )
+    )
+
+
 @pytest.mark.parametrize(
     ("predicate", "value"),
     [
@@ -140,7 +177,7 @@ def test_unsupported_outlook_predicates_skip_the_whole_rule(predicate, value):
     assert f"unsupported Outlook predicate '{predicate}'" in skipped[0][2]
 
 
-def test_outlook_rules_without_conditions_match_all_and_unknown_empty_predicates_are_unsupported():
+def test_outlook_rules_without_conditions_match_all_and_unknown_predicates_are_unsupported():
     rules, skipped = outlook_rules_to_rules(
         [
             {"id": "match-all", "sequence": 1, "isEnabled": True, "actions": {}},
@@ -148,7 +185,7 @@ def test_outlook_rules_without_conditions_match_all_and_unknown_empty_predicates
                 "id": "empty-unknown",
                 "sequence": 2,
                 "isEnabled": True,
-                "conditions": {"categories": []},
+                "conditions": {"categories": ["finance"]},
                 "actions": {},
             },
         ]
@@ -224,7 +261,7 @@ def test_outlook_exceptions_skip_unsupported_predicates():
     assert skipped[0][2] == "unsupported Outlook predicate 'categories'"
 
 
-def test_outlook_rules_reject_has_attachments_false():
+def test_outlook_rules_treat_has_attachments_false_as_absent():
     rules, skipped = outlook_rules_to_rules(
         [
             {
@@ -237,8 +274,9 @@ def test_outlook_rules_reject_has_attachments_false():
         ]
     )
 
-    assert rules == []
-    assert skipped[0][2] == "hasAttachments=false is not supported"
+    assert len(rules) == 1
+    assert rules[0].test is None
+    assert skipped == []
 
 
 @pytest.mark.parametrize("target", ("@inbox", "@junk"))
