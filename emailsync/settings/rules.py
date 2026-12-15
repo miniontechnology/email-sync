@@ -908,7 +908,7 @@ def rules_to_sieve(rules, capabilities, options):
     return "\n".join(lines) + "\n", skipped
 
 
-def _render_gmail_query(test):
+def _render_gmail_query(test, *, nested=False):
     if isinstance(test, Leaf):
         value = str(test.value)
         if any(char in value for char in '"(){}'):
@@ -928,19 +928,22 @@ def _render_gmail_query(test):
             return f"smaller:{int(test.value)}"
         raise RuleTranslationError(f"unsupported rule field {test.field!r}")
     if isinstance(test, Not):
-        return "-" + _render_gmail_query(test.test)
+        return "-" + _render_gmail_query(test.test, nested=isinstance(test.test, All))
     if isinstance(test, All):
         if not test.tests:
             raise RuleTranslationError("empty Gmail query group")
         if len(test.tests) == 1:
-            return _render_gmail_query(test.tests[0])
-        return " ".join(_render_gmail_query(child) for child in test.tests)
+            rendered = _render_gmail_query(test.tests[0])
+            return f"({rendered})" if nested else rendered
+        rendered = " ".join(_render_gmail_query(child) for child in test.tests)
+        return f"({rendered})" if nested else rendered
     if isinstance(test, Any):
         if not test.tests:
             raise RuleTranslationError("empty Gmail query group")
         if len(test.tests) == 1:
             return _render_gmail_query(test.tests[0])
-        return "{" + " ".join(_render_gmail_query(child) for child in test.tests) + "}"
+        children = (_render_gmail_query(child, nested=isinstance(child, All)) for child in test.tests)
+        return "{" + " ".join(children) + "}"
     raise RuleTranslationError("rule has no search criteria")
 
 

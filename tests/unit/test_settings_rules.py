@@ -502,6 +502,31 @@ def test_rules_to_gmail_builds_query_and_system_label_actions(test):
     assert action["removeLabelIds"] == ["UNREAD", "INBOX"]
 
 
+@pytest.mark.parametrize(
+    ("test", "query"),
+    [
+        (
+            Any((All((Leaf("from", "a"), Leaf("subject", "b"))), Leaf("list", "c"))),
+            "{(from:(a) subject:(b)) list:(c)}",
+        ),
+        (Not(All((Leaf("from", "a"), Leaf("subject", "b")))), "-(from:(a) subject:(b))"),
+        (
+            Not(Any((Leaf("from", "a"), Leaf("subject", "b")))),
+            "-{from:(a) subject:(b)}",
+        ),
+        (All((Leaf("from", "a"), Leaf("subject", "b"))), "from:(a) subject:(b)"),
+    ],
+)
+def test_rules_to_gmail_preserves_nested_boolean_query_grouping(test, query):
+    criteria, _action = rule_to_gmail_filter(
+        Rule("grouping", "grouping", test, Actions(star=True)),
+        [],
+        Options(),
+    )
+
+    assert criteria == {"query": query}
+
+
 def test_rules_to_gmail_creates_multiple_labels_and_skips_invalid_rules():
     created = []
 
