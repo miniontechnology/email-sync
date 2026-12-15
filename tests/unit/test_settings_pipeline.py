@@ -1,0 +1,904 @@
+from copy import deepcopy
+from dataclasses import dataclass, field
+
+import pytest
+
+from emailsync import db
+from emailsync.connectors.jmap import SIEVE, VACATIONRESPONSE
+from emailsync.errors import PermanentError
+from emailsync.jobs.control import RunControl
+from emailsync.options import Endpoint, JobConfig, Options
+from emailsync.settings.model import SieveScript, Signature, Vacation
+from emailsync.settings.pipeline import SettingsMigration
+
+
+@dataclass
+class State:
+    capabilities: set[str] = field(default_factory=set)
+    scripts: list[dict] = field(default_factory=list)
+    vacation: dict = field(
+        default_factory=lambda: {
+            "isEnabled": False,
+            "subject": None,
+            "textBody": None,
+            "htmlBody": None,
+            "fromDate": None,
+            "toDate": None,
+        }
+    )
+    identities: list[dict] = field(default_factory=list)
+    operations: list[str] = field(default_factory=list)
+    failures: dict = field(default_factory=dict)
+    read_errors: dict = field(default_factory=dict)
+    next_id: int = 1
+    on_put: object = None
+
+
+class FakeSettingsClient:
+    def __init__(self, state, endpoint):
+        self.state = state
+        self.endpoint = endpoint
+
+    def connect(self, *_args):
+        self.state.operations.append("connect")
+        return self
+
+    def reconnect(self):
+        return self.connect()
+
+    def close(self):
+        pass
+
+    def has_capability(self, capability):
+        return capability.lower() in {value.lower() for value in self.state.capabilities}
+
+    def scripts(self):
+        if error := self.state.read_errors.get("scripts"):
+            raise error
+        return [
+            {
+                "name": script["name"],
+                "content": script["content"],
+                "active": bool(script.get("active")),
+            }
+            for script in self.state.scripts
+        ]
+
+    def sieve_scripts(self):
+        if error := self.state.read_errors.get("scripts"):
+            raise error
+        return [
+            {
+                **script,
+                "isActive": bool(script.get("active")),
+            }
+            for script in self.state.scripts
+        ]
+
+    def _put(self, name, content, script_id=None):
+        if failure := self.state.failures.get(name):
+            raise failure
+        existing = next(
+            (
+                script
+                for script in self.state.scripts
+                if script["name"] == name or (script_id and script.get("id") == script_id)
+            ),
+            None,
+        )
+        if existing is None:
+            if any(script["name"] == name for script in self.state.scripts):
+                raise PermanentError(f"script {name!r} already exists")
+            existing = {"id": f"script-{self.state.next_id}", "name": name, "active": False}
+            self.state.next_id += 1
+            self.state.scripts.append(existing)
+        existing["name"] = name
+        existing["content"] = content
+        self.state.operations.append(f"put:{name}")
+        if self.state.on_put:
+            self.state.on_put(name)
+        return existing["id"]
+
+    def put_script(self, name, content):
+        self._put(name, content)
+        return True
+
+    def set_sieve_script(self, name, content, script_id=None, activate=False):
+        new_id = self._put(name, content, script_id)
+        if activate:
+            self.set_active(name)
+        return new_id
+
+    def set_active(self, name):
+        if failure := self.state.failures.get(f"active:{name}"):
+            raise failure
+        for script in self.state.scripts:
+            script["active"] = bool(name and script["name"] == name)
+        self.state.operations.append(f"active:{name}")
+        return True
+
+    def activate_sieve_script(self, script_id):
+        script = next(script for script in self.state.scripts if script["id"] == script_id)
+        self.set_active(script["name"])
+
+    def deactivate_sieve_script(self):
+        self.set_active("")
+
+    def vacation_response(self):
+        if error := self.state.read_errors.get("vacation"):
+            raise error
+        return deepcopy(self.state.vacation)
+
+    def set_vacation_response(self, values):
+        self.state.vacation = deepcopy(values)
+        self.state.operations.append("vacation:set")
+        return True
+
+    def identities(self):
+        if error := self.state.read_errors.get("identities"):
+            raise error
+        return deepcopy(self.state.identities)
+
+    def set_identity_signatures(self, identity_id, text, html):
+        if failure := self.state.failures.get(f"identity:{identity_id}"):
+            raise failure
+        identity = next(item for item in self.state.identities if item["id"] == identity_id)
+        identity["textSignature"] = text
+        identity["htmlSignature"] = html
+        self.state.operations.append(f"signature:{identity_id}")
+        return True
+
+
+def endpoint(endpoint_type, username):
+    if endpoint_type == "jmap":
+        return Endpoint(
+            "jmap",
+            url=f"https://{username}.jmap.example.test",
+            username=username,
+            password="secret",
+        )
+    return Endpoint(
+        "managesieve",
+        host=f"{username}.sieve.example.test",
+        username=username,
+        password="secret",
+    )
+
+
+class Harness:
+    def __init__(
+        self,
+        tmp_path,
+        source_type="managesieve",
+        dest_type="managesieve",
+        source_state=None,
+        dest_state=None,
+        options=None,
+        control=None,
+    ):
+        self.store = db.Store(tmp_path / "settings.db")
+        self.job_id = self.store.create_job("settings test", {}, None)
+        self.source_state = source_state or State()
+        self.dest_state = dest_state or State()
+        self.options = options or Options(
+            verify=False,
+            settings_filters=True,
+            settings_vacation=True,
+            settings_signatures=True,
+        )
+        self.control = control or RunControl()
+        self.config = JobConfig(
+            "settings test",
+            {
+                "settings": {
+                    "source": endpoint(source_type, "source"),
+                    "dest": endpoint(dest_type, "dest"),
+                }
+            },
+            self.options,
+        )
+        self.logs = []
+
+    def run(self):
+        return SettingsMigration(
+            self.store,
+            self.job_id,
+            self.config,
+            self.control,
+            log=lambda level, message: self.logs.append((level, message)),
+            source_factory=lambda ep, _kind: FakeSettingsClient(self.source_state, ep),
+            dest_factory=lambda ep, _kind: FakeSettingsClient(self.dest_state, ep),
+        ).run()
+
+    @property
+    def task(self):
+        return self.store.get_tasks(self.job_id)[0]
+
+
+def test_settings_models_have_expected_fields():
+    assert SieveScript("Rules", "keep;", True) == SieveScript(name="Rules", content="keep;", active=True)
+    assert Vacation(True, "Away", "Text", "<p>HTML</p>", "start", "end").enabled
+    assert Signature("a@example.test", "Alice", "Text", "<p>HTML</p>").email == "a@example.test"
+
+
+def test_scripts_copy_inactive_first_activate_last_and_rerun_already(tmp_path):
+    source = State(
+        scripts=[
+            {"name": "active", "content": "keep;\n", "active": True},
+            {"name": "inactive", "content": "discard;\n", "active": False},
+        ]
+    )
+    destination = State()
+    h = Harness(
+        tmp_path,
+        source_state=source,
+        dest_state=destination,
+        options=Options(
+            verify=False,
+            settings_filters=True,
+            settings_vacation=False,
+            settings_signatures=False,
+        ),
+    )
+
+    assert h.run().status == "completed"
+    assert destination.operations == [
+        "connect",
+        "put:inactive",
+        "put:active",
+        "active:active",
+    ]
+    assert h.task["copied"] == 2
+    assert h.run().status == "completed"
+    assert h.task["copied"] == 0
+    assert h.task["already"] == 2
+
+
+def test_generated_managed_script_is_skipped_for_jmap_vacation_sources(tmp_path):
+    source = State(
+        capabilities={VACATIONRESPONSE},
+        scripts=[
+            {"id": "source-managed", "name": "managed", "content": "vacation;", "active": True},
+            {"id": "source-rules", "name": "rules", "content": "keep;", "active": False},
+        ],
+    )
+    destination = State(
+        capabilities={VACATIONRESPONSE},
+        scripts=[
+            {"id": "destination-managed", "name": "managed", "content": "server-owned;", "active": True}
+        ],
+    )
+    h = Harness(
+        tmp_path,
+        source_type="jmap",
+        dest_type="jmap",
+        source_state=source,
+        dest_state=destination,
+    )
+
+    assert h.run().status == "completed"
+    assert [script["name"] for script in destination.scripts] == ["managed", "rules"]
+    assert destination.scripts[0]["content"] == "server-owned;"
+    assert h.task["skipped"] == 2
+    assert any("generated 'managed' vacation script" in message for _level, message in h.logs)
+
+
+def test_equal_preexisting_script_is_already_without_claiming_ownership(tmp_path):
+    source = State(scripts=[{"name": "rules", "content": "keep;", "active": False}])
+    destination = State(scripts=[{"name": "rules", "content": "keep;", "active": False}])
+    h = Harness(
+        tmp_path,
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    row = h.store.ledger_items(h.job_id, "settings", limit=None)[0]
+    assert h.task["already"] == 1
+    assert row["status"] == db.SKIPPED
+    assert row["match_key"] is None
+    assert destination.operations.count("put:rules") == 0
+
+
+def test_unowned_script_collision_uses_migrated_suffix(tmp_path):
+    source = State(scripts=[{"name": "rules", "content": "keep;", "active": False}])
+    destination = State(scripts=[{"name": "rules", "content": "discard;", "active": False}])
+    h = Harness(
+        tmp_path,
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    assert [script["name"] for script in destination.scripts] == ["rules", "rules (migrated)"]
+    assert destination.scripts[0]["content"] == "discard;"
+    assert destination.scripts[1]["content"] == "keep;"
+    assert any("copying this script as 'rules (migrated)'" in message for _level, message in h.logs)
+
+
+def test_jmap_vacation_destination_never_receives_managed_script_name(tmp_path):
+    source = State(scripts=[{"name": "managed", "content": "keep;", "active": False}])
+    destination = State(capabilities={VACATIONRESPONSE})
+    h = Harness(
+        tmp_path,
+        dest_type="jmap",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    assert [script["name"] for script in destination.scripts] == ["managed (migrated)"]
+
+
+def test_ledger_owned_script_updates_in_place_when_source_changes(tmp_path):
+    source = State(scripts=[{"name": "rules", "content": "keep;", "active": False}])
+    destination = State()
+    h = Harness(
+        tmp_path,
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    destination.operations.clear()
+    source.scripts[0]["content"] = "discard;\n"
+
+    assert h.run().status == "completed"
+    assert len(destination.scripts) == 1
+    assert destination.scripts[0]["name"] == "rules"
+    assert destination.scripts[0]["content"] == "discard;\n"
+    assert destination.operations.count("put:rules") == 1
+    assert h.task["copied"] == 1
+
+
+def test_edited_ledger_owned_script_is_not_overwritten(tmp_path):
+    source = State(scripts=[{"name": "rules", "content": "keep;", "active": False}])
+    destination = State()
+    h = Harness(
+        tmp_path,
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+
+    h.run()
+    destination.scripts[0]["content"] = "user-edit;"
+    source.scripts[0]["content"] = "new-source;"
+
+    assert h.run().status == "completed"
+    assert destination.scripts[0]["content"] == "user-edit;"
+    assert h.task["skipped"] == 1
+    assert any("edited after this job copied it" in message for _level, message in h.logs)
+
+
+def test_active_unowned_destination_script_is_preserved(tmp_path):
+    source = State(scripts=[{"name": "rules", "content": "keep;", "active": True}])
+    destination = State(scripts=[{"name": "user-active", "content": "fileinto;", "active": True}])
+    h = Harness(
+        tmp_path,
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    assert next(script for script in destination.scripts if script["name"] == "user-active")["active"]
+    assert not next(script for script in destination.scripts if script["name"] == "rules")["active"]
+    assert any("user-active" in message for _level, message in h.logs)
+
+
+def test_script_server_rejection_fails_only_that_item(tmp_path):
+    source = State(
+        scripts=[
+            {"name": "bad", "content": "bad;", "active": False},
+            {"name": "good", "content": "keep;", "active": False},
+        ]
+    )
+    destination = State(failures={"bad": PermanentError("unsupported extension")})
+    h = Harness(
+        tmp_path,
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed_with_errors"
+    assert h.task["failed"] == 1
+    assert h.task["copied"] == 1
+    assert [script["name"] for script in destination.scripts] == ["good"]
+    assert any("unsupported extension" in message for _level, message in h.logs)
+
+
+def test_dry_run_logs_would_copy_without_writing_scripts_or_ledger(tmp_path):
+    source = State(scripts=[{"name": "rules", "content": "keep;", "active": True}])
+    destination = State()
+    h = Harness(
+        tmp_path,
+        source_state=source,
+        dest_state=destination,
+        options=Options(
+            verify=False,
+            dry_run=True,
+            settings_filters=True,
+            settings_vacation=False,
+            settings_signatures=False,
+        ),
+    )
+
+    assert h.run().status == "completed"
+    assert destination.scripts == []
+    assert h.store.ledger_items(h.job_id, "settings", limit=None) == []
+    assert h.task["copied"] == 1
+    assert any(message.startswith("Would copy") for _level, message in h.logs)
+    assert any(message.startswith("Would activate") for _level, message in h.logs)
+
+
+def test_dry_run_does_not_write_vacation_or_signature_settings(tmp_path):
+    source = State(
+        capabilities={VACATIONRESPONSE},
+        scripts=[{"name": "rules", "content": "keep;", "active": False}],
+        vacation={"isEnabled": True, "subject": "Away", "textBody": "Back soon"},
+        identities=[
+            {
+                "id": "source-id",
+                "email": "alice@example.org",
+                "textSignature": "Regards",
+            }
+        ],
+    )
+    destination = State(
+        capabilities={VACATIONRESPONSE},
+        identities=[
+            {
+                "id": "destination-id",
+                "email": "alice@example.org",
+                "textSignature": "",
+            }
+        ],
+    )
+    h = Harness(
+        tmp_path,
+        source_type="jmap",
+        dest_type="jmap",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, dry_run=True),
+    )
+
+    assert h.run().status == "completed"
+    assert destination.scripts == []
+    assert destination.vacation["isEnabled"] is False
+    assert destination.identities[0]["textSignature"] == ""
+    assert h.store.ledger_items(h.job_id, "settings", limit=None) == []
+    assert h.task["copied"] == 3
+    assert sum(message.startswith("Would") for _level, message in h.logs) == 3
+
+
+@pytest.mark.parametrize(("reason", "status"), [("pause", "paused"), ("cancel", "cancelled")])
+def test_pause_or_cancel_is_checked_between_script_items(tmp_path, reason, status):
+    source = State(
+        scripts=[
+            {"name": "first", "content": "keep;", "active": False},
+            {"name": "second", "content": "discard;", "active": False},
+        ]
+    )
+    destination = State()
+    control = RunControl()
+    h = Harness(
+        tmp_path,
+        source_state=source,
+        dest_state=destination,
+        control=control,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+    destination.on_put = lambda _name: control.stop(reason)
+
+    assert h.run().status == status
+    assert [script["name"] for script in destination.scripts] == ["first"]
+    assert h.task["copied"] == 1
+
+
+def test_managesieve_source_vacation_is_copied_as_a_script_only(tmp_path):
+    source = State(scripts=[{"name": "vacation-rule", "content": "keep;", "active": True}])
+    destination = State()
+    h = Harness(
+        tmp_path,
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_filters=True, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    assert [script["name"] for script in destination.scripts] == ["vacation-rule"]
+    assert h.task["total"] == 1
+
+
+def test_vacation_read_failure_does_not_stop_script_or_signature_copy(tmp_path):
+    source = State(
+        capabilities={SIEVE, VACATIONRESPONSE},
+        scripts=[{"name": "rules", "content": "keep;", "active": False}],
+        identities=[
+            {
+                "id": "source-id",
+                "email": "alice@example.org",
+                "textSignature": "Regards",
+            }
+        ],
+        read_errors={"vacation": PermanentError("vacation read rejected")},
+    )
+    destination = State(
+        capabilities={SIEVE, VACATIONRESPONSE},
+        identities=[
+            {
+                "id": "destination-id",
+                "email": "alice@example.org",
+                "textSignature": "",
+            }
+        ],
+    )
+    h = Harness(
+        tmp_path,
+        source_type="jmap",
+        dest_type="jmap",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False),
+    )
+
+    assert h.run().status == "completed_with_errors"
+    assert [script["name"] for script in destination.scripts] == ["rules"]
+    assert destination.identities[0]["textSignature"] == "Regards"
+    assert h.task["failed"] == 1
+    assert h.task["copied"] == 2
+    assert any("vacation read rejected" in message for _level, message in h.logs)
+
+
+def test_jmap_vacation_copies_and_rerun_is_already(tmp_path):
+    source = State(
+        capabilities={VACATIONRESPONSE},
+        vacation={
+            "isEnabled": True,
+            "subject": "Away",
+            "textBody": "Back soon",
+            "htmlBody": "<p>Back soon</p>",
+            "fromDate": "2025-02-01T00:00:00Z",
+            "toDate": "2025-02-05T00:00:00Z",
+        },
+    )
+    destination = State(capabilities={VACATIONRESPONSE})
+    h = Harness(
+        tmp_path,
+        source_type="jmap",
+        dest_type="jmap",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_filters=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    assert destination.vacation == source.vacation
+    assert h.task["copied"] == 1
+    assert h.run().status == "completed"
+    assert h.task["copied"] == 0
+    assert h.task["already"] == 1
+    assert destination.operations.count("vacation:set") == 1
+
+
+def test_empty_disabled_vacation_is_skipped_without_prior_ownership(tmp_path):
+    source = State(capabilities={VACATIONRESPONSE})
+    destination = State(
+        capabilities={VACATIONRESPONSE},
+        vacation={"isEnabled": True, "subject": "User vacation"},
+    )
+    h = Harness(
+        tmp_path,
+        source_type="jmap",
+        dest_type="jmap",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_filters=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    assert destination.vacation["subject"] == "User vacation"
+    assert destination.operations.count("vacation:set") == 0
+    assert h.task["skipped"] == 1
+
+
+def test_disabling_previously_copied_jmap_vacation_propagates(tmp_path):
+    source = State(
+        capabilities={VACATIONRESPONSE},
+        vacation={"isEnabled": True, "subject": "Away", "textBody": "Back soon"},
+    )
+    destination = State(capabilities={VACATIONRESPONSE})
+    h = Harness(
+        tmp_path,
+        source_type="jmap",
+        dest_type="jmap",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_filters=False, settings_signatures=False),
+    )
+
+    h.run()
+    source.vacation = {
+        "isEnabled": False,
+        "subject": None,
+        "textBody": None,
+        "htmlBody": None,
+        "fromDate": None,
+        "toDate": None,
+    }
+
+    assert h.run().status == "completed"
+    assert destination.vacation["isEnabled"] is False
+    assert destination.vacation["subject"] is None
+    assert destination.operations.count("vacation:set") == 2
+    assert h.task["copied"] == 1
+
+
+def test_managesieve_vacation_uses_mime_and_date_window_guards(tmp_path):
+    source = State(
+        capabilities={VACATIONRESPONSE},
+        vacation={
+            "isEnabled": True,
+            "subject": "I'm away",
+            "textBody": None,
+            "htmlBody": "<p>Back soon</p>",
+            "fromDate": "2025-02-01T00:00:00Z",
+            "toDate": "2025-02-05T00:00:00Z",
+        },
+    )
+    destination = State(capabilities={"vacation", "date", "relational"})
+    h = Harness(
+        tmp_path,
+        source_type="jmap",
+        dest_type="managesieve",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_filters=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    script = destination.scripts[0]
+    assert script["name"] == "email-sync vacation"
+    assert script["active"] is True
+    assert '"date", "relational", "vacation"' in script["content"]
+    assert 'currentdate :value "ge" "iso8601" "2025-02-01T00:00:00Z"' in script["content"]
+    assert 'currentdate :value "le" "iso8601" "2025-02-05T00:00:00Z"' in script["content"]
+    assert ':subject "I\'m away" :days 7 :mime text:' in script["content"]
+    assert "Content-Type: text/html" in script["content"]
+    assert "\r\n.\r\n;" in script["content"]
+
+
+@pytest.mark.parametrize(
+    "capabilities",
+    [set(), {"vacation", "relational"}, {"vacation", "date"}],
+)
+def test_missing_managesieve_extensions_skip_vacation_safely(tmp_path, capabilities):
+    source = State(
+        capabilities={VACATIONRESPONSE},
+        vacation={"isEnabled": True, "fromDate": "2025-02-01T00:00:00Z"},
+    )
+    destination = State(capabilities=capabilities)
+    h = Harness(
+        tmp_path,
+        source_type="jmap",
+        dest_type="managesieve",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_filters=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    assert destination.scripts == []
+    assert h.task["skipped"] == 1
+    assert any("Skipping vacation reply" in message for _level, message in h.logs)
+
+
+def test_disabling_managesieve_vacation_deactivates_but_does_not_delete_script(tmp_path):
+    source = State(
+        capabilities={VACATIONRESPONSE},
+        vacation={"isEnabled": True, "subject": "Away", "textBody": "Back soon"},
+    )
+    destination = State(capabilities={"vacation"})
+    h = Harness(
+        tmp_path,
+        source_type="jmap",
+        dest_type="managesieve",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_filters=False, settings_signatures=False),
+    )
+
+    h.run()
+    source.vacation = {"isEnabled": False}
+
+    assert h.run().status == "completed"
+    assert len(destination.scripts) == 1
+    assert destination.scripts[0]["active"] is False
+    assert "active:" in destination.operations[-1]
+
+
+def test_managesieve_vacation_with_unsupported_date_extensions_is_deactivated(tmp_path):
+    source = State(
+        capabilities={VACATIONRESPONSE},
+        vacation={"isEnabled": True, "fromDate": "2025-02-01T00:00:00Z"},
+    )
+    destination = State(capabilities={"vacation", "date", "relational"})
+    h = Harness(
+        tmp_path,
+        source_type="jmap",
+        dest_type="managesieve",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_filters=False, settings_signatures=False),
+    )
+
+    h.run()
+    destination.capabilities.remove("date")
+
+    assert h.run().status == "completed"
+    assert destination.scripts[0]["active"] is False
+
+
+def test_signatures_match_email_case_insensitively_and_update_only_signature_fields(tmp_path):
+    source = State(
+        identities=[
+            {
+                "id": "source-id",
+                "email": "Alice@Example.org",
+                "name": "Alice Source",
+                "textSignature": "Plain",
+                "htmlSignature": "<b>HTML</b>",
+            }
+        ]
+    )
+    destination = State(
+        identities=[
+            {
+                "id": "dest-id",
+                "email": "alice@example.org",
+                "name": "Destination Name",
+                "textSignature": "",
+                "htmlSignature": None,
+            }
+        ]
+    )
+    h = Harness(
+        tmp_path,
+        source_type="jmap",
+        dest_type="jmap",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_filters=False, settings_vacation=False),
+    )
+
+    assert h.run().status == "completed"
+    assert destination.identities[0]["name"] == "Destination Name"
+    assert destination.identities[0]["email"] == "alice@example.org"
+    assert destination.identities[0]["textSignature"] == "Plain"
+    assert destination.identities[0]["htmlSignature"] == "<b>HTML</b>"
+    assert h.task["copied"] == 1
+
+
+def test_single_identity_signature_fallback_is_logged(tmp_path):
+    source = State(
+        identities=[
+            {
+                "id": "source-id",
+                "email": "old@example.org",
+                "name": "Alice",
+                "textSignature": "Plain",
+            }
+        ]
+    )
+    destination = State(
+        identities=[
+            {
+                "id": "dest-id",
+                "email": "new@example.org",
+                "name": "Alice",
+                "textSignature": "",
+            }
+        ]
+    )
+    h = Harness(
+        tmp_path,
+        source_type="jmap",
+        dest_type="jmap",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_filters=False, settings_vacation=False),
+    )
+
+    assert h.run().status == "completed"
+    assert destination.identities[0]["textSignature"] == "Plain"
+    assert any("because each account has one identity" in message for _level, message in h.logs)
+
+
+def test_unmatched_signature_is_skipped_without_creating_identity(tmp_path):
+    source = State(
+        identities=[
+            {
+                "id": "source-id",
+                "email": "alice@example.org",
+                "textSignature": "Plain",
+            }
+        ]
+    )
+    destination = State(
+        identities=[
+            {"id": "dest-1", "email": "one@example.org"},
+            {"id": "dest-2", "email": "two@example.org"},
+        ]
+    )
+    h = Harness(
+        tmp_path,
+        source_type="jmap",
+        dest_type="jmap",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_filters=False, settings_vacation=False),
+    )
+
+    assert h.run().status == "completed"
+    assert len(destination.identities) == 2
+    assert h.task["skipped"] == 1
+    assert any("no destination identity matches" in message for _level, message in h.logs)
+
+
+def test_managesieve_signatures_are_skipped_with_one_warning(tmp_path):
+    source = State(
+        identities=[
+            {"id": "one", "email": "one@example.org", "textSignature": "One"},
+            {"id": "two", "email": "two@example.org", "textSignature": "Two"},
+        ]
+    )
+    h = Harness(
+        tmp_path,
+        source_type="jmap",
+        dest_type="managesieve",
+        source_state=source,
+        options=Options(verify=False, settings_filters=False, settings_vacation=False),
+    )
+
+    assert h.run().status == "completed"
+    warnings = [message for level, message in h.logs if level == "warning"]
+    assert len(warnings) == 1
+    assert "ManageSieve cannot store signatures" in warnings[0]
+    assert h.task["skipped"] == 2
+
+
+def test_signature_failure_does_not_stop_remaining_signatures(tmp_path):
+    source = State(
+        identities=[
+            {"id": "source-1", "email": "one@example.org", "textSignature": "One"},
+            {"id": "source-2", "email": "two@example.org", "textSignature": "Two"},
+        ]
+    )
+    destination = State(
+        identities=[
+            {"id": "dest-1", "email": "one@example.org", "textSignature": ""},
+            {"id": "dest-2", "email": "two@example.org", "textSignature": ""},
+        ],
+        failures={"identity:dest-1": PermanentError("identity update rejected")},
+    )
+    h = Harness(
+        tmp_path,
+        source_type="jmap",
+        dest_type="jmap",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_filters=False, settings_vacation=False),
+    )
+
+    assert h.run().status == "completed_with_errors"
+    assert destination.identities[0]["textSignature"] == ""
+    assert destination.identities[1]["textSignature"] == "Two"
+    assert h.task["failed"] == 1
+    assert h.task["copied"] == 1

@@ -77,8 +77,8 @@ def test_generic_saved_account_supports_settings_and_endpoint_connection_values_
     )
     jmap = Endpoint("jmap", account_id=1, url="https://jmap.endpoint.test")
 
-    resolved_sieve = resolve_endpoint(managesieve, {1: account})
-    resolved_jmap = resolve_endpoint(jmap, {1: account})
+    resolved_sieve = resolve_endpoint(managesieve, {1: account}, kind="settings")
+    resolved_jmap = resolve_endpoint(jmap, {1: account}, kind="settings")
 
     assert resolved_sieve.host == "sieve.endpoint.test"
     assert resolved_sieve.port == 14190
@@ -106,7 +106,9 @@ def test_provider_accounts_are_rejected_for_settings_endpoints(account_type):
     }
 
     error = check_account_compat(
-        Endpoint("managesieve", account_id=1, host="sieve.example.test"), account
+        Endpoint("managesieve", account_id=1, host="sieve.example.test"),
+        account,
+        kind="settings",
     )
 
     assert error and "not compatible with ManageSieve or JMAP account settings" in error
@@ -284,6 +286,7 @@ def test_edit_values_restore_act_as_and_mail_settings_inherit_it():
 
     mail = Endpoint("imap", account_id=8, act_as="source@example.test")
     same_account = Endpoint("carddav", account_id=8)
+    same_account_sieve = Endpoint("managesieve", account_id=8)
     graph_account = Endpoint("graph", account_id=8)
     delegated_graph_account = Endpoint("graph", account_id=8)
     different_account = Endpoint("carddav", account_id=9)
@@ -291,6 +294,9 @@ def test_edit_values_restore_act_as_and_mail_settings_inherit_it():
     delegated_accounts = {8: {"config": {"type": "microsoft", "auth_method": "oauth", "admin_mode": ""}}}
 
     assert _inherit_mail_settings(same_account, mail, accounts=admin_accounts).act_as == (
+        "source@example.test"
+    )
+    assert _inherit_mail_settings(same_account_sieve, mail, accounts=admin_accounts).act_as == (
         "source@example.test"
     )
     assert _inherit_mail_settings(graph_account, mail, accounts=admin_accounts).act_as == (

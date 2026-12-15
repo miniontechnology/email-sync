@@ -19,6 +19,7 @@ from emailsync.mail.source import make_source
 from emailsync.notify.dispatcher import NotificationService
 from emailsync.oauth import TokenManager
 from emailsync.options import JobConfig
+from emailsync.settings.pipeline import SettingsMigration
 
 _ACTIVE = {"queued", "running"}
 _RESUMABLE = {
@@ -207,13 +208,13 @@ class JobManager:
     def _validate(self, config: JobConfig) -> list[str]:
         errors = config.validate()
         accounts = {int(account["id"]): account for account in self.store.list_accounts()}
-        for pair in config.endpoints.values():
+        for kind, pair in config.endpoints.items():
             for endpoint in pair.values():
                 if endpoint and endpoint.account_id is not None:
                     account = accounts.get(int(endpoint.account_id))
                     if account is None:
                         errors.append(f"Saved account {endpoint.account_id} no longer exists.")
-                    elif error := check_account_compat(endpoint, account):
+                    elif error := check_account_compat(endpoint, account, kind=kind):
                         errors.append(error)
         return errors
 
@@ -604,10 +605,14 @@ class JobManager:
         config = JobConfig.from_dict(job["config"], secrets)
         if resolve:
             accounts = load_accounts(self.store, self.secretbox)
-            for pair in config.endpoints.values():
+            for kind, pair in config.endpoints.items():
                 for side, endpoint in pair.items():
                     pair[side] = resolve_endpoint(
-                        endpoint, accounts, self.token_manager, write=(side == "dest")
+                        endpoint,
+                        accounts,
+                        self.token_manager,
+                        write=(side == "dest"),
+                        kind=kind,
                     )
         return config
 
@@ -650,6 +655,8 @@ class JobManager:
         def log(level, message):
             return self._log(job_id, level, message)
 
+        if kind == "settings":
+            return SettingsMigration(self.store, job_id, config, control, log=log)
         if kind == "mail":
             kwargs = {"log": log}
             if self.mail_factory is MailMigration:

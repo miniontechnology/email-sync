@@ -147,9 +147,7 @@ def test_settings_endpoint_validation_requires_host_and_manage_sieve_port_is_ind
     assert Endpoint("managesieve", security="ssl").effective_port() == 4190
     assert Endpoint("managesieve", security="none").effective_port() == 4190
     assert Endpoint("managesieve", port=4191).effective_port() == 4191
-    assert Endpoint("managesieve", host="sieve.example").describe() == (
-        "ManageSieve @sieve.example:4190"
-    )
+    assert Endpoint("managesieve", host="sieve.example").describe() == ("ManageSieve @sieve.example:4190")
 
 
 def test_db_ledger_transitions_count_attempts(tmp_path):

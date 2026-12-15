@@ -59,18 +59,23 @@ def load_accounts(store, secretbox):
     return accounts
 
 
-def check_account_compat(endpoint: Endpoint, account) -> str | None:
+def check_account_compat(endpoint: Endpoint, account, *, kind=None) -> str | None:
     config = account.get("config", {})
     name = account.get("name", "Unknown")
     auth_method = config.get("auth_method", "password")
     preset = PROVIDER_PRESETS.get(config.get("type"))
     admin_mode = config.get("admin_mode", "")
-    if endpoint.type in ("managesieve", "jmap") and config.get("type") in (
-        "ews",
-        "google",
-        "google_workspace",
-        "microsoft",
-        "microsoft_app",
+    if (
+        kind == "settings"
+        and endpoint.type in ("managesieve", "jmap")
+        and config.get("type")
+        in (
+            "ews",
+            "google",
+            "google_workspace",
+            "microsoft",
+            "microsoft_app",
+        )
     ):
         return (
             f"Account '{name}' is not compatible with ManageSieve or JMAP account settings; "
@@ -159,7 +164,7 @@ def check_account_compat(endpoint: Endpoint, account) -> str | None:
 
 
 def resolve_endpoint(
-    endpoint: Endpoint | None, accounts, token_manager=None, *, write=False
+    endpoint: Endpoint | None, accounts, token_manager=None, *, write=False, kind=None
 ) -> Endpoint | None:
     if endpoint is None:
         return None
@@ -171,12 +176,12 @@ def resolve_endpoint(
     account = accounts.get(int(endpoint.account_id))
     if account is None:
         raise AuthError(f"Saved account {endpoint.account_id} no longer exists.")
-    if error := check_account_compat(endpoint, account):
+    if error := check_account_compat(endpoint, account, kind=kind):
         raise PermanentError(error)
     config = account.get("config", {})
     secrets = account.get("secrets", {})
     connection_overrides = {}
-    if endpoint.type in ("managesieve", "jmap"):
+    if kind == "settings":
         for field in ("host", "port", "security", "url", "insecure_tls"):
             value = getattr(endpoint, field)
             if field == "insecure_tls" or value not in ("", 0, None):

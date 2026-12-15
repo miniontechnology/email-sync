@@ -8,6 +8,7 @@ from emailsync.connectors.jmap import (
     CORE,
     MAIL,
     SIEVE,
+    SUBMISSION,
     VACATIONRESPONSE,
     JmapClient,
 )
@@ -218,8 +219,9 @@ def jmap_client():
         SIEVE: "sieve-account",
         VACATIONRESPONSE: "vacation-account",
         MAIL: "mail-account",
+        SUBMISSION: "submission-account",
     }
-    client.session = {"capabilities": {SIEVE: {}, VACATIONRESPONSE: {}}}
+    client.session = {"capabilities": {SIEVE: {}, VACATIONRESPONSE: {}, SUBMISSION: {}}}
     client.capability = SIEVE
     client.account_id = "sieve-account"
     return client
@@ -275,7 +277,13 @@ def test_jmap_sieve_set_uploads_blob_and_activates_create_or_update(monkeypatch)
     uploads = []
     requests = []
     responses = [
-        [["SieveScript/set", {"created": {"script": {"id": "new-id"}}}, "0"]],
+        [
+            [
+                "SieveScript/set",
+                {"created": {"script": {"id": "new-id", "isActive": True}}},
+                "0",
+            ]
+        ],
         [["SieveScript/set", {"updated": {"old-id": {"isActive": True}}}, "0"]],
     ]
     monkeypatch.setattr(
@@ -306,7 +314,22 @@ def test_jmap_sieve_activate_and_deactivate_use_set_arguments(monkeypatch):
     monkeypatch.setattr(
         client,
         "call",
-        lambda calls, using: requests.append((calls, using)) or [["SieveScript/set", {"updated": {}}, "0"]],
+        lambda calls, using: (
+            requests.append((calls, using))
+            or [
+                [
+                    "SieveScript/set",
+                    {
+                        "updated": (
+                            {"script-id": {"isActive": True}}
+                            if "onSuccessActivateScript" in calls[0][1]
+                            else {}
+                        )
+                    },
+                    "0",
+                ]
+            ]
+        ),
     )
 
     client.activate_sieve_script("script-id")
@@ -394,11 +417,12 @@ def test_jmap_identity_get_and_set_update_only_signature_fields(monkeypatch):
     client.set_identity_signatures("identity-1", "Plain", "<b>HTML</b>")
 
     assert requests[0][0][0][0] == "Identity/get"
-    assert requests[0][1] == (CORE, MAIL)
+    assert requests[0][1] == (CORE, SUBMISSION)
+    assert requests[0][0][0][1]["accountId"] == "submission-account"
     assert requests[1][0][0][1]["update"] == {
         "identity-1": {"textSignature": "Plain", "htmlSignature": "<b>HTML</b>"}
     }
-    assert requests[1][1] == (CORE, MAIL)
+    assert requests[1][1] == (CORE, SUBMISSION)
 
 
 def test_jmap_settings_connect_requires_sieve_capability(monkeypatch):
@@ -417,4 +441,28 @@ def test_jmap_settings_connect_requires_sieve_capability(monkeypatch):
 
     with pytest.raises(PermanentError, match="does not advertise the Sieve capability"):
         client.connect(SIEVE)
+    client.close()
+
+
+def test_jmap_reconnect_preserves_settings_capability(monkeypatch):
+    client = JmapClient(Endpoint("jmap", url="https://jmap.example.test"))
+    response_body = {
+        "primaryAccounts": {SIEVE: "sieve-account"},
+        "capabilities": {SIEVE: {}},
+        "apiUrl": "https://jmap.example.test/api",
+        "uploadUrl": "https://jmap.example.test/upload/{accountId}",
+    }
+    monkeypatch.setattr(
+        client,
+        "_new_http",
+        lambda: httpx.Client(
+            transport=httpx.MockTransport(lambda _request: httpx.Response(200, json=response_body))
+        ),
+    )
+    client.capability = SIEVE
+
+    client.reconnect()
+
+    assert client.capability == SIEVE
+    assert client.account_id == "sieve-account"
     client.close()

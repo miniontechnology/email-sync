@@ -78,25 +78,12 @@ class JmapError(SyncError):
 class JmapClient:
     def __init__(self, endpoint: Endpoint, timeout: float = 120.0):
         self.endpoint = endpoint
+        self.timeout = timeout
         base = endpoint.url.strip().rstrip("/")
         if not base.startswith(("http://", "https://")):
             base = "https://" + base
         self.base = base
-        auth = None
-        headers = {"Accept": "application/json"}
-        if endpoint.token_provider is not None:
-            auth = OAuthBearerAuth(endpoint.token_provider)
-        elif endpoint.token:
-            headers["Authorization"] = f"Bearer {endpoint.token}"
-        else:
-            auth = (endpoint.login_username or endpoint.username, endpoint.password)
-        self.http = httpx.Client(
-            auth=auth,
-            headers=headers,
-            verify=not endpoint.insecure_tls,
-            timeout=httpx.Timeout(timeout, connect=30.0),
-            follow_redirects=True,
-        )
+        self.http = self._new_http()
         self.session: dict = {}
         self.account_id = ""
         self.capability = ""
@@ -106,6 +93,24 @@ class JmapClient:
         self.download_url = ""
         self.max_objects_in_get = 500
         self.max_calls = 16
+
+    def _new_http(self):
+        endpoint = self.endpoint
+        auth = None
+        headers = {"Accept": "application/json"}
+        if endpoint.token_provider is not None:
+            auth = OAuthBearerAuth(endpoint.token_provider)
+        elif endpoint.token:
+            headers["Authorization"] = f"Bearer {endpoint.token}"
+        else:
+            auth = (endpoint.login_username or endpoint.username, endpoint.password)
+        return httpx.Client(
+            auth=auth,
+            headers=headers,
+            verify=not endpoint.insecure_tls,
+            timeout=httpx.Timeout(self.timeout, connect=30.0),
+            follow_redirects=True,
+        )
 
     def connect(self, capability=MAIL) -> "JmapClient":
         try:
@@ -150,6 +155,12 @@ class JmapClient:
 
     def close(self) -> None:
         self.http.close()
+
+    def reconnect(self) -> "JmapClient":
+        capability = self.capability or MAIL
+        self.close()
+        self.http = self._new_http()
+        return self.connect(capability)
 
     # -- core --------------------------------------------------------------------------------
     def call(self, calls: list[list], using=(CORE, MAIL)) -> list[list]:
@@ -273,19 +284,24 @@ class JmapClient:
         if script_id is None:
             created = (result.get("created") or {}).get(creation_id)
             if created:
+                if activate and not created.get("isActive"):
+                    raise PermanentError(f"JMAP did not activate Sieve script {name!r}")
                 return created["id"]
             error = (result.get("notCreated") or {}).get(creation_id)
             if error:
                 raise self._set_error("SieveScript/set", name, error)
         else:
-            if script_id in (result.get("updated") or {}):
+            updated = (result.get("updated") or {}).get(script_id)
+            if updated is not None:
+                if activate and not updated.get("isActive"):
+                    raise PermanentError(f"JMAP did not activate Sieve script {name!r}")
                 return script_id
             error = (result.get("notUpdated") or {}).get(script_id)
             if error:
                 raise self._set_error("SieveScript/set", name, error)
         raise PermanentError(f"JMAP did not create or update Sieve script {name!r}")
 
-    def activate_sieve_script(self, script_id: str) -> None:
+    def activate_sieve_script(self, script_id: str) -> bool:
         account_id = self._account_for(SIEVE)
         response = self.call(
             [
@@ -297,11 +313,16 @@ class JmapClient:
             ],
             using=(CORE, SIEVE),
         )
-        error = (response[0][1].get("notUpdated") or {}).get(script_id)
+        result = response[0][1]
+        error = (result.get("notUpdated") or {}).get(script_id)
         if error:
             raise self._set_error("SieveScript/set", script_id, error)
+        updated = (result.get("updated") or {}).get(script_id)
+        if not updated or not updated.get("isActive"):
+            raise PermanentError(f"JMAP did not activate Sieve script {script_id!r}")
+        return True
 
-    def deactivate_sieve_script(self) -> None:
+    def deactivate_sieve_script(self) -> bool:
         account_id = self._account_for(SIEVE)
         self.call(
             [
@@ -313,6 +334,7 @@ class JmapClient:
             ],
             using=(CORE, SIEVE),
         )
+        return True
 
     def vacation_response(self) -> dict:
         if not self.has_capability(VACATIONRESPONSE):
@@ -353,7 +375,7 @@ class JmapClient:
             "toDate": None,
         }
 
-    def set_vacation_response(self, values: dict) -> None:
+    def set_vacation_response(self, values: dict) -> bool:
         if not self.has_capability(VACATIONRESPONSE):
             raise PermanentError("JMAP server does not advertise VacationResponse support")
         account_id = self._account_for(VACATIONRESPONSE)
@@ -372,9 +394,12 @@ class JmapClient:
         error = (response[0][1].get("notUpdated") or {}).get("singleton")
         if error:
             raise self._set_error("VacationResponse/set", "singleton", error)
+        if "singleton" not in (response[0][1].get("updated") or {}):
+            raise PermanentError("JMAP did not update VacationResponse")
+        return True
 
     def identities(self) -> list[dict]:
-        account_id = self._account_for(MAIL)
+        account_id = self._account_for(SUBMISSION)
         response = self.call(
             [
                 [
@@ -387,12 +412,12 @@ class JmapClient:
                     "0",
                 ]
             ],
-            using=(CORE, MAIL),
+            using=(CORE, SUBMISSION),
         )
         return response[0][1].get("list", [])
 
-    def set_identity_signatures(self, identity_id: str, text_signature: str, html_signature: str) -> None:
-        account_id = self._account_for(MAIL)
+    def set_identity_signatures(self, identity_id: str, text_signature: str, html_signature: str) -> bool:
+        account_id = self._account_for(SUBMISSION)
         response = self.call(
             [
                 [
@@ -409,11 +434,14 @@ class JmapClient:
                     "0",
                 ]
             ],
-            using=(CORE, MAIL),
+            using=(CORE, SUBMISSION),
         )
         error = (response[0][1].get("notUpdated") or {}).get(identity_id)
         if error:
             raise self._set_error("Identity/set", identity_id, error)
+        if identity_id not in (response[0][1].get("updated") or {}):
+            raise PermanentError(f"JMAP did not update identity {identity_id!r}")
+        return True
 
     # -- mailboxes ---------------------------------------------------------------------------
     def mailboxes(self) -> list[dict]:

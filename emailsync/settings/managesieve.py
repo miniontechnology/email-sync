@@ -182,7 +182,7 @@ class ManageSieveClient:
             scripts.append({"name": name, "content": content, "active": name == active})
         return scripts
 
-    def put_script(self, name: str, content: str) -> None:
+    def put_script(self, name: str, content: str) -> bool:
         if self.client is None:
             self.connect()
         assert self.client is not None
@@ -196,8 +196,9 @@ class ManageSieveClient:
             raise PermanentError(
                 f"ManageSieve PUTSCRIPT failed for {name!r}: {self._server_message(self.client)}"
             )
+        return True
 
-    def set_active(self, name: str) -> None:
+    def set_active(self, name: str) -> bool:
         if self.client is None:
             self.connect()
         assert self.client is not None
@@ -212,3 +213,4 @@ class ManageSieveClient:
             raise PermanentError(
                 f"ManageSieve SETACTIVE failed for {label!r}: {self._server_message(self.client)}"
             )
+        return True
