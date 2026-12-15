@@ -490,8 +490,7 @@ class SettingsMigration:
                 target_name = migrated_name
                 if target_name in unreadable:
                     raise PermanentError(
-                        f"Unable to read destination Sieve script {target_name!r}: "
-                        f"{unreadable[target_name]}"
+                        f"Unable to read destination Sieve script {target_name!r}: {unreadable[target_name]}"
                     )
                 current = by_name.get(target_name)
                 row = self._ledger_rows.get(source_key, {})
