@@ -357,7 +357,7 @@ class SettingsMigration:
                 other["script"].name == script.name,
             )
 
-    def _maybe_activate(self, active, target, scripts, client, endpoint):
+    def _maybe_activate(self, active, target, scripts, client, endpoint, *, allow_owned_active=True):
         if not active:
             return
         current = self._active_script(scripts)
@@ -368,6 +368,13 @@ class SettingsMigration:
                 "warning",
                 f"Leaving account-settings script {current['script'].name!r} active; "
                 f"it is not a copy from this job, so {target['script'].name!r} remains inactive.",
+            )
+            return
+        if current and not allow_owned_active:
+            self.log(
+                "warning",
+                f"Leaving account-settings script {current['script'].name!r} active; "
+                f"it is a filter, so {target['script'].name!r} remains inactive.",
             )
             return
         if self.options.dry_run:
@@ -390,6 +397,8 @@ class SettingsMigration:
         scripts,
         client,
         endpoint,
+        *,
+        allow_owned_active=True,
     ):
         row = self._ledger_rows.get(source_key, {})
         jmap_managed_reserved = (
@@ -414,7 +423,14 @@ class SettingsMigration:
         owned = bool(prior_name and row.get("match_key"))
 
         if current and self._normalize_script(current["script"].content) == normalized_content:
-            self._maybe_activate(active, current, scripts, client, endpoint)
+            self._maybe_activate(
+                active,
+                current,
+                scripts,
+                client,
+                endpoint,
+                allow_owned_active=allow_owned_active,
+            )
             self._mark_already(
                 source_key,
                 owned=owned,
@@ -449,7 +465,14 @@ class SettingsMigration:
                 row = self._ledger_rows.get(source_key, {})
                 owned = bool(row.get("dest_ref") == target_name and row.get("match_key"))
                 if current and self._normalize_script(current["script"].content) == normalized_content:
-                    self._maybe_activate(active, current, scripts, client, endpoint)
+                    self._maybe_activate(
+                        active,
+                        current,
+                        scripts,
+                        client,
+                        endpoint,
+                        allow_owned_active=allow_owned_active,
+                    )
                     self._mark_already(
                         source_key,
                         owned=owned,
@@ -492,7 +515,14 @@ class SettingsMigration:
             if item not in scripts:
                 scripts.append(item)
             self._write_ledger_after_copy(source_key, digest, target_name)
-            self._maybe_activate(active, item, scripts, client, endpoint)
+            self._maybe_activate(
+                active,
+                item,
+                scripts,
+                client,
+                endpoint,
+                allow_owned_active=allow_owned_active,
+            )
             return
 
         if endpoint.type == "jmap":
@@ -517,7 +547,14 @@ class SettingsMigration:
         if item not in scripts:
             scripts.append(item)
         self._write_ledger_after_copy(source_key, digest, target_name)
-        self._maybe_activate(active, item, scripts, client, endpoint)
+        self._maybe_activate(
+            active,
+            item,
+            scripts,
+            client,
+            endpoint,
+            allow_owned_active=allow_owned_active,
+        )
         self.progress.update("copied")
 
     @staticmethod
@@ -683,6 +720,7 @@ class SettingsMigration:
             scripts,
             dest_client,
             dest_endpoint,
+            allow_owned_active=False,
         )
 
     def _migrate_jmap_vacation(self, vacation, client):
@@ -711,6 +749,25 @@ class SettingsMigration:
                 dest_ref="singleton" if owned else None,
             )
             return
+        if vacation.enabled and self._has_capability(client, SIEVE):
+            scripts = self._retry(client.sieve_scripts, client) or []
+            active = next(
+                (
+                    script
+                    for script in scripts
+                    if script.get("isActive") and script.get("name") != "managed"
+                ),
+                None,
+            )
+            if active:
+                name = self._text(active.get("name"))
+                self.log(
+                    "warning",
+                    f"Skipping vacation reply because Sieve filter {name!r} is active and "
+                    "VacationResponse could replace it.",
+                )
+                self._mark_skipped(_VACATION_KEY, "an active Sieve filter would be displaced")
+                return
         digest = self._digest(json.dumps(source_values, sort_keys=True, separators=(",", ":")))
         if self.options.dry_run:
             self.log("info", "Would update JMAP vacation response.")

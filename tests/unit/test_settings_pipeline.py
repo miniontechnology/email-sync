@@ -643,6 +643,33 @@ def test_jmap_vacation_copies_and_rerun_is_already(tmp_path):
     assert destination.operations.count("vacation:set") == 1
 
 
+def test_jmap_vacation_does_not_replace_an_active_sieve_filter(tmp_path):
+    source = State(
+        capabilities={VACATIONRESPONSE},
+        vacation={"isEnabled": True, "subject": "Away"},
+    )
+    destination = State(
+        capabilities={SIEVE, VACATIONRESPONSE},
+        scripts=[{"name": "active-filter", "content": "keep;", "active": True}],
+    )
+    h = Harness(
+        tmp_path,
+        source_type="jmap",
+        dest_type="jmap",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_filters=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    assert destination.operations.count("vacation:set") == 0
+    assert h.task["skipped"] == 1
+    assert any(
+        "active-filter" in message and "Skipping vacation reply" in message
+        for _level, message in h.logs
+    )
+
+
 def test_empty_disabled_vacation_is_skipped_without_prior_ownership(tmp_path):
     source = State(capabilities={VACATIONRESPONSE})
     destination = State(
@@ -823,6 +850,32 @@ def test_disabling_managesieve_vacation_deactivates_but_does_not_delete_script(t
     assert "active:" in destination.operations[-1]
     assert h.task["skipped"] == 0
     assert not any("edited after this job copied it" in message for _, message in h.logs)
+
+
+def test_managesieve_vacation_does_not_displace_job_owned_active_filter(tmp_path):
+    source = State(
+        capabilities={SIEVE, VACATIONRESPONSE},
+        scripts=[{"name": "filter", "content": "keep;", "active": True}],
+        vacation={"isEnabled": True, "subject": "Away"},
+    )
+    destination = State(capabilities={"vacation"})
+    h = Harness(
+        tmp_path,
+        source_type="jmap",
+        dest_type="managesieve",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    filter_script = next(script for script in destination.scripts if script["name"] == "filter")
+    vacation_script = next(
+        script for script in destination.scripts if script["name"] == "email-sync vacation"
+    )
+    assert filter_script["active"] is True
+    assert vacation_script["active"] is False
+    assert any("filter" in message and "remains inactive" in message for _, message in h.logs)
 
 
 def test_managesieve_vacation_with_unsupported_date_extensions_is_deactivated(tmp_path):

@@ -232,6 +232,7 @@ def test_jmap_vacation_and_signature_copy_to_jmap_and_rerun_is_idempotent(tmp_pa
             destination_client.close()
 
         _set_vacation(source, subject, body)
+        _disable_active_script(destination, destination_before)
         store, job_id, config = _settings_job(
             tmp_path,
             "JMAP vacation and signature settings",
