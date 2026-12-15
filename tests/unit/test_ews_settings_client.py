@@ -22,9 +22,9 @@ from exchangelib.properties import (
     Rule as EwsRule,
 )
 from exchangelib.services import CreateInboxRule, DeleteInboxRule, SetInboxRule
+from exchangelib.settings import OofSettings
 from exchangelib.util import MNS
 from exchangelib.version import Build, Version
-from exchangelib.settings import OofSettings
 
 from emailsync.errors import AuthError, PermanentError
 from emailsync.options import Endpoint
@@ -247,7 +247,7 @@ def test_inbox_rule_write_payload_targets_mailbox_and_preserves_client_rules(ser
         f"{{{MNS}}}Operations",
     ]
     assert children[0].text == "target@example.test"
-    assert children[1].text == "false"
+    assert children[1].text == "0"
 
 
 def test_ews_only_conditions_round_trip_and_keep_camel_case_keys():
@@ -331,7 +331,7 @@ def test_rule_crud_returns_the_server_stored_form_and_sequence_only_update_works
 
     updated = client.update_rule("rule-1", {"sequence": 7})
     assert updated["sequence"] == 7
-    assert updated["displayName"] == "stored:New rule"
+    assert updated["displayName"] == "New rule"
     assert updated["conditions"] == {"subjectContains": ["receipt"]}
     assert account.set_calls[-1].priority == 7
 

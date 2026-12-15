@@ -22,8 +22,8 @@ from exchangelib.properties import (
     WithinSizeRange,
 )
 from exchangelib.services import CreateInboxRule, DeleteInboxRule, SetInboxRule
-from exchangelib.util import add_xml_child, create_element, set_xml_value
 from exchangelib.settings import OofSettings
+from exchangelib.util import add_xml_child, create_element, set_xml_value
 
 from emailsync.connectors.ews import call_ews, make_ews_account, release_ews_account
 from emailsync.dav.graph_convert import tz_for
@@ -457,15 +457,17 @@ class EwsSettingsClient:
 
     def _write_rule(self, service_class, rule):
         account = self._account()
-        try:
-            return call_ews(
-                lambda: service_class(account=account).get(
+
+        def write():
+            try:
+                return service_class(account=account).get(
                     rule=rule,
                     remove_outlook_rule_blob=False,
                 )
-            )
-        except ErrorOutlookRuleBlobExists as exc:
-            raise PermanentError(_OUTLOOK_RULE_BLOB_ERROR) from exc
+            except ErrorOutlookRuleBlobExists as exc:
+                raise PermanentError(_OUTLOOK_RULE_BLOB_ERROR) from exc
+
+        return call_ews(write)
 
     def _saved_rule(self, rule_id):
         rule = next((item for item in self._account().rules if str(item.id) == str(rule_id)), None)
@@ -482,11 +484,7 @@ class EwsSettingsClient:
     def create_rule(self, body):
         account = self._account()
         rule = _rule_from_graph(body)
-        existing_ids = {
-            str(item.id)
-            for item in call_ews(lambda: account.rules)
-            if item.id is not None
-        }
+        existing_ids = {str(item.id) for item in call_ews(lambda: account.rules) if item.id is not None}
         self._write_rule(EwsCreateInboxRule, rule)
         desired = _rule_to_graph(rule)
         created = next(

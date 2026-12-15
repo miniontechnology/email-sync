@@ -2544,7 +2544,9 @@ def test_empty_enabled_ews_vacation_is_already_on_rerun(tmp_path):
         dest_type="ews_settings",
         source_state=source,
         dest_state=destination,
-        options=Options(verify=False, settings_filters=False, settings_vacation=True, settings_signatures=False),
+        options=Options(
+            verify=False, settings_filters=False, settings_vacation=True, settings_signatures=False
+        ),
     )
 
     assert h.run().status == "completed"
@@ -2663,7 +2665,7 @@ def test_outlook_settings_use_stable_outlook_sieve_script_name(tmp_path, source_
             },
         ]
     )
-    destination = State()
+    destination = State(capabilities={"imap4flags"})
     h = Harness(
         tmp_path,
         source_type=source_type,
@@ -2675,10 +2677,7 @@ def test_outlook_settings_use_stable_outlook_sieve_script_name(tmp_path, source_
 
     assert h.run().status == "completed"
     assert [script["name"] for script in destination.scripts] == ["email-sync outlook rules"]
-    assert any(
-        f"Skipping {provider_label} rule 'Unsupported'" in message
-        for _level, message in h.logs
-    )
+    assert any(f"Skipping {provider_label} rule 'Unsupported'" in message for _level, message in h.logs)
 
     assert h.run().status == "completed"
     assert [script["name"] for script in destination.scripts] == ["email-sync outlook rules"]
