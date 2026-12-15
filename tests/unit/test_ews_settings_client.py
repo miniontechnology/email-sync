@@ -716,6 +716,23 @@ def test_distinguished_archive_wins_over_a_top_level_name_match(monkeypatch):
     assert paths_to_ids["archive"] == "custom-archive-id"
 
 
+@pytest.mark.parametrize("distinguished_archive", [False, True])
+def test_ensure_folder_uses_physical_path_for_aliased_archive(monkeypatch, distinguished_archive):
+    FakeMessages.next_id = 0
+    monkeypatch.setattr(ews, "Messages", FakeMessages)
+    client = _client(monkeypatch, _folder_account(distinguished_archive=distinguished_archive))
+
+    assert client.ensure_folder("Archive") == "archive-id"
+    assert FakeMessages.next_id == 0
+
+    child_id = client.ensure_folder("Archive/2024")
+
+    assert child_id == "created-1"
+    assert client._folders_by_id[child_id].folder.parent_folder_id.id == "archive-id"
+    assert client.folders()[0][child_id] == "Archive/2024"
+    assert FakeMessages.next_id == 1
+
+
 def test_connect_reconnect_and_close_use_ews_account_lifecycle(monkeypatch):
     first, second = FakeAccount(), FakeAccount()
     accounts = iter((first, second))

@@ -615,6 +615,8 @@ class EwsSettingsClient:
             if path:
                 ids_to_paths[folder_id] = path
                 paths_to_ids[path.casefold()] = folder_id
+            if special_role and entry.name:
+                paths_to_ids.setdefault(entry.name.casefold(), folder_id)
         for distinguished_id, (role, alias) in _DISTINGUISHED_FOLDER_ROLES.items():
             if folder_id := role_ids.get(role):
                 ids_to_paths[distinguished_id] = alias
