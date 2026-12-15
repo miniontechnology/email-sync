@@ -13,6 +13,12 @@ MAIL_DEST_TYPES = ("imap", "jmap", "ews")
 MAIL_TWO_WAY_DEST_TYPES = ("imap", "jmap")
 CONTACTS_SOURCE_TYPES = ("carddav", "file", "graph", "ews")
 CALENDARS_SOURCE_TYPES = ("caldav", "file", "graph", "ews")
+CONTACTS_DEST_TYPES = ("carddav", "jmap", "graph", "ews")
+CALENDARS_DEST_TYPES = ("caldav", "jmap", "graph", "ews")
+CONTACTS_TWO_WAY_SOURCE_TYPES = ("carddav",)
+CONTACTS_TWO_WAY_DEST_TYPES = ("carddav",)
+CALENDARS_TWO_WAY_SOURCE_TYPES = ("caldav",)
+CALENDARS_TWO_WAY_DEST_TYPES = ("caldav",)
 
 
 def act_as_error(act_as: str, admin_mode: str = "", master_separator: str = "*") -> str | None:
@@ -184,9 +190,9 @@ class JobConfig:
         )
         if (
             contacts_source
-            and contacts_source.type == "carddav"
+            and contacts_source.type in CONTACTS_TWO_WAY_SOURCE_TYPES
             and contacts_dest
-            and contacts_dest.type == "carddav"
+            and contacts_dest.type in CONTACTS_TWO_WAY_DEST_TYPES
         ):
             kinds.append("contacts")
         calendars_source, calendars_dest = (
@@ -195,9 +201,9 @@ class JobConfig:
         )
         if (
             calendars_source
-            and calendars_source.type == "caldav"
+            and calendars_source.type in CALENDARS_TWO_WAY_SOURCE_TYPES
             and calendars_dest
-            and calendars_dest.type == "caldav"
+            and calendars_dest.type in CALENDARS_TWO_WAY_DEST_TYPES
         ):
             kinds.append("calendars")
         return kinds
@@ -241,8 +247,8 @@ class JobConfig:
                 )
         allowed = {
             "mail": (MAIL_SOURCE_TYPES + ("mbox",), MAIL_DEST_TYPES),
-            "contacts": (CONTACTS_SOURCE_TYPES, ("carddav", "jmap", "graph")),
-            "calendars": (CALENDARS_SOURCE_TYPES, ("caldav", "jmap", "graph")),
+            "contacts": (CONTACTS_SOURCE_TYPES, CONTACTS_DEST_TYPES),
+            "calendars": (CALENDARS_SOURCE_TYPES, CALENDARS_DEST_TYPES),
         }
         for kind in KINDS:
             for side, idx in (("source", 0), ("dest", 1)):

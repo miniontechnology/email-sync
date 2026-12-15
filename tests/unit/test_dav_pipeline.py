@@ -1,6 +1,7 @@
 from dataclasses import dataclass, field
 
 from emailsync import db
+from emailsync.dav.ews_dest import EwsContactsDestination
 from emailsync.dav.jmap_dest import JmapDavDestination
 from emailsync.dav.pipeline import DavDestination, DavMigration
 from emailsync.dav.source import DavItem, DavScope, DavSource
@@ -281,6 +282,59 @@ def test_changed_source_contact_is_updated_once_with_new_baseline(tmp_path):
     assert migrate(store, job_id, "contacts", state).status == "completed"
     assert store.get_tasks(job_id)[0]["updated"] == 0
     assert len(state.update_calls) == 1
+
+
+def test_changed_contact_uses_baseline_fingerprint_when_destination_uid_is_missing(tmp_path):
+    store = db.Store(tmp_path / "contacts.db")
+    job_id = store.create_job("contacts", {}, None)
+    original = _contact("person-1", "One")
+    changed = _contact("person-1", "One Changed", phone=False, note="Updated")
+    destination_item = DavItem(
+        "ews-item-id",
+        original.data,
+        original.fingerprint,
+        ref="ews-item-id",
+        etag='"etag-1"',
+    )
+    state = State({"Default": [original]}, {"default": [destination_item]})
+
+    assert migrate(store, job_id, "contacts", state).status == "completed"
+    state.items_by_scope["Default"] = [changed]
+
+    result = migrate(store, job_id, "contacts", state)
+
+    assert result.status == "completed"
+    assert store.get_tasks(job_id)[0]["updated"] == 1
+    assert state.update_calls[0][:2] == ("ews-item-id", '"etag-1"')
+    assert state.destination["default"][0].data == changed.data
+
+
+def test_changed_contact_does_not_update_carddav_item_by_fingerprint_alone(tmp_path):
+    store = db.Store(tmp_path / "contacts.db")
+    job_id = store.create_job("contacts", {}, None)
+    original = _contact("person-1", "One")
+    changed = _contact("person-1", "One Changed", phone=False, note="Updated")
+    destination_item = DavItem(
+        "carddav-uid",
+        original.data,
+        original.fingerprint,
+        ref="contact.vcf",
+        etag='"etag-1"',
+    )
+    state = State({"Default": [original]}, {"default": [destination_item]})
+    logs = []
+
+    assert migrate(store, job_id, "contacts", state).status == "completed"
+    state.items_by_scope["Default"] = [changed]
+
+    result = migrate(store, job_id, "contacts", state, log=lambda level, message: logs.append(message))
+
+    assert result.status == "completed"
+    task = store.get_tasks(job_id)[0]
+    assert task["updated"] == 0
+    assert state.update_calls == []
+    assert state.destination["default"][0].data == original.data
+    assert any("1 changed item(s) weren't found" in message for message in logs)
 
 
 def test_updated_contact_releases_old_fingerprint_for_later_source_item(tmp_path):
@@ -624,6 +678,28 @@ def test_dav_dry_run_missing_collection_does_not_request_home(tmp_path):
     assert state.create_calls == 0
     assert state.put_calls == 0
     assert store.ledger_items(job_id, "calendars", limit=None) == []
+
+
+def test_ews_dav_dry_run_missing_collection_has_target(tmp_path):
+    store = db.Store(tmp_path / "ews-dry-run.db")
+    job_id = store.create_job("EWS", {}, None)
+    migration = DavMigration(
+        store,
+        job_id,
+        "contacts",
+        config("contacts", Options(dry_run=True)),
+        RunControl(),
+    )
+    destination = EwsContactsDestination(Endpoint("ews"), "contacts")
+    destination.collections = []
+
+    target = migration._target_for(
+        destination,
+        DavScope("Work", {"href": "source", "displayname": "Work"}),
+    )
+
+    assert destination.home == "ews://contacts"
+    assert target == {"href": "ews://contacts#dry-run:work", "displayname": "Work"}
 
 
 def test_dav_dry_run_missing_calendars_use_independent_indexes(tmp_path):

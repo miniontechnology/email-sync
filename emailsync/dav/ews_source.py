@@ -12,6 +12,7 @@ from exchangelib.version import EXCHANGE_2013
 
 from emailsync.connectors.ews import call_ews, make_ews_account, release_ews_account
 from emailsync.dav.ews_convert import ews_contact_to_graph, ews_event_to_graph
+from emailsync.dav.ews_folders import _id, walk_ews_folders
 from emailsync.dav.graph_convert import (
     GRAPH_ATTACHMENT_PREFIX,
     add_vcard_photo,
@@ -140,33 +141,6 @@ EXCEPTION_FIELDS = (
     "last_modified_time",
 )
 READ_ONLY = "EWS contacts and calendars are read-only sources in Email Sync."
-_FOLDER_CLASSES = {"contacts": "ipf.contact", "calendars": "ipf.appointment"}
-
-
-def _id(value):
-    if value is None:
-        return ""
-    return str(getattr(value, "id", value) or "")
-
-
-def _folder_path(folder, folders_by_id, root_id):
-    parts = []
-    current = folder
-    seen = set()
-    while current is not None:
-        folder_id = _id(getattr(current, "id", None))
-        if not folder_id or folder_id in seen or folder_id == root_id:
-            break
-        seen.add(folder_id)
-        name = str(getattr(current, "name", None) or "").replace("/", "_").strip()
-        if name:
-            parts.append(name)
-        parent = getattr(current, "parent_folder_id", None)
-        parent_id = _id(parent)
-        if not parent_id or parent_id == root_id:
-            break
-        current = folders_by_id.get(parent_id)
-    return " › ".join(reversed(parts))
 
 
 def _attachment_id(attachment):
@@ -243,24 +217,11 @@ class EwsDavSource:
 
     def scopes(self):
         account = self._account()
-        root = call_ews(lambda: account.msg_folder_root)
-        folders = call_ews(lambda: list(root.walk()))
-        folders_by_id = {_id(folder.id): folder for folder in folders if _id(getattr(folder, "id", None))}
-        root_id = _id(getattr(root, "id", None))
-        wanted_class = _FOLDER_CLASSES[self.kind]
         entries = []
         self._folders_by_id = {}
-        for folder in folders:
-            folder_id = _id(getattr(folder, "id", None))
-            folder_class = str(getattr(folder, "folder_class", None) or "").casefold()
-            if not folder_id or not folder_class.startswith(wanted_class):
-                continue
-            name = _folder_path(folder, folders_by_id, root_id)
-            if not name:
-                continue
-            self._folders_by_id[folder_id] = folder
-            entries.append((name, {"id": folder_id, "displayname": name}))
-        entries.sort(key=lambda pair: (pair[0].casefold(), pair[1]["id"]))
+        for entry in walk_ews_folders(account, self.kind):
+            self._folders_by_id[entry.id] = entry.folder
+            entries.append((entry.name, {"id": entry.id, "displayname": entry.name}))
         return _unique_scopes(entries)
 
     def _folder(self, scope):

@@ -1035,6 +1035,85 @@ def test_graph_contacts_destination_apis_test_and_load_collections(tmp_path, mon
     assert closed == ["destination", "source", "destination"]
 
 
+def test_ews_contacts_destination_apis_test_and_load_collections(tmp_path, monkeypatch):
+    closed = []
+
+    class FakeEwsSource:
+        def __init__(self, endpoint, kind, **_kwargs):
+            self.endpoint = endpoint
+            self.kind = kind
+
+        def connect(self):
+            return self
+
+        def scopes(self):
+            return [DavScope("Radicale", {"id": "source-collection"})]
+
+        def close(self):
+            closed.append("source")
+
+    class FakeEwsDestination:
+        def __init__(self, endpoint, kind):
+            self.endpoint = endpoint
+            self.kind = kind
+            self.collections = [
+                {"href": "ews://contacts/default", "displayname": "Contacts"},
+                {"href": "ews://contacts/child", "displayname": "Work › Friends"},
+            ]
+
+        def connect(self):
+            return self
+
+        def close(self):
+            closed.append("destination")
+
+    monkeypatch.setattr("emailsync.web.app.EwsDavSource", FakeEwsSource)
+    monkeypatch.setattr("emailsync.web.app.EwsContactsDestination", FakeEwsDestination)
+    settings, store, manager = make_manager(tmp_path)
+    with TestClient(create_app(settings, store, manager)) as client:
+        tested = client.post(
+            "/api/test",
+            json={
+                "kind": "contacts",
+                "side": "dest",
+                "endpoint": {
+                    "type": "ews",
+                    "url": "https://ews.example.test/EWS/Exchange.asmx",
+                    "username": "alice@example.test",
+                    "password": "secret",
+                    "ews_auth": "basic",
+                },
+            },
+        )
+        collections = client.post(
+            "/api/collections",
+            json={
+                "kind": "contacts",
+                "source": {
+                    "type": "ews",
+                    "url": "https://ews.example.test/EWS/Exchange.asmx",
+                    "username": "alice@example.test",
+                    "password": "secret",
+                },
+                "dest": {
+                    "type": "ews",
+                    "url": "https://ews.example.test/EWS/Exchange.asmx",
+                    "username": "alice@example.test",
+                    "password": "secret",
+                },
+            },
+        )
+
+    assert tested.status_code == 200
+    assert tested.json()["folders"] == [
+        {"source": "Contacts", "target": "ews://contacts/default"},
+        {"source": "Work › Friends", "target": "ews://contacts/child"},
+    ]
+    assert collections.json()["ok"] is True
+    assert collections.json()["dest_collections"] == ["Contacts", "Work › Friends"]
+    assert closed == ["destination", "source", "destination"]
+
+
 def test_ews_source_apis_preserve_manual_basic_auth_for_contacts_and_calendars(tmp_path, monkeypatch):
     captured = []
     closed = []
@@ -1734,7 +1813,7 @@ def test_new_and_edit_forms_render_folder_picker_and_saved_advanced_settings(tmp
             source_options = page.text.split(f'name="{kind}_source_type"', 1)[1].split("</select>", 1)[0]
             destination_options = page.text.split(f'name="{kind}_dest_type"', 1)[1].split("</select>", 1)[0]
             assert '<option value="ews"' in source_options
-            assert '<option value="ews"' not in destination_options
+            assert '<option value="ews"' in destination_options
     assert "Load address books" in new_page.text
     assert "Load calendars" in new_page.text
     assert 'name="address_book_map"' in new_page.text

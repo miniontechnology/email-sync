@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from emailsync import db
 from emailsync.connectors.dav import DavClient
 from emailsync.dav.collections import collection_target
+from emailsync.dav.ews_dest import EwsCalendarsDestination, EwsContactsDestination
 from emailsync.dav.ews_source import EwsDavSource
 from emailsync.dav.graph_dest import GraphCalendarsDestination, GraphContactsDestination
 from emailsync.dav.graph_source import GraphSource
@@ -58,7 +59,15 @@ def _make_source(endpoint, kind, options=None):
     return DavSource(endpoint, kind)
 
 
-def _make_dest(endpoint, kind):
+def _make_dest(endpoint, kind, options=None):
+    if endpoint.type == "ews" and kind == "contacts":
+        return EwsContactsDestination(endpoint, kind)
+    if endpoint.type == "ews" and kind == "calendars":
+        return EwsCalendarsDestination(
+            endpoint,
+            kind,
+            preserve_attachments=options is not None and not options.graph_event_attachments,
+        )
     if endpoint.type == "graph" and kind == "contacts":
         return GraphContactsDestination(endpoint, kind)
     if endpoint.type == "graph" and kind == "calendars":
@@ -210,7 +219,7 @@ class DavMigration:
         self.control = control
         self.log = log or (lambda level, message: store.add_event(job_id, level, message))
         self.source_factory = source_factory
-        self.dest_factory = dest_factory or _make_dest
+        self.dest_factory = dest_factory
         self.source = None
         self.options = config.options
         self.progress = _DavProgress(store, job_id, kind)
@@ -426,8 +435,16 @@ class DavMigration:
                 self.progress.update(scope.name, "already")
                 ref, etag = indexed.get("refs", {}).get(item.uid, ("", None))
                 if not ref:
-                    self._not_found += 1
-                    return
+                    baseline_fingerprint = _read_baseline(settled_row.get("info"))["fp"]
+                    matching_uids = indexed["fingerprint_uids"].get(baseline_fingerprint, set())
+                    if len(matching_uids) == 1:
+                        matched_uid = next(iter(matching_uids))
+                        matched_ref, matched_etag = indexed["refs"].get(matched_uid, ("", None))
+                        if matched_uid == matched_ref:
+                            ref, etag = matched_ref, matched_etag
+                    if not ref:
+                        self._not_found += 1
+                        return
                 if self.options.dry_run:
                     self.progress.update(scope.name, "updated")
                     return
@@ -583,7 +600,12 @@ class DavMigration:
             else _make_source(source_endpoint, self.kind, self.options)
         )
         self.source = source
-        self.dest = self.dest_factory(self.config.endpoints[self.kind]["dest"], self.kind)
+        destination_endpoint = self.config.endpoints[self.kind]["dest"]
+        self.dest = (
+            self.dest_factory(destination_endpoint, self.kind)
+            if self.dest_factory is not None
+            else _make_dest(destination_endpoint, self.kind, self.options)
+        )
         executor = None
         try:
             self.progress.set_message("Connecting to source and destination")
