@@ -413,6 +413,16 @@ class SettingsMigration:
         digest = self._digest(normalized_content)
         owned = bool(prior_name and row.get("match_key"))
 
+        if current and self._normalize_script(current["script"].content) == normalized_content:
+            self._maybe_activate(active, current, scripts, client, endpoint)
+            self._mark_already(
+                source_key,
+                owned=owned,
+                match_key=digest if owned else None,
+                dest_ref=target_name if owned else None,
+            )
+            return
+
         if (
             owned
             and current
@@ -424,16 +434,6 @@ class SettingsMigration:
                 "leaving the user's version unchanged.",
             )
             self._mark_skipped(source_key, "destination script was edited")
-            return
-
-        if current and self._normalize_script(current["script"].content) == normalized_content:
-            self._maybe_activate(active, current, scripts, client, endpoint)
-            self._mark_already(
-                source_key,
-                owned=owned,
-                match_key=digest if owned else None,
-                dest_ref=target_name if owned else None,
-            )
             return
 
         if current and not owned:
@@ -448,6 +448,15 @@ class SettingsMigration:
                 current = by_name.get(target_name)
                 row = self._ledger_rows.get(source_key, {})
                 owned = bool(row.get("dest_ref") == target_name and row.get("match_key"))
+                if current and self._normalize_script(current["script"].content) == normalized_content:
+                    self._maybe_activate(active, current, scripts, client, endpoint)
+                    self._mark_already(
+                        source_key,
+                        owned=owned,
+                        match_key=digest if owned else None,
+                        dest_ref=target_name if owned else None,
+                    )
+                    return
                 if (
                     owned
                     and current
@@ -460,15 +469,6 @@ class SettingsMigration:
                         "leaving the user's version unchanged.",
                     )
                     self._mark_skipped(source_key, "destination script was edited")
-                    return
-                if current and self._normalize_script(current["script"].content) == normalized_content:
-                    self._maybe_activate(active, current, scripts, client, endpoint)
-                    self._mark_already(
-                        source_key,
-                        owned=owned,
-                        match_key=digest if owned else None,
-                        dest_ref=target_name if owned else None,
-                    )
                     return
             if current and not owned:
                 self.log(

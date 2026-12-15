@@ -380,6 +380,36 @@ def test_ledger_owned_script_updates_in_place_when_source_changes(tmp_path):
     assert h.task["copied"] == 1
 
 
+def test_recovers_script_written_before_ledger_mark_and_updates_later(tmp_path):
+    source = State(scripts=[{"name": "rules", "content": "old;", "active": False}])
+    destination = State()
+    h = Harness(
+        tmp_path,
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+
+    assert h.run().status == "completed"
+    destination.operations.clear()
+    destination.scripts[0]["content"] = "new;"
+    source.scripts[0]["content"] = "new;"
+
+    assert h.run().status == "completed"
+    row = h.store.ledger_items(h.job_id, "settings", limit=None)[0]
+    assert row["status"] == db.DONE
+    assert row["match_key"] == SettingsMigration._digest("new;")
+    assert h.task["already"] == 1
+    assert destination.operations.count("put:rules") == 0
+
+    source.scripts[0]["content"] = "third;"
+    assert h.run().status == "completed"
+    assert len(destination.scripts) == 1
+    assert destination.scripts[0]["content"] == "third;"
+    assert destination.operations.count("put:rules") == 1
+    assert h.task["copied"] == 1
+
+
 def test_edited_ledger_owned_script_is_not_overwritten(tmp_path):
     source = State(scripts=[{"name": "rules", "content": "keep;", "active": False}])
     destination = State()
