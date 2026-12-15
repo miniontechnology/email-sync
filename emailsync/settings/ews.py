@@ -1,7 +1,6 @@
 """Exchange Web Services settings client."""
 
 from datetime import UTC, datetime
-from decimal import Decimal
 
 from exchangelib import EWSDateTime, EWSTimeZone
 from exchangelib.folders import Messages
@@ -28,7 +27,6 @@ from emailsync.errors import PermanentError
 from emailsync.mail.ews_folders import walk_ews_folders
 
 _MAX_GRAPH_SIZE_KB = 2147483647
-_MAX_EWS_SIZE_BYTES = 2147483647
 
 _CONDITION_FIELDS = {
     "categories": "categories",
@@ -178,30 +176,6 @@ def _date_from_iso(value):
     return EWSDateTime.from_datetime(parsed.astimezone(UTC))
 
 
-def _size_bytes_to_kilobytes(value, *, maximum=False):
-    if value is None:
-        return None
-    size = int(value)
-    if maximum and size == _MAX_EWS_SIZE_BYTES:
-        return _MAX_GRAPH_SIZE_KB
-    whole_kb, remainder = divmod(size, 1024)
-    if not remainder:
-        return whole_kb
-    return float(Decimal(size) / Decimal(1024))
-
-
-def _size_kilobytes_to_bytes(value, *, maximum=False):
-    if value is None:
-        return None
-    size = Decimal(str(value))
-    if maximum and size == _MAX_GRAPH_SIZE_KB:
-        return _MAX_EWS_SIZE_BYTES
-    byte_count = size * 1024
-    if byte_count != byte_count.to_integral_value() or byte_count < 0 or byte_count > _MAX_EWS_SIZE_BYTES:
-        raise PermanentError("Exchange rule size bounds must be representable in bytes.")
-    return int(byte_count)
-
-
 def _address_to_graph(value):
     return {
         "emailAddress": {
@@ -246,11 +220,9 @@ def _condition_to_graph(condition):
         if graph_name in _ADDRESS_CONDITIONS:
             value = [_address_to_graph(item) for item in _as_list(value)]
         elif graph_name == "withinSizeRange":
-            minimum = _size_bytes_to_kilobytes(value.minimum_size)
-            maximum = _size_bytes_to_kilobytes(value.maximum_size, maximum=True)
             result[graph_name] = {
-                "minimumSize": 0 if minimum is None else minimum,
-                "maximumSize": _MAX_GRAPH_SIZE_KB if maximum is None else maximum,
+                "minimumSize": 0 if value.minimum_size is None else value.minimum_size,
+                "maximumSize": (_MAX_GRAPH_SIZE_KB if value.maximum_size is None else value.maximum_size),
             }
             continue
         elif graph_name == "withinDateRange":
@@ -292,11 +264,8 @@ def _condition_from_graph(condition, *, exception=False):
             if not isinstance(value, dict):
                 raise PermanentError("Exchange rule size range must be an object.")
             values[ews_name] = WithinSizeRange(
-                minimum_size=_size_kilobytes_to_bytes(value.get("minimumSize", 0)),
-                maximum_size=_size_kilobytes_to_bytes(
-                    value.get("maximumSize", _MAX_GRAPH_SIZE_KB),
-                    maximum=True,
-                ),
+                minimum_size=value.get("minimumSize", 0),
+                maximum_size=value.get("maximumSize", _MAX_GRAPH_SIZE_KB),
             )
         elif graph_name == "withinDateRange":
             if not isinstance(value, dict):

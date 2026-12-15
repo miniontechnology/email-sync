@@ -2390,7 +2390,10 @@ def test_outlook_rules_copy_directly_between_graph_and_ews(tmp_path, source_type
                 "sequence": 1,
                 "displayName": "Direct rule",
                 "isEnabled": True,
-                "conditions": {"subjectContains": ["notice"]},
+                "conditions": {
+                    "subjectContains": ["notice"],
+                    "withinSizeRange": {"minimumSize": 10, "maximumSize": 20},
+                },
                 "exceptions": {"fromAddresses": [{"emailAddress": {"address": "vip@example.test"}}]},
                 "actions": {
                     "moveToFolder": "source-work",
@@ -2421,7 +2424,10 @@ def test_outlook_rules_copy_directly_between_graph_and_ews(tmp_path, source_type
     assert h.run().status == "completed"
     assert len(destination.outlook_rules) == 1
     copied = destination.outlook_rules[0]
-    assert copied["conditions"] == {"subjectContains": ["notice"]}
+    assert copied["conditions"] == {
+        "subjectContains": ["notice"],
+        "withinSizeRange": {"minimumSize": 10, "maximumSize": 20},
+    }
     assert copied["exceptions"] == {"fromAddresses": [{"emailAddress": {"address": "vip@example.test"}}]}
     assert copied["actions"]["assignCategories"] == ["Blue"]
     assert copied["actions"]["moveToFolder"] == next(

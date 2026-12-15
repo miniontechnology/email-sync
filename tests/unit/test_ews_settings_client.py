@@ -172,21 +172,16 @@ def test_condition_fields_map_to_and_from_canonical_names(ews_name, graph_name, 
         assert actual == ews_value
 
 
-def test_size_range_converts_between_ews_bytes_and_graph_kilobytes():
+def test_size_range_values_are_preserved_between_ews_and_graph_kilobytes():
     condition = Conditions(
-        within_size_range=WithinSizeRange(minimum_size=10_240, maximum_size=20_480),
+        within_size_range=WithinSizeRange(minimum_size=10, maximum_size=20),
     )
     canonical = _condition_to_graph(condition)
     assert canonical == {"withinSizeRange": {"minimumSize": 10, "maximumSize": 20}}
 
     restored = _condition_from_graph(canonical)
-    assert restored.within_size_range.minimum_size == 10_240
-    assert restored.within_size_range.maximum_size == 20_480
-
-    irregular = Conditions(within_size_range=WithinSizeRange(minimum_size=10_241, maximum_size=20_480))
-    irregular_canonical = _condition_to_graph(irregular)
-    assert irregular_canonical["withinSizeRange"]["minimumSize"] == 10_241 / 1024
-    assert _condition_from_graph(irregular_canonical).within_size_range.minimum_size == 10_241
+    assert restored.within_size_range.minimum_size == 10
+    assert restored.within_size_range.maximum_size == 20
 
 
 def test_size_range_maps_ews_maximum_integer_to_graph_unbounded_sentinel():

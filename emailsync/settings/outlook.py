@@ -125,14 +125,8 @@ def _outlook_predicate_terms(name, value):
         if not isinstance(value, dict):
             raise RuleTranslationError("withinSizeRange is not an object")
         try:
-            minimum_value = float(value.get("minimumSize", 0))
-            maximum_value = float(value.get("maximumSize", _MAX_OUTLOOK_SIZE_KB))
-            if not minimum_value.is_integer() or not maximum_value.is_integer():
-                raise RuleTranslationError("withinSizeRange has a fractional kilobyte bound")
             minimum = int(value.get("minimumSize", 0))
             maximum = int(value.get("maximumSize", _MAX_OUTLOOK_SIZE_KB))
-        except RuleTranslationError:
-            raise
         except (TypeError, ValueError) as exc:
             raise RuleTranslationError("withinSizeRange contains an invalid size") from exc
         if minimum < 0 or maximum < 0 or minimum > maximum:

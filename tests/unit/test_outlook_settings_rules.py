@@ -715,20 +715,3 @@ def test_exchange_only_actions_are_unsupported_by_neutral_translation(action):
 
     assert rules == []
     assert skipped[0][2] == f"unsupported Outlook action {action!r}"
-
-
-def test_fractional_exchange_size_bounds_are_not_translated_to_neutral_rules():
-    rules, skipped = outlook_rules_to_rules(
-        [
-            {
-                "id": "fractional-size",
-                "sequence": 1,
-                "isEnabled": True,
-                "conditions": {"withinSizeRange": {"minimumSize": 1.5, "maximumSize": 2147483647}},
-                "actions": {"markAsRead": True},
-            }
-        ]
-    )
-
-    assert rules == []
-    assert skipped[0][2] == "withinSizeRange has a fractional kilobyte bound"

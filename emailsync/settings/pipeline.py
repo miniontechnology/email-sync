@@ -1198,25 +1198,6 @@ class SettingsMigration:
                     order=order,
                 )
                 continue
-            size_range = conditions.get("withinSizeRange")
-            if destination_type == "graph_settings" and isinstance(size_range, dict):
-                values = [size_range.get("minimumSize"), size_range.get("maximumSize")]
-                try:
-                    unrepresentable = any(
-                        value is not None and float(value).is_integer() is False for value in values
-                    )
-                except (TypeError, ValueError):
-                    unrepresentable = True
-                if unrepresentable:
-                    _skip(
-                        skipped,
-                        source_key,
-                        name,
-                        "Exchange size bounds cannot be represented in Microsoft 365 kilobytes",
-                        stop=stop,
-                        order=order,
-                    )
-                    continue
             try:
                 canonical = outlook_rule_to_paths(source_rule, ids_to_paths)
             except RuleTranslationError as exc:

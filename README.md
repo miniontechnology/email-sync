@@ -447,8 +447,8 @@ for another mailbox's settings; use an app-only account with Act as for shared m
 Exchange (EWS) settings reuse the Outlook rule translation and copy rules directly between
 Microsoft 365 and Exchange, preserving predicates and actions both services can store. Exchange-only
 conditions are retained when copying to Exchange but skipped when the destination is Microsoft 365.
-EWS size bounds are reported in bytes by Exchange and converted to Graph's kilobytes; fractional
-kilobyte bounds cannot be written to Microsoft 365 or translated to neutral rules. EWS automatic
+EWS minimum and maximum size bounds use kilobytes, matching Graph's `sizeRange`, so direct Outlook
+copies preserve those values without unit conversion. EWS automatic
 replies map to the same Graph-shaped setting, including scheduled dates and the internal/external
 messages. EWS signatures are skipped because no supported API exposes them. For a target mailbox,
 the EWS account's impersonation or delegate access must permit managing that mailbox's inbox rules
