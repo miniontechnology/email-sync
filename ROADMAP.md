@@ -28,7 +28,8 @@ Roughly in priority order; open an issue/PR to reprioritise.
   properties and attachment/photo round trips on Stalwart remain unverified. Use Microsoft 365 for
   Exchange Online as EWS is retired there.
 - Exchange ActiveSync not planned (built for phones; not faster than IMAP or Graph).
-- Sieve filters / Gmail filters export, signatures, vacation responder, other account settings.
+- Sieve filters, JMAP vacation responses, and signatures — done for ManageSieve/JMAP endpoints.
+- Gmail, Microsoft, and EWS account settings, plus cross-format filter translation — pending.
 
 ## Sync behaviour
 - **Two-way sync** — done.
