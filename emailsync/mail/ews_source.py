@@ -5,27 +5,15 @@ import hashlib
 import logging
 from dataclasses import dataclass
 
-from exchangelib import ExtendedProperty, Message
-from exchangelib.errors import ErrorFolderNotFound, ErrorItemNotFound
-from exchangelib.fields import InvalidField
+from exchangelib.errors import ErrorItemNotFound
 
 from emailsync.connectors.ews import call_ews, make_ews_account, release_ews_account
+from emailsync.mail.ews_folders import walk_ews_folders
 from emailsync.mail.fingerprint import addresses, match_key, normalize_message_id
 from emailsync.mail.folders import Folder, map_source_folder
 from emailsync.mail.source import MessageMeta, Scope, SourceState
 
 logger = logging.getLogger(__name__)
-
-
-class FlagStatus(ExtendedProperty):
-    property_tag = 0x1090
-    property_type = "Integer"
-
-
-try:
-    Message.get_field_by_fieldname("ews_flag_status")
-except InvalidField:
-    Message.register("ews_flag_status", FlagStatus)
 
 
 _LIST_FIELDS = (
@@ -43,21 +31,6 @@ _LIST_FIELDS = (
     "sender",
     "to_recipients",
 )
-_SPECIAL_FOLDERS = {
-    "inbox": ("inbox", None),
-    "sent": ("sent", "\\Sent"),
-    "trash": ("trash", "\\Trash"),
-    "junk": ("junk", "\\Junk"),
-    "drafts": ("drafts", "\\Drafts"),
-    "archive": ("archive", "\\Archive"),
-}
-_SPECIAL_FLAGS = {
-    "sent": "\\Sent",
-    "trash": "\\Trash",
-    "junk": "\\Junk",
-    "drafts": "\\Drafts",
-    "archive": "\\Archive",
-}
 _MAX_UID = (1 << 63) - 1
 
 
@@ -138,65 +111,11 @@ class EwsSource:
             self.connect()
         return self.account
 
-    def _distinguished_folder_ids(self):
-        account = self._account()
-        found = {}
-        for role, (attribute, _flag) in _SPECIAL_FOLDERS.items():
-            try:
-                folder = call_ews(getattr, account, attribute)
-            except (AttributeError, ErrorFolderNotFound, ErrorItemNotFound):
-                continue
-            if folder is not None and getattr(folder, "id", None):
-                found[str(folder.id)] = role
-        return found
-
     def folders(self):
         account = self._account()
-        root = call_ews(lambda: account.msg_folder_root)
-        folders = call_ews(lambda: list(root.walk()))
-        by_id = {str(folder.id): folder for folder in folders if getattr(folder, "id", None)}
-        root_id = str(getattr(root, "id", ""))
-        distinguished = self._distinguished_folder_ids()
-
-        def full_path(folder):
-            names = []
-            current = folder
-            seen = set()
-            while current is not None and str(getattr(current, "id", "")) not in seen:
-                current_id = str(getattr(current, "id", ""))
-                seen.add(current_id)
-                name = str(getattr(current, "name", "") or "").replace("/", "_")
-                if distinguished.get(current_id) == "inbox":
-                    name = "INBOX"
-                if name:
-                    names.append(name)
-                parent_ref = getattr(current, "parent_folder_id", None)
-                parent_id = str(getattr(parent_ref, "id", "") or "")
-                if not parent_id or parent_id == root_id:
-                    break
-                current = by_id.get(parent_id)
-            return "/".join(reversed(names))
-
-        result = []
-        self._folders_by_name = {}
-        for folder in folders:
-            folder_class = getattr(folder, "folder_class", None)
-            if folder_class is not None and not str(folder_class).startswith("IPF.Note"):
-                continue
-            folder_id = str(getattr(folder, "id", ""))
-            role = distinguished.get(folder_id)
-            name = full_path(folder)
-            flags = []
-            if role == "inbox":
-                name = "INBOX"
-            elif role in _SPECIAL_FLAGS:
-                flags.append(_SPECIAL_FLAGS[role])
-            elif name.rsplit("/", 1)[-1].casefold() in ("archive", "archives"):
-                flags.append("\\Archive")
-            entry = Folder(name=name, delimiter="/", flags=tuple(flags))
-            result.append(entry)
-            self._folders_by_name[name] = folder
-        return result
+        entries = walk_ews_folders(account)
+        self._folders_by_name = {entry.name: entry.folder for entry in entries}
+        return [Folder(name=entry.name, delimiter="/", flags=entry.flags) for entry in entries]
 
     def scopes(self):
         result = []

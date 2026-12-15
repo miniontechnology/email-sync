@@ -3,3 +3,5 @@
 {"@type":"update","object":"Exchange","value":{"enable":true}}
 {"@type":"update","object":"Http","value":{"rateLimitAuthenticated":{"count":1000000,"period":60000},"rateLimitAnonymous":{"count":1000000,"period":60000}}}
 {"@type":"update","object":"Jmap","value":{"maxConcurrentRequests":64}}
+{"@type":"upsert","object":"NetworkListener","matchOn":["name"],"value":{"imap-cleartext":{"name":"imap-cleartext","bind":{"[::]:143":true},"protocol":"imap","implicitTls":false,"useTls":false}}}
+{"@type":"update","object":"Imap","value":{"allowPlainTextAuth":true}}

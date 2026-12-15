@@ -1590,11 +1590,21 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                     ]
                 finally:
                     dest.close()
+            elif endpoint.type == "ews" and side == "dest" and kind == "mail":
+                dest = make_dest(endpoint, options)
+                try:
+                    dest.connect()
+                    folders = [
+                        {"source": folder.name, "target": folder.role or folder.name}
+                        for folder in dest.folders.values()
+                    ]
+                finally:
+                    dest.close()
             elif endpoint.type in ("imap", "jmap"):
                 dest = make_dest(endpoint, options)
                 try:
                     dest.connect()
-                    if kind == "mail" and side == "source":
+                    if kind == "mail" and (side == "source" or endpoint.type == "imap"):
                         folders = [
                             {"source": folder.name, "target": folder.role or folder.name}
                             for folder in dest.folders.values()
@@ -1725,8 +1735,8 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                 dest_endpoint, _dest_options = _resolve_request_endpoint(body, "dest", "mail", "dest")
                 if dest_endpoint is None:
                     dest_detail = "Destination endpoint is not configured."
-                elif dest_endpoint.type not in ("imap", "jmap"):
-                    dest_detail = "Destination must be IMAP or JMAP."
+                elif dest_endpoint.type not in ("imap", "jmap", "ews"):
+                    dest_detail = "Destination must be IMAP, JMAP or EWS."
                 else:
 
                     def discover_destination_folders():

@@ -6,7 +6,7 @@ the browser, and can be paused, resumed, and retried.
 
 Supported sources and destinations:
 
-- Mail: generic IMAP, Gmail over IMAP, Microsoft 365 / Outlook.com over IMAP with OAuth, EWS for on-premises Exchange and Stalwart Exchange mode, Google Takeout mbox files, and JMAP destinations.
+- Mail: generic IMAP, Gmail over IMAP, Microsoft 365 / Outlook.com over IMAP with OAuth, EWS for on-premises Exchange and Stalwart Exchange mode, Google Takeout mbox files, and JMAP destinations. EWS mail is supported as a one-way source or destination.
 - Contacts: CardDAV and Microsoft 365 / Outlook through Microsoft Graph as sources and destinations, JMAP destinations, and vCard files.
 - Calendars: CalDAV and Microsoft 365 / Outlook through Microsoft Graph as sources and destinations, JMAP destinations, and iCalendar files.
 - Takeout `.zip` archives containing `.vcf` or `.ics` files are supported.
@@ -223,10 +223,10 @@ private keys are stored encrypted and never rendered back.
 
 ## Exchange (EWS)
 
-EWS is a one-way mail source for on-premises Exchange and Stalwart's Exchange mode. Enter the full
-service URL, including `/EWS/Exchange.asmx`, and choose NTLM (the default) or Basic authentication.
-Autodiscover is not used. For Exchange Online, use Microsoft 365 instead: Microsoft is retiring EWS
-in Exchange Online.
+EWS is a one-way mail source and destination for on-premises Exchange and Stalwart's Exchange mode.
+Enter the full service URL, including `/EWS/Exchange.asmx`, and choose NTLM (the default) or Basic
+authentication. Autodiscover is not used. For Exchange Online, use Microsoft 365 instead: Microsoft
+is retiring EWS in Exchange Online.
 
 For Exchange impersonation, assign the ApplicationImpersonation role to the admin account:
 
@@ -246,8 +246,13 @@ For Stalwart, enable its Exchange singleton with
 `user%admin` Stalwart login mode. Without admin access, use the mailbox address as the username, or
 enter it in **Mailbox address** when the username is not an email address.
 
-EWS is also a one-way source for contacts and calendars; it cannot be an EWS destination. EWS
-enumerates all mail folders, contact folders and calendar folders on each run. Contact photos and
+EWS mail destinations copy the original MIME content into the matching folder and request preservation
+of Seen, Flagged, Answered, Draft and delivery time. Server support for some EWS properties may vary.
+Draft changes after the initial copy, keywords and categories are not synchronized; EWS mail is
+one-way only. EWS mail sources do not currently read categories or Answered state.
+
+EWS is also a one-way source for contacts and calendars. EWS enumerates all mail folders, contact
+folders and calendar folders on each run. Contact photos and
 event file attachments can be disabled in the job options; inline attachments and event attachments
 over 25 MiB are skipped.
 EWS distribution lists are skipped and are not copied as contacts.

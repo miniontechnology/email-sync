@@ -110,3 +110,32 @@ def key_from_jmap(obj: dict) -> str:
         sorted(set(to_addrs)),
         obj.get("subject") or "",
     )
+
+
+def key_from_ews(item) -> str:
+    """Same key as summary_from_headers, computed from an exchangelib Message."""
+    sent_at = getattr(item, "datetime_sent", None)
+    date_ts = None
+    if isinstance(sent_at, dt.datetime):
+        if sent_at.tzinfo is None:
+            sent_at = sent_at.replace(tzinfo=dt.UTC)
+        date_ts = int(sent_at.timestamp())
+
+    def mailbox_address(mailbox):
+        if mailbox is None:
+            return ""
+        if isinstance(mailbox, str):
+            return mailbox
+        return str(getattr(mailbox, "email_address", None) or getattr(mailbox, "mailbox", None) or "")
+
+    def mailbox_addresses(value):
+        mailboxes = value if isinstance(value, (tuple, list)) else [value]
+        return addresses(", ".join(filter(None, (mailbox_address(mailbox) for mailbox in mailboxes))))
+
+    return match_key(
+        getattr(item, "message_id", None),
+        date_ts,
+        mailbox_addresses(getattr(item, "author", None)),
+        mailbox_addresses(getattr(item, "to_recipients", None)),
+        getattr(item, "subject", None) or "",
+    )

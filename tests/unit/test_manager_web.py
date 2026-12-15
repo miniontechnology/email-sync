@@ -709,12 +709,17 @@ def test_web_dashboard_detail_validation_and_secret_redaction(tmp_path):
         assert "downloads on event writes" in form.text
         assert "CardDAV/CalDAV" in form.text
         mail_source = form.text.split('name="mail_source_type"', 1)[1].split("</select>", 1)[0]
+        mail_dest = form.text.split('name="mail_dest_type"', 1)[1].split("</select>", 1)[0]
         assert '<option value="ews"' in mail_source
+        assert '<option value="ews"' in mail_dest
         assert 'name="mail_source_ews_auth"' in form.text
+        assert 'name="mail_dest_ews_auth"' in form.text
         bulk_form = client.get("/jobs/bulk")
         assert bulk_form.status_code == 200
         bulk_mail_source = bulk_form.text.split('name="mail_source_type"', 1)[1].split("</select>", 1)[0]
+        bulk_mail_dest = bulk_form.text.split('name="mail_dest_type"', 1)[1].split("</select>", 1)[0]
         assert '<option value="ews"' in bulk_mail_source
+        assert '<option value="ews"' in bulk_mail_dest
         account_form = client.get("/accounts/new")
         assert account_form.status_code == 200
         assert '<option value="ews"' in account_form.text
@@ -876,6 +881,43 @@ def test_api_test_lists_jmap_dav_destination_collections(tmp_path, monkeypatch):
         )
     assert response.status_code == 200
     assert response.json()["folders"] == [{"source": "Default", "target": "address-book-1"}]
+
+
+def test_api_test_connects_jmap_mail_destination_without_listing_folders(tmp_path, monkeypatch):
+    connected = []
+
+    class FakeJmapDestination:
+        def __init__(self, endpoint, _options):
+            connected.append(endpoint)
+
+        def connect(self):
+            return self
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("emailsync.web.app.make_dest", FakeJmapDestination)
+    settings, store, manager = make_manager(tmp_path)
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        response = client.post(
+            "/api/test",
+            json={
+                "kind": "mail",
+                "side": "dest",
+                "endpoint": {
+                    "type": "jmap",
+                    "url": "https://jmap.example",
+                    "username": "alice",
+                    "token": "jmap-token",
+                },
+            },
+        )
+
+    assert response.status_code == 200
+    assert response.json() == {"ok": True, "detail": "Connection successful.", "folders": []}
+    assert len(connected) == 1
+    assert connected[0].type == "jmap"
 
 
 def test_graph_endpoint_apis_list_source_collections(tmp_path, monkeypatch):
@@ -1398,6 +1440,67 @@ def test_ews_test_connection_and_folder_picker_preserve_manual_basic_auth(tmp_pa
     assert connection.json()["folders"] == [{"source": "INBOX", "target": "INBOX"}]
     assert folders.json()["ok"] is True
     assert folders.json()["rows"][0]["name"] == "INBOX"
+    assert len(tested) == 2
+    assert [endpoint.ews_auth for endpoint in tested] == ["basic", "basic"]
+
+
+def test_ews_destination_test_connection_and_folder_picker_support_basic_auth(tmp_path, monkeypatch):
+    tested = []
+
+    class FakeSource:
+        def __init__(self, _endpoint, _options):
+            pass
+
+        def connect(self):
+            return self
+
+        def folders(self):
+            return [Folder("INBOX")]
+
+        def close(self):
+            pass
+
+    class FakeDestination:
+        def __init__(self, endpoint, _options):
+            assert endpoint.ews_auth == "basic"
+            tested.append(endpoint)
+            self.folders = {"INBOX": Folder("INBOX"), "Work": Folder("Work")}
+
+        def connect(self):
+            return self
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("emailsync.web.app.make_source", FakeSource)
+    monkeypatch.setattr("emailsync.web.app.make_dest", FakeDestination)
+    settings, store, manager = make_manager(tmp_path)
+    source = {"type": "imap", "host": "imap.example.test", "username": "alice"}
+    destination = {
+        "type": "ews",
+        "url": "https://mail.example.test/EWS/Exchange.asmx",
+        "username": "alice@example.test",
+        "password": "password",
+        "ews_auth": "basic",
+    }
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        connection = client.post(
+            "/api/test",
+            json={"kind": "mail", "side": "dest", "endpoint": destination},
+        )
+        folders = client.post(
+            "/api/folders",
+            json={"source": source, "dest": destination},
+        )
+
+    assert connection.json()["ok"] is True
+    assert connection.json()["folders"] == [
+        {"source": "INBOX", "target": "inbox"},
+        {"source": "Work", "target": "Work"},
+    ]
+    assert folders.json()["ok"] is True
+    assert folders.json()["dest_folders"] == ["INBOX", "Work"]
     assert len(tested) == 2
     assert [endpoint.ews_auth for endpoint in tested] == ["basic", "basic"]
 

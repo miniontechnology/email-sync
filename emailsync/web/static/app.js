@@ -157,16 +157,18 @@ document.addEventListener("DOMContentLoaded", () => {
     updateEndpoint(select.name.replace(/_account_id$/, ""));
   });
   const mailSourceType = document.querySelector('[name="mail_source_type"]');
+  const mailDestType = document.querySelector('[name="mail_dest_type"]');
   const twoWayInput = document.querySelector('[name="two_way"]');
   const updateTwoWayAvailability = () => {
-    if (!mailSourceType || !twoWayInput) return;
-    const unsupported = mailSourceType.value === "ews";
+    if (!mailSourceType || !mailDestType || !twoWayInput) return;
+    const unsupported = mailSourceType.value === "ews" || mailDestType.value === "ews";
     if (unsupported) twoWayInput.checked = false;
     twoWayInput.disabled = unsupported;
     const field = twoWayInput.closest(".check-field");
     if (field) field.hidden = unsupported;
   };
   mailSourceType?.addEventListener("change", updateTwoWayAvailability);
+  mailDestType?.addEventListener("change", updateTwoWayAvailability);
   updateTwoWayAvailability();
 
   document.querySelectorAll("[data-import-files]").forEach(block => {
