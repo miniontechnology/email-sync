@@ -264,6 +264,17 @@ def jmap_client():
     return client
 
 
+def test_jmap_sieve_extensions_are_read_from_selected_account_capabilities():
+    client = jmap_client()
+    client.session["accountCapabilities"] = {
+        "sieve-account": {
+            SIEVE: {"sieveExtensions": ["fileinto", "variables", None, 7]},
+        }
+    }
+
+    assert client.sieve_extensions() == ["fileinto", "variables"]
+
+
 def test_jmap_sieve_get_downloads_content_and_uses_sieve_capability(monkeypatch):
     client = jmap_client()
     requests = []
