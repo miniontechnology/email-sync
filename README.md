@@ -391,10 +391,14 @@ that is no longer safe to replace is left alone.
 Sieve scripts are copied between ManageSieve and JMAP as scripts. Inactive scripts are not
 translated to Gmail. Flags are applied in a first pass and folder actions in a second pass so
 matching Gmail filters retain their additive behavior. When the Sieve server advertises
-`variables`, archive actions use a final variable-controlled fileinto; without `variables`,
-archive-only rules are skipped. ManageSieve and JMAP copy scripts and vacation responses, while
-signatures can only be written to existing JMAP identities; unmatched identities are skipped rather
-than created. ManageSieve cannot store signatures.
+`variables`, label and important copies are recorded and the final archive logic files into an
+already-filed mailbox when possible, avoiding a duplicate copy; trash suppresses the archive
+fileinto. Without `variables`, an archived rule with labels uses its first label as the primary
+fileinto and copies any remaining labels, while archive-only rules are skipped. Email Sync's
+generated archive logic is not translated back into rules because Sieve `set` actions remain
+unsupported. ManageSieve and JMAP copy scripts and vacation responses, while signatures can only
+be written to existing JMAP identities; unmatched identities are skipped rather than created.
+ManageSieve cannot store signatures.
 
 Stalwart exposes its generated vacation script as `managed`. When a JMAP source advertises
 VacationResponse support, Email Sync skips that generated script and copies the vacation response

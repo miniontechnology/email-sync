@@ -362,6 +362,12 @@ def test_gmail_filter_translates_through_stalwart_managesieve_and_parses_back():
             },
             "action": {"addLabelIds": ["TRASH"]},
         },
+        {
+            "id": "gmail-filter-3",
+            "name": "Archive without labels",
+            "criteria": {"from": "archive@example.org"},
+            "action": {"removeLabelIds": ["INBOX"]},
+        },
     ]
     labels = [{"id": "Label_1", "name": "Projects", "type": "user"}]
     options = Options(verify=False)
@@ -378,9 +384,11 @@ def test_gmail_filter_translates_through_stalwart_managesieve_and_parses_back():
         parsed_rules, parse_skipped = sieve_scripts_to_rules(
             [SieveScript(script_name, copied["content"], True)]
         )
-        assert parse_skipped == []
         assert parsed_rules
-        for source_rule in source_rules:
+        non_archive_rules = [rule for rule in source_rules if not rule.actions.archive]
+        assert len(non_archive_rules) == 2
+        assert any("set" in reason for _key, _name, reason in parse_skipped)
+        for source_rule in non_archive_rules:
             matching = [rule for rule in parsed_rules if rule.test == source_rule.test]
             assert matching
             parsed_actions = Actions(

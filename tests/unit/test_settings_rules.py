@@ -246,9 +246,15 @@ def test_rules_to_sieve_uses_two_passes_variables_and_special_use_targets():
     assert skipped == []
     assert 'require ["body", "copy", "fileinto", "imap4flags", "mime", "special-use", "variables"];' in script
     assert script.index("addflag") < script.index('fileinto :copy "Projects/One"')
-    assert 'set "email_sync_archive" "true";' in script
+    assert 'fileinto :copy "Projects/One"; set "email_sync_filed" "Projects/One";' in script
+    assert 'set "email_sync_archive" "1";' in script
+    assert 'set "email_sync_trashed" "1";' in script
     assert (
-        'if string :is "${email_sync_archive}" "true" { fileinto :specialuse "\\\\Archive" "Archive"; }'
+        'if string :is "${email_sync_archive}" "1" {\n'
+        '  if string :is "${email_sync_trashed}" "1" { stop; }\n'
+        '  elsif not string :is "${email_sync_filed}" "" { fileinto "${email_sync_filed}"; }\n'
+        '  else { fileinto :specialuse "\\\\Archive" "Archive"; }\n'
+        "}"
         in script
     )
     assert 'fileinto :specialuse "\\\\Trash" "Trash";' in script
@@ -309,7 +315,7 @@ def test_rules_to_sieve_skips_archive_only_without_variables_and_uses_fallback_f
                 "mixed",
                 "mixed",
                 Leaf("from", "b@example.test"),
-                Actions(folders=("Work",), archive=True),
+                Actions(folders=("Work", "Projects"), archive=True),
             ),
             Rule(
                 "roles",
@@ -329,7 +335,8 @@ def test_rules_to_sieve_skips_archive_only_without_variables_and_uses_fallback_f
             "archive-only rule skipped because the Sieve server does not advertise variables",
         )
     ]
-    assert 'fileinto :copy "Work"; fileinto "Archive";' in script
+    assert 'fileinto "Work"; fileinto :copy "Projects";' in script
+    assert 'fileinto "Archive";' not in script
     assert 'fileinto :copy "Trash"; fileinto :copy "Junk";' in script
 
 

@@ -804,7 +804,7 @@ def rules_to_sieve(rules, capabilities, options):
             for folder in actions.folders:
                 action, needed = _folder_action(folder, capabilities, copy=True)
                 if action:
-                    copies.append(action)
+                    copies.append((folder, action))
                     extensions.update(needed)
             important_folder = bool(
                 actions.important and getattr(options, "gmail_important_as_folder", False)
@@ -812,7 +812,7 @@ def rules_to_sieve(rules, capabilities, options):
             if actions.important:
                 if important_folder:
                     action, needed = _folder_action("Important", capabilities, copy=True)
-                    copies.append(action)
+                    copies.append(("Important", action))
                     extensions.update(needed)
                 else:
                     _emit(logger, "info", "Ignoring Gmail IMPORTANT action for Sieve destination.")
@@ -821,9 +821,13 @@ def rules_to_sieve(rules, capabilities, options):
                 trash_action, needed = _folder_action("@trash", capabilities, copy=False)
                 if trash_action:
                     extensions.update(needed)
+                    if variable_archive:
+                        extensions.add("variables")
+            if variable_archive and copies:
+                extensions.add("variables")
             archive_target = str(getattr(options, "archive_target", "@archive") or "@archive")
             archive_action = None
-            if actions.archive:
+            if actions.archive and (variable_archive or (not copies and not trash_action)):
                 archive_action, needed = _folder_action(archive_target, capabilities, copy=False)
                 if archive_action is None:
                     raise RuleTranslationError(f"unsupported Sieve archive target {archive_target!r}")
@@ -870,13 +874,21 @@ def rules_to_sieve(rules, capabilities, options):
         flags = ", ".join(_sieve_quote(flag) for flag in item["flags"])
         lines.append(f"if {item['test']} {{ addflag [{flags}]; }}")
     for item in translated:
-        actions = list(item["copies"])
+        actions = []
+        for index, (folder, copy_action) in enumerate(item["copies"]):
+            if item["archive"] and not variable_archive and index == 0:
+                copy_action = copy_action.replace("fileinto :copy ", "fileinto ", 1)
+            actions.append(copy_action)
+            if variable_archive and not folder.startswith("@"):
+                actions.append(f'set "email_sync_filed" {_sieve_quote(folder)};')
         if item["trash"]:
             actions.append(item["trash"])
+            if variable_archive:
+                actions.append('set "email_sync_trashed" "1";')
         if item["archive"]:
             if variable_archive:
-                actions.append('set "email_sync_archive" "true";')
-            else:
+                actions.append('set "email_sync_archive" "1";')
+            elif not item["copies"] and not item["trash"]:
                 actions.append(item["archive_action"])
         if actions:
             lines.append(f"if {item['test']} {{ {' '.join(actions)} }}")
@@ -884,7 +896,15 @@ def rules_to_sieve(rules, capabilities, options):
         archive_target = str(getattr(options, "archive_target", "@archive") or "@archive")
         archive_action, _needed = _folder_action(archive_target, capabilities, copy=False)
         if archive_action:
-            lines.append('if string :is "${email_sync_archive}" "true" { ' + archive_action + " }")
+            lines.extend(
+                (
+                    'if string :is "${email_sync_archive}" "1" {',
+                    '  if string :is "${email_sync_trashed}" "1" { stop; }',
+                    '  elsif not string :is "${email_sync_filed}" "" { fileinto "${email_sync_filed}"; }',
+                    f"  else {{ {archive_action} }}",
+                    "}",
+                )
+            )
     return "\n".join(lines) + "\n", skipped
 
 
