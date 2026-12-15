@@ -1,5 +1,6 @@
 import smtplib
 import time
+from copy import deepcopy
 from email.message import EmailMessage
 from uuid import uuid4
 
@@ -218,13 +219,25 @@ def _settings_job(tmp_path, name, source, destination, options):
         options,
     )
     store = db.Store(tmp_path / "settings.db")
+    if source.type == "graph_settings":
+        source.account_id = store.create_account(
+            "Microsoft Graph test source",
+            {"type": "microsoft", "auth_method": "oauth"},
+            None,
+        )
     public, _secrets = config.split()
     job_id = store.create_job(name, public, None)
     return store, job_id, config
 
 
-def _run_settings(store, job_id, config):
-    return SettingsMigration(store, job_id, config, RunControl()).run()
+def _run_settings(store, job_id, config, source_factory=None):
+    return SettingsMigration(
+        store,
+        job_id,
+        config,
+        RunControl(),
+        source_factory=source_factory,
+    ).run()
 
 
 def _settings_task(store, job_id):
@@ -630,3 +643,222 @@ def test_gmail_filter_script_delivers_messages_to_stalwart_mailboxes():
         if cleanup_subjects or created_folders:
             _cleanup_delivery_messages(cleanup_subjects, created_folders)
         _cleanup_new_scripts(destination_jmap, before, {script_name})
+
+
+def test_graph_rules_translate_to_active_sieve_and_deliver_to_stalwart(tmp_path):
+    marker = uuid4().hex
+    destination_jmap = _jmap_endpoint(STALWART_BOB, STALWART_BOB_PASSWORD)
+    destination_sieve = _managesieve_endpoint(STALWART_BOB, STALWART_BOB_PASSWORD)
+    before = _sieve_snapshot(destination_jmap)
+    move_folder = f"Email Sync {marker} Move"
+    copy_folder = f"Email Sync {marker} Copy"
+    move_copy_folder = f"Email Sync {marker} Move Copy"
+    copy_too_folder = f"Email Sync {marker} Copy Too"
+    suppressed_folder = f"Email Sync {marker} Suppressed"
+    created_folders = []
+    cleanup_subjects = []
+
+    subject_by_case = {
+        case: f"Email Sync Graph {marker} {uuid4().hex}"
+        for case in ("stop", "move", "copy", "copy-and-move", "trash", "read", "no-match")
+    }
+    rules = [
+        {
+            "id": "stop-rule",
+            "sequence": 1,
+            "displayName": "Stop",
+            "isEnabled": True,
+            "conditions": {"subjectContains": [subject_by_case["stop"]]},
+            "actions": {"markAsRead": True, "stopProcessingRules": True},
+        },
+        {
+            "id": "after-stop-rule",
+            "sequence": 2,
+            "displayName": "After stop",
+            "isEnabled": True,
+            "conditions": {"subjectContains": [subject_by_case["stop"]]},
+            "actions": {"moveToFolder": "suppressed-id"},
+        },
+        {
+            "id": "move-rule",
+            "sequence": 3,
+            "displayName": "Move",
+            "isEnabled": True,
+            "conditions": {"subjectContains": [subject_by_case["move"]]},
+            "actions": {"moveToFolder": "move-id"},
+        },
+        {
+            "id": "copy-rule",
+            "sequence": 4,
+            "displayName": "Copy",
+            "isEnabled": True,
+            "conditions": {"subjectContains": [subject_by_case["copy"]]},
+            "actions": {"copyToFolder": "copy-id"},
+        },
+        {
+            "id": "copy-move-rule",
+            "sequence": 5,
+            "displayName": "Copy and move",
+            "isEnabled": True,
+            "conditions": {"subjectContains": [subject_by_case["copy-and-move"]]},
+            "actions": {
+                "moveToFolder": "move-copy-id",
+                "copyToFolder": "copy-too-id",
+            },
+        },
+        {
+            "id": "trash-rule",
+            "sequence": 6,
+            "displayName": "Trash",
+            "isEnabled": True,
+            "conditions": {"subjectContains": [subject_by_case["trash"]]},
+            "actions": {"delete": True},
+        },
+        {
+            "id": "read-rule",
+            "sequence": 7,
+            "displayName": "Read",
+            "isEnabled": True,
+            "conditions": {"subjectContains": [subject_by_case["read"]]},
+            "actions": {"markAsRead": True},
+        },
+    ]
+    ids_to_paths = {
+        "move-id": move_folder,
+        "copy-id": copy_folder,
+        "move-copy-id": move_copy_folder,
+        "copy-too-id": copy_too_folder,
+        "suppressed-id": suppressed_folder,
+    }
+
+    class FakeGraphSettingsSource:
+        def connect(self):
+            return self
+
+        def rules(self):
+            return deepcopy(rules)
+
+        def folders(self):
+            return ids_to_paths, {path.casefold(): folder_id for folder_id, path in ids_to_paths.items()}
+
+        def automatic_replies(self):
+            return {
+                "status": "disabled",
+                "externalAudience": "all",
+                "internalReplyMessage": "",
+                "externalReplyMessage": "",
+            }
+
+        def close(self):
+            return None
+
+    source = Endpoint("graph_settings")
+    store, job_id, config = _settings_job(
+        tmp_path,
+        "Graph settings to ManageSieve",
+        source,
+        destination_sieve,
+        Options(verify=False, settings_vacation=False, settings_signatures=False),
+    )
+
+    try:
+        _disable_active_script(destination_jmap, before)
+        client = JmapClient(destination_jmap).connect(MAIL)
+        try:
+            mailboxes = client.mailboxes()
+        finally:
+            client.close()
+        archive = next((box for box in mailboxes if box.get("role") == "archive"), None)
+        trash = next((box for box in mailboxes if box.get("role") == "trash"), None)
+        archive_name = archive["name"] if archive else "Archive"
+        trash_name = trash["name"] if trash else "Trash"
+
+        imap = _bob_imap()
+        try:
+            existing_folders = _imap_folder_names(imap)
+            for folder in (
+                move_folder,
+                copy_folder,
+                move_copy_folder,
+                copy_too_folder,
+                suppressed_folder,
+                archive_name,
+                trash_name,
+            ):
+                if folder not in existing_folders:
+                    imap.create_folder(folder)
+                    created_folders.append(folder)
+                    existing_folders.add(folder)
+        finally:
+            imap.logout()
+
+        result = _run_settings(
+            store,
+            job_id,
+            config,
+            source_factory=lambda _endpoint, _kind: FakeGraphSettingsSource(),
+        )
+        assert result.status in ("completed", "completed_with_errors"), (
+            result.error,
+            store.get_events(job_id),
+        )
+        copied_scripts = _sieve_snapshot(destination_jmap)
+        before_names = {script["name"] for script in before}
+        copied = next(
+            script
+            for script in copied_scripts
+            if script["name"] not in before_names and marker in script["content"]
+        )
+        assert copied["isActive"] is True
+
+        expected = {
+            "stop": ({"INBOX"}, {"\\Seen"}),
+            "move": ({move_folder}, set()),
+            "copy": ({copy_folder, "INBOX"}, set()),
+            "copy-and-move": ({move_copy_folder, copy_too_folder}, set()),
+            "trash": ({trash_name}, set()),
+            "read": ({"INBOX"}, {"\\Seen"}),
+            "no-match": ({"INBOX"}, set()),
+        }
+        with smtplib.SMTP_SSL(
+            "127.0.0.1",
+            10465,
+            timeout=15,
+            context=ssl_context(True),
+        ) as smtp:
+            smtp.ehlo()
+            smtp.login(STALWART_ALICE, STALWART_ALICE_PASSWORD)
+            for case, subject in subject_by_case.items():
+                cleanup_subjects.append(subject)
+                message = EmailMessage()
+                message["From"] = STALWART_ALICE
+                message["To"] = STALWART_BOB
+                message["Subject"] = subject
+                message["Message-ID"] = f"<email-sync-graph-delivery-{marker}-{case}@example.org>"
+                message["X-Email-Sync-Delivery-Test"] = marker
+                message.set_content(f"Graph rules delivery test: {case}")
+                smtp.send_message(message)
+
+        imap = _bob_imap()
+        try:
+            folders = _imap_folder_names(imap)
+            for case, subject in subject_by_case.items():
+                expected_folders, expected_flags = expected[case]
+                deadline = time.monotonic() + 15
+                placements = set()
+                flags = set()
+                while time.monotonic() < deadline:
+                    placements, flags = _delivery_message_state(imap, folders, subject)
+                    if placements:
+                        break
+                    time.sleep(0.2)
+                assert placements == expected_folders, (
+                    f"{case} landed in {placements!r}; expected {expected_folders!r}"
+                )
+                assert expected_flags <= flags, f"{case} flags were {flags!r}"
+        finally:
+            imap.logout()
+    finally:
+        if cleanup_subjects or created_folders:
+            _cleanup_delivery_messages(cleanup_subjects, created_folders)
+        _cleanup_new_scripts(destination_jmap, before)

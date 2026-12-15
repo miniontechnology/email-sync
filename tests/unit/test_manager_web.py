@@ -320,6 +320,81 @@ def test_gmail_settings_endpoint_is_preserved_by_edit_form(tmp_path):
     assert saved.endpoints["settings"]["source"].insecure_tls is False
 
 
+def test_graph_settings_endpoint_is_preserved_by_edit_form(tmp_path):
+    settings, store, manager = make_manager(tmp_path)
+    microsoft_id = store.create_account(
+        "Microsoft account",
+        {
+            "type": "microsoft",
+            "auth_method": "oauth",
+            "issuer_url": "https://login.microsoftonline.com/common/v2.0",
+            "client_id": "test-client",
+            "scopes": "openid email offline_access",
+        },
+        manager.secretbox.encrypt({"token": "saved-token"}),
+    )
+    google_id = store.create_account(
+        "Google account",
+        {
+            "type": "google",
+            "auth_method": "oauth",
+            "issuer_url": "https://accounts.google.com",
+            "scopes": "openid email",
+        },
+        manager.secretbox.encrypt({"token": "google-token"}),
+    )
+    job_id = manager.create_job(
+        JobConfig(
+            "Microsoft settings",
+            {
+                "settings": {
+                    "source": Endpoint("graph_settings", account_id=microsoft_id),
+                    "dest": Endpoint("graph_settings", account_id=microsoft_id),
+                }
+            },
+            Options(),
+        )
+    )
+    store.update_job(job_id, status="completed")
+    form = {
+        "name": "Microsoft settings",
+        "settings_source_type": "graph_settings",
+        "settings_source_account_id": str(microsoft_id),
+        "settings_source_host": "ignored.example.test",
+        "settings_source_port": "14190",
+        "settings_source_username": "ignored-user",
+        "settings_source_password": "ignored-password",
+        "settings_source_url": "https://ignored.example.test",
+        "settings_dest_type": "graph_settings",
+        "settings_dest_account_id": str(microsoft_id),
+        "settings_options_present": "1",
+        "settings_filters": "on",
+        "settings_vacation": "on",
+        "settings_signatures": "on",
+    }
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        edit_page = client.get(f"/jobs/{job_id}/edit")
+        response = client.post(f"/jobs/{job_id}/edit", data=form, follow_redirects=False)
+
+    assert '<option value="graph_settings" selected>' in edit_page.text
+    source_picker = edit_page.text.split('name="settings_source_account_id"', 1)[1].split("</select>", 1)[0]
+    assert f'value="{microsoft_id}"' in source_picker
+    assert f'value="{google_id}"' not in source_picker
+    assert "Select a saved Microsoft account" in source_picker
+    assert response.status_code == 303
+    saved = manager._load_config(store.get_job(job_id), resolve=False)
+    source = saved.endpoints["settings"]["source"]
+    assert source.type == "graph_settings"
+    assert source.account_id == microsoft_id
+    assert source.act_as == ""
+    assert source.host == ""
+    assert source.port == 0
+    assert source.username == ""
+    assert source.password == ""
+    assert source.url == ""
+
+
 def test_bulk_settings_endpoints_apply_mailbox_substitution(tmp_path):
     settings, store, manager = make_manager(tmp_path)
     manager._schedule_once = lambda: None
@@ -413,6 +488,91 @@ def test_bulk_gmail_settings_endpoints_apply_workspace_mailbox_substitution(tmp_
     assert destination.account_id == account_id
     assert destination.act_as == "bob@example.test"
     assert config.options.dry_run is True
+
+
+def test_bulk_graph_settings_endpoints_use_mailboxes_for_app_only_accounts(tmp_path):
+    settings, store, manager = make_manager(tmp_path)
+    manager._schedule_once = lambda: None
+    account_id = store.create_account(
+        "Microsoft app",
+        {
+            "type": "microsoft_app",
+            "auth_method": "client_credentials",
+            "admin_mode": "microsoft",
+            "tenant": "tenant-id",
+            "app_client_id": "app-id",
+            "scopes": "https://graph.microsoft.com/.default",
+        },
+        manager.secretbox.encrypt({"app_client_secret": "test-secret"}),
+    )
+    form = {
+        "name": "Microsoft settings",
+        "users": "alice@example.test -> bob@example.test",
+        "settings_source_type": "graph_settings",
+        "settings_source_account_id": str(account_id),
+        "settings_dest_type": "graph_settings",
+        "settings_dest_account_id": str(account_id),
+        "settings_options_present": "1",
+        "settings_filters": "on",
+        "settings_vacation": "on",
+        "settings_signatures": "on",
+    }
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        preview = client.post("/jobs/bulk", data=form)
+        created = client.post("/jobs/bulk", data={**form, "confirm": "1"}, follow_redirects=False)
+
+    assert preview.status_code == 200
+    assert created.status_code == 303
+    batch = created.headers["location"].rsplit("/", 1)[1]
+    [job] = [job for job in store.list_jobs() if job["config"]["options"]["bulk_batch"] == batch]
+    config = JobConfig.from_dict(job["config"])
+    source = config.endpoints["settings"]["source"]
+    destination = config.endpoints["settings"]["dest"]
+    assert source.type == "graph_settings"
+    assert source.account_id == account_id
+    assert source.act_as == "alice@example.test"
+    assert destination.type == "graph_settings"
+    assert destination.account_id == account_id
+    assert destination.act_as == "bob@example.test"
+
+
+def test_bulk_graph_settings_rejects_delegated_accounts(tmp_path):
+    settings, store, manager = make_manager(tmp_path)
+    manager._schedule_once = lambda: None
+    account_id = store.create_account(
+        "Microsoft",
+        {
+            "type": "microsoft",
+            "auth_method": "oauth",
+            "issuer_url": "https://login.microsoftonline.com/common/v2.0",
+            "client_id": "test-client",
+            "scopes": "openid email offline_access",
+        },
+        manager.secretbox.encrypt({"token": "saved-token"}),
+    )
+    form = {
+        "name": "Microsoft settings",
+        "users": "alice@example.test -> bob@example.test",
+        "settings_source_type": "graph_settings",
+        "settings_source_account_id": str(account_id),
+        "settings_dest_type": "graph_settings",
+        "settings_dest_account_id": str(account_id),
+        "settings_options_present": "1",
+        "settings_filters": "on",
+        "settings_vacation": "on",
+        "settings_signatures": "on",
+    }
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        response = client.post("/jobs/bulk", data=form)
+
+    assert response.status_code == 422
+    assert (
+        "Bulk create: Microsoft 365 settings need an app-only account "
+        "(each row is a different mailbox)." in response.text
+    )
+    assert store.list_jobs() == []
 
 
 def test_two_way_option_validation_and_edit_values(tmp_path):
@@ -1317,6 +1477,65 @@ def test_api_test_gmail_settings_requires_saved_account(tmp_path):
     assert response.json()["detail"] == (
         "Gmail settings require a saved Google OAuth or Google Workspace service-account account."
     )
+
+
+def test_api_test_graph_settings_reports_rule_count(tmp_path, monkeypatch):
+    calls = []
+
+    class FakeGraphSettingsClient:
+        def __init__(self, endpoint):
+            self.endpoint = endpoint
+
+        def connect(self):
+            calls.append(("connect", self.endpoint.account_id))
+
+        def rules(self):
+            calls.append(("rules",))
+            return [{}, {}]
+
+        def close(self):
+            calls.append(("close",))
+
+    monkeypatch.setattr("emailsync.web.app.GraphSettingsClient", FakeGraphSettingsClient)
+    monkeypatch.setattr(
+        "emailsync.web.app.resolve_endpoint",
+        lambda endpoint, *_args, **_kwargs: endpoint,
+    )
+    settings, store, manager = make_manager(tmp_path)
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        response = client.post(
+            "/api/test",
+            json={
+                "kind": "settings",
+                "side": "source",
+                "endpoint": {"type": "graph_settings", "account_id": 42},
+            },
+        )
+
+    assert response.json() == {
+        "ok": True,
+        "detail": "Connection successful; found 2 Microsoft 365 inbox rule(s).",
+        "folders": [],
+    }
+    assert calls == [("connect", 42), ("rules",), ("close",)]
+
+
+def test_api_test_graph_settings_requires_saved_account(tmp_path):
+    settings, store, manager = make_manager(tmp_path)
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        response = client.post(
+            "/api/test",
+            json={
+                "kind": "settings",
+                "side": "source",
+                "endpoint": {"type": "graph_settings"},
+            },
+        )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Microsoft 365 settings require a saved Microsoft account."
 
 
 def test_api_test_lists_jmap_dav_destination_collections(tmp_path, monkeypatch):

@@ -12,6 +12,7 @@ from emailsync.settings.rules import (
     Not,
     Rule,
     RuleTranslationError,
+    expand_stop,
     gmail_filters_to_rules,
     parse_gmail_query,
     rule_to_gmail_filter,
@@ -64,6 +65,25 @@ def test_sieve_recipient_headers_preserve_cc_only(expression, field):
 
     assert skipped == []
     assert rules[0].test == Leaf(field, "bob@example.test")
+
+
+def test_sieve_exact_addresses_render_with_address_is_and_round_trip():
+    test = All(
+        (
+            Leaf("from", "alice@example.test", exact=True),
+            Leaf("to", "bob@example.test", exact=True),
+        )
+    )
+    rule = Rule("addresses", "addresses", test, Actions(mark_read=True))
+
+    rendered, skipped = rules_to_sieve([rule], {"imap4flags"}, Options())
+    parsed, parse_skipped = sieve_scripts_to_rules([SieveScript("addresses", rendered, True)])
+
+    assert skipped == []
+    assert parse_skipped == []
+    assert 'address :is "from" "alice@example.test"' in rendered
+    assert 'address :is ["to", "cc"] "bob@example.test"' in rendered
+    assert parsed[0].test == test
 
 
 @pytest.mark.parametrize(
@@ -356,7 +376,7 @@ def test_rules_to_sieve_skips_archive_only_without_variables_and_uses_fallback_f
     assert 'fileinto :copy "Trash"; fileinto :copy "Junk";' in script
 
 
-def test_sieve_active_script_tests_and_actions_translate_and_stop_warns_once(caplog):
+def test_sieve_active_script_tests_and_actions_preserve_stop_for_expansion(caplog):
     script = SieveScript(
         "filters",
         'require ["fileinto", "copy", "imap4flags", "body"]; '
@@ -386,10 +406,41 @@ def test_sieve_active_script_tests_and_actions_translate_and_stop_warns_once(cap
             Leaf("size_over", 2048),
         )
     )
-    assert rules[0].actions == Actions(folders=("Projects/Team",), mark_read=True, star=True)
-    assert rules[1].actions.trash is True
+    assert rules[0].actions == Actions(
+        folders=("Projects/Team",),
+        mark_read=True,
+        star=True,
+        stop=True,
+    )
+    assert rules[1].actions.trash is False
+    assert rules[1].actions.stop is True
     assert rules[1].test == Any((Not(Leaf("subject", "spam")), Leaf("body", "later")))
-    assert caplog.text.count("Sieve stop is ignored") == 1
+    expanded, expansion_skipped = expand_stop(rules, skipped)
+    assert expansion_skipped == []
+    assert expanded[0].actions.stop is False
+    assert expanded[1].test == All(
+        (
+            Any((Not(Leaf("subject", "spam")), Leaf("body", "later"))),
+            Not(rules[0].test),
+        )
+    )
+    assert "Sieve stop is ignored" not in caplog.text
+
+
+def test_sieve_stop_terminates_action_processing():
+    rules, skipped = sieve_scripts_to_rules(
+        [
+            SieveScript(
+                "stop",
+                'if header :contains "subject" "x" { stop; discard; }',
+                True,
+            )
+        ]
+    )
+
+    assert skipped == []
+    assert rules[0].actions.stop is True
+    assert rules[0].actions.trash is False
 
 
 def test_sieve_translation_reports_inactive_managed_and_unsupported_rules():
@@ -478,6 +529,44 @@ def test_sieve_else_chain_and_top_level_actions_are_reported_as_skipped():
         "filters #1",
         "elsif/else chains are not supported",
     )
+
+
+@pytest.mark.parametrize(
+    ("content", "reason"),
+    [
+        (
+            'if header :contains "subject" "branch" { keep; } else { stop; } '
+            'if header :contains "subject" "later" { keep; }',
+            "elsif/else chains are not supported",
+        ),
+        (
+            'if header :contains "subject" "outer" { '
+            'if header :contains "subject" "inner" { stop; } } '
+            'if header :contains "subject" "later" { keep; }',
+            "nested if statements are not supported",
+        ),
+    ],
+)
+def test_sieve_stops_in_unsupported_branches_make_later_rules_untranslatable(content, reason):
+    rules, skipped = sieve_scripts_to_rules([SieveScript("branches", content, True)])
+
+    stop_skipped = next(item for item in skipped if getattr(item, "stop", False))
+    assert stop_skipped[2] == reason
+    assert stop_skipped.stop is True
+    assert stop_skipped.test_known is False
+
+    expanded, expansion_skipped = expand_stop(rules, skipped)
+    assert expanded == []
+    assert expansion_skipped[0][2] == "follows a stop rule that could not be translated"
+
+
+def test_rule_writers_reject_unexpanded_stop_actions():
+    rule = Rule("stop", "stop", Leaf("subject", "stop"), Actions(stop=True))
+
+    with pytest.raises(AssertionError, match="expand_stop"):
+        rules_to_sieve([rule], set(), Options(verify=False))
+    with pytest.raises(AssertionError, match="expand_stop"):
+        rule_to_gmail_filter(rule, [], Options(verify=False))
 
 
 @pytest.mark.parametrize(

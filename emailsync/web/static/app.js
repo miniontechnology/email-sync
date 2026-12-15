@@ -144,17 +144,25 @@ document.addEventListener("DOMContentLoaded", () => {
       if (manualOption) {
         manualOption.textContent = type === "gmail_api"
           ? "Select a saved Google account"
-          : "Manual connection details";
+          : type === "graph_settings"
+            ? "Select a saved Microsoft account"
+            : "Manual connection details";
       }
       for (const option of account.options) {
         if (!option.value) continue;
-        option.hidden = type === "gmail_api"
-          && !["google", "google_workspace"].includes(option.dataset.accountType);
+        option.hidden = (
+          type === "gmail_api"
+          && !["google", "google_workspace"].includes(option.dataset.accountType)
+        ) || (
+          type === "graph_settings"
+          && !["microsoft", "microsoft_app"].includes(option.dataset.accountType)
+        );
       }
       if (account.selectedOptions[0]?.hidden) account.value = "";
     }
     const saved = account?.value;
-    fields.hidden = type === "gmail_api" || (Boolean(saved) && !settingsEndpoint);
+    const settingsAccount = settingsEndpoint && ["gmail_api", "graph_settings"].includes(type);
+    fields.hidden = settingsAccount || (Boolean(saved) && !settingsEndpoint);
     fields.querySelector(".imap-fields").hidden = !["imap", "gmail", "managesieve"].includes(type);
     fields.querySelector(".url-fields").hidden = !["jmap", "carddav", "caldav", "ews"].includes(type);
     const ewsAuth = fields.querySelector("[data-ews-auth]");
@@ -171,13 +179,17 @@ document.addEventListener("DOMContentLoaded", () => {
     if (actAsField) {
       const delegatedMicrosoft = supportsActAs && !adminMode && accountType === "microsoft";
       const ewsMailbox = type === "ews" && (!saved || (accountType === "ews" && !adminMode));
+      const graphSettingsDelegated = type === "graph_settings" && accountType === "microsoft";
       const label = actAsField.querySelector("span");
       const input = actAsField.querySelector("input");
-      actAsField.hidden = ((!saved || !supportsActAs) && !ewsMailbox)
+      actAsField.hidden = graphSettingsDelegated || ((!saved || !supportsActAs) && !ewsMailbox)
         || fields.closest("form")?.dataset.bulk === "true";
+      input.required = type === "graph_settings" && accountType === "microsoft_app";
       label.textContent = ewsMailbox
         ? "Mailbox address (optional)"
-        : delegatedMicrosoft ? "Shared mailbox (optional)" : "Act as mailbox";
+        : type === "graph_settings" && accountType === "microsoft_app"
+          ? "Mailbox address (required)"
+          : delegatedMicrosoft ? "Shared mailbox (optional)" : "Act as mailbox";
       input.placeholder = "user@example.com";
       if (actAsField.hidden) input.value = "";
     }
@@ -331,25 +343,31 @@ document.addEventListener("DOMContentLoaded", () => {
   const endpointFromForm = (form, prefix) => {
     const type = value(`${prefix}_type`);
     if (!type || type === "none") return null;
-    const gmailSettings = prefix.startsWith("settings_") && type === "gmail_api";
+    const settingsAccount = prefix.startsWith("settings_") && ["gmail_api", "graph_settings"].includes(type);
+    const account = form.querySelector(`[name="${prefix}_account_id"]`);
+    const accountType = account?.selectedOptions[0]?.dataset.accountType || "";
     let actAs = value(`${prefix}_act_as`);
-    if (form.dataset.bulk === "true" && !actAs.trim()) {
+    if (
+      form.dataset.bulk === "true"
+      && !actAs.trim()
+      && !(type === "graph_settings" && accountType === "microsoft")
+    ) {
       const mailboxes = bulkUserMailboxes(form);
       actAs = prefix.endsWith("_source") ? mailboxes.source : mailboxes.dest;
     }
-    return {type, host: gmailSettings ? "" : value(`${prefix}_host`),
+    return {type, host: settingsAccount ? "" : value(`${prefix}_host`),
       account_id: Number(value(`${prefix}_account_id`) || 0) || null,
-      port: gmailSettings ? 0 : Number(value(`${prefix}_port`) || 0),
-      security: gmailSettings
+      port: settingsAccount ? 0 : Number(value(`${prefix}_port`) || 0),
+      security: settingsAccount
         ? "ssl"
         : value(`${prefix}_security`) || (type === "managesieve" ? "starttls" : "ssl"),
-      username: gmailSettings ? "" : value(`${prefix}_username`),
-      password: gmailSettings ? "" : value(`${prefix}_password`),
+      username: settingsAccount ? "" : value(`${prefix}_username`),
+      password: settingsAccount ? "" : value(`${prefix}_password`),
       act_as: actAs,
-      token: gmailSettings ? "" : value(`${prefix}_token`),
-      url: gmailSettings ? "" : value(`${prefix}_url`),
+      token: settingsAccount ? "" : value(`${prefix}_token`),
+      url: settingsAccount ? "" : value(`${prefix}_url`),
       ews_auth: value(`${prefix}_ews_auth`),
-      insecure_tls: !gmailSettings
+      insecure_tls: !settingsAccount
         && Boolean(form.querySelector(`[name="${prefix}_insecure_tls"]`)?.checked),
       files: [...form.querySelectorAll(`[name="${prefix}_import_files"]:checked`)].map(input => input.value)};
   };

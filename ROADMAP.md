@@ -30,7 +30,8 @@ Roughly in priority order; open an issue/PR to reprioritise.
 - Exchange ActiveSync not planned (built for phones; not faster than IMAP or Graph).
 - Sieve filters, JMAP vacation responses, and signatures — done for ManageSieve/JMAP endpoints.
 - Gmail account settings and cross-format filter translation — done.
-- Microsoft 365 and EWS account settings — pending.
+- Microsoft 365 Graph account settings — done.
+- Exchange EWS account settings — pending.
 
 ## Sync behaviour
 - **Two-way sync** — done.

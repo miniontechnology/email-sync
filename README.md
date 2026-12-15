@@ -375,14 +375,14 @@ only the batch jobs that completed successfully without errors.
 
 ## Account settings
 
-Account settings migrations support Gmail API, ManageSieve, and JMAP endpoints. Gmail filters copy
-directly between Gmail accounts; between Gmail and Sieve, supported filters are translated rather
-than copied verbatim. Gmail criteria include `from`, `to` (which also matches Cc), `cc`-only,
-`subject`, `list`, body phrases, attachment and size tests, quoted phrases, negation, and OR groups.
-Sieve translation supports `header`/`address` contains tests (and exact address tests), `list-id`,
-body contains, size, `allof`, `anyof`, and `not`. Unsupported criteria and actions are reported and
-skipped as whole rules; forwarding is never copied. Only active Sieve scripts are translated to
-Gmail filters.
+Account settings migrations support Gmail API, Microsoft 365 (Graph), ManageSieve, and JMAP
+endpoints. Gmail filters copy directly between Gmail accounts; between Gmail, Sieve, and Microsoft
+365, supported filters are translated rather than copied verbatim. Gmail criteria include `from`,
+`to` (which also matches Cc), `cc`-only, `subject`, `list`, body phrases, attachment and size tests,
+quoted phrases, negation, and OR groups. Sieve translation supports `header`/`address` contains
+tests (and exact address tests), `list-id`, body contains, size, `allof`, `anyof`, and `not`.
+Unsupported criteria and actions are reported and skipped as whole rules; forwarding is never
+copied. Only active Sieve scripts are translated to Gmail filters.
 
 Gmail filters are immutable: when a filter owned by this job changes, Email Sync creates its
 replacement before deleting the old copy. It only replaces a prior copy that still matches the
@@ -399,7 +399,7 @@ fileinto and copies any remaining labels, while archive-only rules are skipped. 
 generated archive logic is not translated back into rules because Sieve `set` actions remain
 unsupported. ManageSieve and JMAP copy scripts and vacation responses, while signatures can only
 be written to existing JMAP identities; unmatched identities are skipped rather than created.
-ManageSieve cannot store signatures.
+ManageSieve cannot store signatures, and Microsoft 365 has no signatures API.
 
 Stalwart exposes its generated vacation script as `managed`. When a JMAP source advertises
 VacationResponse support, Email Sync skips that generated script and copies the vacation response
@@ -421,7 +421,27 @@ service accounts need the `gmail.settings.basic` and `gmail.labels` domain-wide 
 
 On a destination with one active Sieve script, the generated filters script and vacation reply
 cannot both be active. Email Sync never lets a vacation displace an active filter: it skips the
-vacation with a warning. Microsoft 365 and EWS account settings are not supported yet.
+vacation with a warning.
+
+Microsoft 365 (Graph) settings translate the supported subset of Outlook rules: sender, recipient,
+subject and body text, body-or-subject text, attachments, and size ranges, plus folder move/copy,
+archive, delete, mark-read, and stop actions. A single supported exception predicate is translated
+as a negated test; rules with unsupported predicates, multiple exceptions, or unsupported actions
+are skipped as a whole. Outlook size ranges are in KB and their minimum and maximum bounds are
+inclusive; Email Sync converts the supported bounds to bytes. Forwarding is never copied.
+Graph-to-Graph migrations copy rules directly, preserving Graph predicates, exceptions, categories,
+and enabled state while skipping read-only and forwarding rules. Stop processing is preserved
+natively for Graph destinations; for Gmail and Sieve destinations, Email Sync constrains later
+translated rules so earlier stop matches are excluded. An unconditional stop makes later rules
+unreachable.
+
+Graph automatic replies preserve the internal and external HTML messages and audience on
+Graph-to-Graph migrations. Other sources map their reply body and schedule to Graph; contacts-only
+restrictions cannot be represented safely and are skipped when translating to Graph. Microsoft
+OAuth accounts must sign in again on the account page to grant `MailboxSettings.ReadWrite` and
+`Mail.ReadWrite`. App-only accounts need both application permissions and admin consent.
+Delegated access can only reach the signed-in mailbox because Graph has no delegated permission
+for another mailbox's settings; use an app-only account with Act as for shared mailboxes.
 
 ## Resume and duplicate handling
 

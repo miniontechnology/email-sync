@@ -121,10 +121,12 @@ def test_microsoft_app_endpoint_and_scope_configuration():
     assert MICROSOFT_APP_ENDPOINTS == {
         "imap": {"host": "outlook.office365.com", "port": 993, "security": "ssl"},
         "graph": {"url": "https://graph.microsoft.com/v1.0"},
+        "graph_settings": {"url": "https://graph.microsoft.com/v1.0"},
     }
     assert MICROSOFT_APP_SCOPES == {
         "imap": "https://outlook.office365.com/.default",
         "graph": "https://graph.microsoft.com/.default",
+        "graph_settings": "https://graph.microsoft.com/.default",
     }
 
 
@@ -391,7 +393,7 @@ def test_app_token_error_redacts_client_secret_from_error_description(tmp_path):
     assert CLIENT_SECRET not in str(error.value)
 
 
-@pytest.mark.parametrize("endpoint_type", ("imap", "graph"))
+@pytest.mark.parametrize("endpoint_type", ("imap", "graph", "graph_settings"))
 def test_microsoft_app_endpoint_resolution_targets_mailbox_and_scope(tmp_path, endpoint_type):
     _settings, store, secretbox = _system(tmp_path)
     account_id = _create_app_account(store, secretbox)
@@ -415,7 +417,7 @@ def test_microsoft_app_endpoint_resolution_targets_mailbox_and_scope(tmp_path, e
             }
         },
         manager,
-        write=endpoint_type == "graph",
+        write=endpoint_type in ("graph", "graph_settings"),
     )
 
     assert endpoint.username == "alice@example.com"

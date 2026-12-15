@@ -43,7 +43,9 @@ PROVIDER_PRESETS = {
             "https://graph.microsoft.com/Contacts.ReadWrite "
             "https://graph.microsoft.com/Calendars.ReadWrite "
             "https://graph.microsoft.com/Contacts.ReadWrite.Shared "
-            "https://graph.microsoft.com/Calendars.ReadWrite.Shared"
+            "https://graph.microsoft.com/Calendars.ReadWrite.Shared "
+            "https://graph.microsoft.com/MailboxSettings.ReadWrite "
+            "https://graph.microsoft.com/Mail.ReadWrite"
         ),
         "token_scopes": {
             "imap": "https://outlook.office.com/IMAP.AccessAsUser.All offline_access",
@@ -63,6 +65,10 @@ PROVIDER_PRESETS = {
                 "https://graph.microsoft.com/Contacts.ReadWrite.Shared "
                 "https://graph.microsoft.com/Calendars.ReadWrite.Shared offline_access"
             ),
+            "graph_settings": (
+                "https://graph.microsoft.com/MailboxSettings.ReadWrite "
+                "https://graph.microsoft.com/Mail.ReadWrite offline_access"
+            ),
         },
         "auth_params": {},
         "replace_username_on_sign_in": False,
@@ -75,6 +81,7 @@ PROVIDER_PRESETS = {
         "endpoints": {
             "imap": {"host": "outlook.office365.com", "port": 993, "security": "ssl"},
             "graph": {"url": "https://graph.microsoft.com/v1.0"},
+            "graph_settings": {"url": "https://graph.microsoft.com/v1.0"},
         },
     },
 }
@@ -103,4 +110,5 @@ MICROSOFT_APP_ENDPOINTS = {
 MICROSOFT_APP_SCOPES = {
     "imap": "https://outlook.office365.com/.default",
     "graph": "https://graph.microsoft.com/.default",
+    "graph_settings": "https://graph.microsoft.com/.default",
 }

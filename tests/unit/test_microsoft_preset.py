@@ -27,7 +27,9 @@ MICROSOFT_SCOPES = (
     "https://graph.microsoft.com/Contacts.Read.Shared https://graph.microsoft.com/Calendars.Read.Shared "
     "https://graph.microsoft.com/Contacts.ReadWrite https://graph.microsoft.com/Calendars.ReadWrite "
     "https://graph.microsoft.com/Contacts.ReadWrite.Shared "
-    "https://graph.microsoft.com/Calendars.ReadWrite.Shared"
+    "https://graph.microsoft.com/Calendars.ReadWrite.Shared "
+    "https://graph.microsoft.com/MailboxSettings.ReadWrite "
+    "https://graph.microsoft.com/Mail.ReadWrite"
 )
 
 
@@ -601,6 +603,14 @@ def test_microsoft_imap_endpoint_uses_preset_and_oauth_token_provider(tmp_path):
     assert graph.url == "https://graph.microsoft.com/v1.0"
     assert graph.token_provider is not None
     assert token_manager.resources == ["imap", "graph"]
+    assert PROVIDER_PRESETS["microsoft"]["token_scopes"]["graph_settings"] == (
+        "https://graph.microsoft.com/MailboxSettings.ReadWrite "
+        "https://graph.microsoft.com/Mail.ReadWrite offline_access"
+    )
+    settings = resolve_endpoint(Endpoint("graph_settings", account_id=account_id), accounts, token_manager)
+    assert settings.url == "https://graph.microsoft.com/v1.0"
+    assert settings.token_provider is not None
+    assert token_manager.resources == ["imap", "graph", "graph_settings"]
 
 
 @pytest.mark.parametrize("endpoint_type", ("jmap", "carddav", "gmail"))
@@ -637,4 +647,47 @@ def test_graph_account_compatibility_requires_microsoft_preset():
     assert check_account_compat(endpoint, plain_account) == (
         "Account 'Plain' can't be used for Microsoft 365 / Outlook contacts and calendars; "
         "choose a Microsoft 365 / Outlook account"
+    )
+
+
+def test_graph_settings_account_compatibility_requires_microsoft_and_rejects_delegated_act_as():
+    microsoft_account = {
+        "name": "Microsoft",
+        "config": {"type": "microsoft", "auth_method": "oauth"},
+    }
+    google_account = {
+        "name": "Google",
+        "config": {"type": "google", "auth_method": "oauth"},
+    }
+
+    assert check_account_compat(Endpoint("graph_settings"), microsoft_account) is None
+    assert check_account_compat(Endpoint("graph_settings"), google_account) == (
+        "Account 'Google' is not compatible with Microsoft 365 settings; "
+        "use a Microsoft 365 OAuth or app-only account."
+    )
+    assert check_account_compat(
+        Endpoint("graph_settings", act_as="shared@example.test"),
+        microsoft_account,
+    ) == (
+        "Microsoft 365 shared-mailbox settings need an app-only account "
+        "(Graph has no delegated permission for another mailbox's settings)."
+    )
+
+    app_account = {
+        "name": "Microsoft app",
+        "config": {
+            "type": "microsoft_app",
+            "auth_method": "client_credentials",
+            "admin_mode": "microsoft",
+        },
+    }
+    assert (
+        check_account_compat(
+            Endpoint("graph_settings", act_as="shared@example.test"),
+            app_account,
+        )
+        is None
+    )
+    assert check_account_compat(Endpoint("graph_settings"), app_account) == (
+        "Account 'Microsoft app' has admin access; enter the mailbox to act as."
     )

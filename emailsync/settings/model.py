@@ -18,6 +18,7 @@ class Vacation:
     to_date: str | None = None
     restrict_to_contacts: bool = False
     restrict_to_domain: bool = False
+    outlook: dict | None = None
 
 
 @dataclass(frozen=True)

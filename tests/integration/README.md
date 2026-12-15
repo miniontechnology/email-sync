@@ -18,12 +18,14 @@ These are throwaway credentials for the isolated integration stack only. The sta
 ports to loopback. `setup.sh` starts the compose services, waits for their ports, and provisions
 the Stalwart domain and test accounts using the Stalwart CLI image.
 
-The Gmail-filter delivery integration test installs an active script for Bob, sends messages to
-Bob through authenticated loopback SMTP submission as Alice, and checks mailbox placement and
-flags over IMAPS. Unauthenticated local SMTP is published too, but Stalwart routes some
-unauthenticated test messages through its spam filter, so the test uses authenticated submission
-for deterministic mailbox placement. It creates temporary label and Archive folders and removes
-its messages and script afterward.
+The Gmail-filter and Microsoft Graph-rule delivery integration tests install active scripts for
+Bob, send messages to Bob through authenticated loopback SMTP submission as Alice, and check
+mailbox placement and flags over IMAPS. The Microsoft test injects a fake Graph source and verifies
+that stop, move, copy, copy-and-move, delete, and mark-read rules translate into the expected
+delivery results. Unauthenticated local SMTP is published too, but Stalwart routes some
+unauthenticated test messages through its spam filter, so the tests use authenticated submission
+for deterministic mailbox placement. They create temporary label/rule folders and remove their
+messages, folders, and scripts afterward.
 
 ```sh
 docker compose -f tests/integration/docker-compose.yml up -d
