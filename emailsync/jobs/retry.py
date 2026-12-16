@@ -44,6 +44,8 @@ def retry_call(
     while not control.stopped and not control.aborted:
         if control.wait_throttle(on_wait):
             break
+        if control.stopped or control.aborted:
+            break
         try:
             return operation()
         except BaseException as exc:

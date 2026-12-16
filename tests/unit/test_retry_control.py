@@ -3,7 +3,7 @@ import time
 
 import pytest
 
-from emailsync.errors import ThrottledError, TransientError, backoff, throttle_backoff
+from emailsync.errors import AuthError, ThrottledError, TransientError, backoff, throttle_backoff
 from emailsync.jobs.control import RunControl
 from emailsync.jobs.retry import MAX_ATTEMPTS, retry_call
 
@@ -163,6 +163,66 @@ def test_control_sleep_wakes_on_stop():
     assert control.sleep(10)
     thread.join()
     assert time.monotonic() - started < 1
+
+
+def test_control_sleep_wakes_on_abort():
+    control = RunControl()
+    thread = threading.Thread(target=lambda: (time.sleep(0.02), control.abort(AuthError("denied"))))
+    thread.start()
+    started = time.monotonic()
+
+    assert control.sleep(10)
+
+    thread.join()
+    assert time.monotonic() - started < 1
+
+
+def test_retry_call_does_not_run_operation_if_aborted_during_throttle_wait(monkeypatch):
+    control = RunControl()
+    control.throttle(60)
+    sleeping = threading.Event()
+    actual_sleep = control.sleep
+    calls = 0
+    result = []
+
+    def observe_sleep(seconds):
+        sleeping.set()
+        return actual_sleep(seconds)
+
+    def operation():
+        nonlocal calls
+        calls += 1
+        return "unexpected"
+
+    monkeypatch.setattr(control, "sleep", observe_sleep)
+    worker = threading.Thread(target=lambda: result.append(retry_call(operation, control)))
+    worker.start()
+    assert sleeping.wait(1)
+    control.abort(AuthError("denied"))
+    worker.join(0.5)
+
+    assert not worker.is_alive()
+    assert result == [None]
+    assert calls == 0
+
+
+def test_retry_call_rechecks_abort_after_throttle_wait(monkeypatch):
+    control = NoWaitControl()
+    calls = 0
+
+    def abort_before_wait_returns(_on_wait=None):
+        control.aborted = True
+        return False
+
+    def operation():
+        nonlocal calls
+        calls += 1
+        return "unexpected"
+
+    monkeypatch.setattr(control, "wait_throttle", abort_before_wait_returns)
+
+    assert retry_call(operation, control) is None
+    assert calls == 0
 
 
 def test_wait_throttle_adds_stagger(monkeypatch):
