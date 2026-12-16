@@ -185,9 +185,9 @@ def test_retry_call_does_not_run_operation_if_aborted_during_throttle_wait(monke
     calls = 0
     result = []
 
-    def observe_sleep(seconds):
+    def observe_sleep(seconds, throttle_padding=0.0):
         sleeping.set()
-        return actual_sleep(seconds)
+        return actual_sleep(seconds, throttle_padding=throttle_padding)
 
     def operation():
         nonlocal calls
@@ -253,10 +253,14 @@ def test_wait_throttle_keeps_stagger_after_shared_deadline_extension(monkeypatch
         nonlocal wait_calls
         wait_calls += 1
         if wait_calls == 1:
+            assert seconds == pytest.approx(0.25)
             now[0] += 0.4
-            control.throttle(1)
+            extender = threading.Thread(target=lambda: control.throttle(1))
+            extender.start()
+            extender.join()
         else:
-            now[0] += seconds
+            assert seconds == pytest.approx(0.25)
+            now[0] = control.throttled_until + 0.25
         return False
 
     monkeypatch.setattr(control._stop, "wait", wait)
