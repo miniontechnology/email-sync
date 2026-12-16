@@ -56,13 +56,15 @@ class RunControl:
         with self._lock:
             return self._throttled_until
 
-    def sleep(self, seconds: float) -> bool:
+    def sleep(self, seconds: float, throttle_padding: float = 0.0) -> bool:
         """Wait until seconds elapse or the run stops or aborts; return True if so."""
         deadline = time.monotonic() + max(0, seconds)
         while not self.stopped and not self.aborted:
-            remaining = deadline - time.monotonic()
+            now = time.monotonic()
+            remaining = deadline - now
             until = self.throttled_until
-            remaining = max(remaining, until - time.monotonic())
+            if until > 0:
+                remaining = max(remaining, until + throttle_padding - now)
             if remaining <= 0:
                 return self.stopped or self.aborted
             if self._stop.wait(min(remaining, 0.25)):
@@ -76,7 +78,8 @@ class RunControl:
         if on_wait:
             when = datetime.fromtimestamp(time.time() + until - time.monotonic()).astimezone()
             on_wait(f"Throttled by server, waiting until {when:%H:%M}")
-        return self.sleep(until - time.monotonic() + random.uniform(0, THROTTLE_STAGGER_SECONDS))
+        stagger = random.uniform(0, THROTTLE_STAGGER_SECONDS)
+        return self.sleep(0, throttle_padding=stagger)
 
 
 class TaskResult:

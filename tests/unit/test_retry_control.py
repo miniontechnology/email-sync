@@ -230,11 +230,40 @@ def test_wait_throttle_adds_stagger(monkeypatch):
     sleeps = []
     monkeypatch.setattr("emailsync.jobs.control.time.monotonic", lambda: 100.0)
     monkeypatch.setattr("emailsync.jobs.control.random.uniform", lambda _low, high: high)
-    monkeypatch.setattr(control, "sleep", lambda seconds: sleeps.append(seconds) or False)
+    monkeypatch.setattr(
+        control,
+        "sleep",
+        lambda seconds, throttle_padding=0: sleeps.append((seconds, throttle_padding)) or False,
+    )
 
     control.throttle(10)
     assert not control.wait_throttle()
-    assert sleeps == [15]
+    assert sleeps == [(0, 5)]
+
+
+def test_wait_throttle_keeps_stagger_after_shared_deadline_extension(monkeypatch):
+    control = RunControl()
+    now = [100.0]
+    wait_calls = 0
+    monkeypatch.setattr("emailsync.jobs.control.time.monotonic", lambda: now[0])
+    monkeypatch.setattr("emailsync.jobs.control.random.uniform", lambda _low, _high: 0.25)
+    control.throttle(1)
+
+    def wait(seconds):
+        nonlocal wait_calls
+        wait_calls += 1
+        if wait_calls == 1:
+            now[0] += 0.4
+            control.throttle(1)
+        else:
+            now[0] += seconds
+        return False
+
+    monkeypatch.setattr(control._stop, "wait", wait)
+
+    assert not control.wait_throttle()
+    assert wait_calls == 2
+    assert now[0] == pytest.approx(control.throttled_until + 0.25)
 
 
 def test_wait_throttle_returns_promptly_when_stopped():
