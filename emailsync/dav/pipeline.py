@@ -478,7 +478,13 @@ class DavMigration:
                 except RunStopped:
                     return
                 except Exception as exc:
-                    error = str(wrap(exc))[:1000]
+                    wrapped_error = wrap(exc)
+                    if isinstance(wrapped_error, RunStopped):
+                        return
+                    error = str(wrapped_error)[:1000]
+                    retryable = isinstance(wrapped_error, TransientError) and not isinstance(
+                        wrapped_error, (ThrottledError, RunStopped)
+                    )
                     self.store.ledger_mark(
                         self.job_id,
                         self.kind,
@@ -491,6 +497,8 @@ class DavMigration:
                     self._update_warning(f"Changed item update failed for {source_key}: {error}")
                     with self._failed_lock:
                         self.failed += 1
+                        if retryable:
+                            self.retryable_failures += 1
                     return
                 if self.control.stopped or self.control.aborted:
                     return

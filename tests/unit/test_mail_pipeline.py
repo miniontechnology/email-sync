@@ -3,8 +3,10 @@ import json
 import threading
 import time
 
+import pytest
+
 from emailsync import db
-from emailsync.errors import RunStopped, ThrottledError, TransientError
+from emailsync.errors import PermanentError, RunStopped, ThrottledError, TransientError
 from emailsync.jobs.control import RunControl
 from emailsync.jobs.retry import MAX_ATTEMPTS, MAX_THROTTLES
 from emailsync.mail.pipeline import MailMigration
@@ -610,6 +612,82 @@ def test_pause_during_state_reconcile_does_not_advance_baseline(tmp_path):
     assert updated_row["info"] == old_info
     assert updated_row["status"] == row["status"]
     assert not any(event["level"] == "error" for event in store.get_events(job_id))
+
+
+@pytest.mark.parametrize(
+    ("error", "retryable"),
+    [
+        (TransientError("temporary state update failure"), 1),
+        (PermanentError("permanent state update failure"), 0),
+    ],
+)
+def test_state_apply_per_change_errors_set_retryable_count(tmp_path, error, retryable):
+    store, job_id = make_store(tmp_path)
+    message = FakeMail("mid:state-error", b"body", ["INBOX"])
+    state = FakeMailState({"INBOX": [message]})
+    assert run_migration(store, job_id, state).status == "completed"
+    message.flags = ("\\Seen",)
+    source_factory, base_dest_factory = factories(state)
+
+    def dest_factory(endpoint, options):
+        destination = base_dest_factory(endpoint, options)
+
+        def apply_state(changes, _retry):
+            return {change.source_key: error for change in changes}
+
+        destination.apply_state = apply_state
+        return destination
+
+    result = MailMigration(
+        store,
+        job_id,
+        make_config(),
+        RunControl(),
+        source_factory=source_factory,
+        dest_factory=dest_factory,
+    ).run()
+
+    assert result.status == "completed_with_errors"
+    assert result.retryable == retryable
+    row = store.ledger_items(job_id, "mail")[0]
+    assert row["error"] == str(error)
+    assert any(str(error) in event["message"] for event in store.get_events(job_id))
+
+
+def test_whole_state_apply_transient_error_counts_each_change_as_retryable(tmp_path):
+    store, job_id = make_store(tmp_path)
+    first = FakeMail("mid:state-error-a", b"a", ["INBOX"])
+    second = FakeMail("mid:state-error-b", b"b", ["INBOX"])
+    state = FakeMailState({"INBOX": [first, second]})
+    assert run_migration(store, job_id, state).status == "completed"
+    first.flags = ("\\Seen",)
+    second.flags = ("\\Flagged",)
+    source_factory, base_dest_factory = factories(state)
+
+    def dest_factory(endpoint, options):
+        destination = base_dest_factory(endpoint, options)
+
+        def apply_state(_changes, _retry):
+            raise TransientError("temporary state update failure")
+
+        destination.apply_state = apply_state
+        return destination
+
+    result = MailMigration(
+        store,
+        job_id,
+        make_config(),
+        RunControl(),
+        source_factory=source_factory,
+        dest_factory=dest_factory,
+    ).run()
+
+    assert result.status == "completed_with_errors"
+    assert result.retryable == 2
+    assert all(
+        row["error"] == "temporary state update failure"
+        for row in store.ledger_items(job_id, "mail")
+    )
 
 
 def test_settled_flags_sync_without_upload_and_updates_baseline(tmp_path):

@@ -76,7 +76,8 @@ def test_jmap_state_updates_use_keyword_and_mailbox_patches_and_map_errors():
             "0",
         ]
     ]
-    assert errors == {"source|1|1": "invalidProperties"}
+    assert isinstance(errors["source|1|1"], JmapError)
+    assert str(errors["source|1|1"]) == "invalidProperties"
 
 
 def test_update_emails_batches_at_most_one_hundred_updates():

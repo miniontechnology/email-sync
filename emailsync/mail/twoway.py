@@ -381,7 +381,7 @@ class TwoWayReconciler:
         )
         errors = result if result is not None else {}
         if errors.get(key):
-            raise PermanentError(errors[key])
+            raise PermanentError(str(errors[key]))
         return normalize_flags(getattr(result, "unsupported_flags", {}).get(key, ()))
 
     def _merge(self, key, source, destination, pair, reverse):

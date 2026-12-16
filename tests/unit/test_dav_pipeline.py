@@ -516,6 +516,29 @@ def test_update_conflict_keeps_baseline_and_retries_on_next_run(tmp_path):
     assert store.get_tasks(job_id)[0]["updated"] == 1
 
 
+def test_transient_changed_item_update_is_counted_as_retryable(tmp_path, monkeypatch):
+    store = db.Store(tmp_path / "contacts.db")
+    job_id = store.create_job("contacts", {}, None)
+    original = _contact("person-1", "One")
+    changed = _contact("person-1", "Changed")
+    state = State({"Default": [original]}, {})
+    assert migrate(store, job_id, "contacts", state).status == "completed"
+    row = store.ledger_items(job_id, "contacts", limit=None)[0]
+    old_hash = _baseline(row)["hash"]
+    state.items_by_scope["Default"] = [changed]
+    state.update_results = [TransientError("temporary update failure") for _ in range(MAX_ATTEMPTS)]
+    monkeypatch.setattr("emailsync.jobs.retry.backoff", lambda _attempt: 0)
+
+    result = migrate(store, job_id, "contacts", state)
+
+    assert result.status == "completed_with_errors"
+    assert result.retryable == 1
+    failed = store.ledger_items(job_id, "contacts", limit=None)[0]
+    assert _baseline(failed)["hash"] == old_hash
+    assert failed["error"] == "temporary update failure"
+    assert len(state.update_calls) == MAX_ATTEMPTS
+
+
 def test_update_option_off_and_dry_run_do_not_write_destination_or_ledger(tmp_path):
     store = db.Store(tmp_path / "contacts.db")
     job_id = store.create_job("contacts", {}, None)

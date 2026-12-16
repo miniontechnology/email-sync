@@ -323,7 +323,7 @@ class MailMigration:
     def _state_failure(self, source_key, error):
         self._state_error_count += 1
         if self._state_error_count <= 20:
-            self._say(f"Flags/labels update failed for {source_key}: {error}", "warning")
+            self._say(f"Flags/labels update failed for {source_key}: {str(error)}", "warning")
 
     def _emit_state_summaries(self):
         if self._state_summary_emitted:
@@ -428,19 +428,25 @@ class MailMigration:
             if isinstance(error, (AuthError, FatalError)):
                 raise error from exc
             run_stopped = isinstance(error, RunStopped)
-            errors = {change.source_key: str(error) for change in changes}
+            errors = {change.source_key: error for change in changes}
 
         for row, change, baseline, targets in pending:
             error = errors.get(change.source_key)
             if error:
                 if run_stopped:
                     continue
+                error_text = str(error)
+                retryable = isinstance(error, TransientError) and not isinstance(
+                    error, (ThrottledError, RunStopped)
+                )
                 self.store.ledger_mark(
-                    self.job_id, "mail", change.source_key, row["status"], error=str(error)
+                    self.job_id, "mail", change.source_key, row["status"], error=error_text
                 )
                 with self._failure_lock:
                     self._failed += 1
-                self._state_failure(change.source_key, error)
+                    if retryable:
+                        self._retryable_failures += 1
+                self._state_failure(change.source_key, error_text)
                 continue
             self.store.ledger_mark(
                 self.job_id,

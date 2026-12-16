@@ -6,7 +6,7 @@ from collections import defaultdict
 
 from emailsync.connectors.imap import ImapConnection
 from emailsync.connectors.jmap import JmapClient, JmapError, flags_to_keywords, keywords_to_flags
-from emailsync.errors import AuthError, FatalError, PermanentError, RunStopped, wrap
+from emailsync.errors import AuthError, FatalError, PermanentError, RunStopped, SyncError, wrap
 from emailsync.mail.cache import MailCache
 from emailsync.mail.fingerprint import key_from_jmap, summary_from_headers
 from emailsync.mail.folders import DEFAULT_ROLE_NAMES, Folder
@@ -17,7 +17,7 @@ from emailsync.options import Endpoint, Options
 INDEX_BATCH = 500
 
 
-class StateApplyResult(dict):
+class StateApplyResult(dict[str, str | SyncError]):
     def __init__(self, errors=None, unsupported_flags=None):
         super().__init__(errors or {})
         self.unsupported_flags = {key: frozenset(flags) for key, flags in (unsupported_flags or {}).items()}
@@ -291,8 +291,8 @@ class ImapDest:
         except (TypeError, ValueError):
             raise PermanentError("destination folder changed") from None
 
-    def apply_state(self, changes: list[StateChange], retry) -> dict[str, str]:
-        errors: dict[str, str] = {}
+    def apply_state(self, changes: list[StateChange], retry) -> dict[str, str | SyncError]:
+        errors: dict[str, str | SyncError] = {}
         unsupported_flags = defaultdict(set)
         flag_groups = defaultdict(list)
         for change in changes:
@@ -300,7 +300,7 @@ class ImapDest:
                 try:
                     folder, validity, uid = self._parse_ref(copy.ref)
                 except Exception as exc:
-                    errors[change.source_key] = str(wrap(exc))
+                    errors[change.source_key] = wrap(exc)
                     continue
                 if add:
                     flag_groups[(folder, validity, frozenset(add), True)].append((change, uid))
@@ -341,7 +341,7 @@ class ImapDest:
                 if isinstance(error, (AuthError, FatalError)):
                     raise error from exc
                 for change, _uid in entries:
-                    errors[change.source_key] = str(error)
+                    errors[change.source_key] = error
 
         for change in changes:
             if change.source_key in errors or not change.add_folders:
@@ -367,7 +367,7 @@ class ImapDest:
                 error = wrap(exc)
                 if isinstance(error, (AuthError, FatalError)):
                     raise error from exc
-                errors[change.source_key] = str(error)
+                errors[change.source_key] = error
 
         remove_groups = defaultdict(list)
         for change in changes:
@@ -380,7 +380,7 @@ class ImapDest:
                     try:
                         source_folder, validity, uid = self._parse_ref(copy.ref)
                     except Exception as exc:
-                        errors[change.source_key] = str(wrap(exc))
+                        errors[change.source_key] = wrap(exc)
                         break
                     if source_folder == folder:
                         remove_groups[(folder, validity)].append((change, uid))
@@ -411,7 +411,7 @@ class ImapDest:
                 if isinstance(error, (AuthError, FatalError)):
                     raise error from exc
                 for change, _uid in entries:
-                    errors[change.source_key] = str(error)
+                    errors[change.source_key] = error
         return StateApplyResult(errors, unsupported_flags)
 
     def to_trash(self, copies: list) -> int:
@@ -686,8 +686,8 @@ class JmapDest:
 
         return dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
 
-    def apply_state(self, changes: list[StateChange], retry) -> dict[str, str]:
-        errors: dict[str, str] = {}
+    def apply_state(self, changes: list[StateChange], retry) -> dict[str, str | SyncError]:
+        errors: dict[str, str | SyncError] = {}
         patches: dict[str, dict] = {}
         sources_by_id: dict[str, set[str]] = defaultdict(set)
         for change in changes:
@@ -720,7 +720,7 @@ class JmapDest:
                 error = wrap(exc)
                 if isinstance(error, (AuthError, FatalError)):
                     raise error from exc
-                errors[change.source_key] = str(error)
+                errors[change.source_key] = error
                 continue
             for email_id, patch in change_patches.items():
                 patches.setdefault(email_id, {}).update(patch)
@@ -743,11 +743,11 @@ class JmapDest:
                     raise error from exc
                 for source_keys in batch_sources.values():
                     for source_key in source_keys:
-                        errors[source_key] = str(error)
+                        errors[source_key] = error
                 continue
             for email_id, error in not_updated.items():
                 for source_key in batch_sources.get(email_id, ()):
-                    errors[source_key] = error
+                    errors[source_key] = JmapError(error)
         return errors
 
     def to_trash(self, copies: list) -> int:
