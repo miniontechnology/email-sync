@@ -179,7 +179,21 @@ def test_gmail_settings_client_honors_retry_after(status, retry_after):
     assert isinstance(error.value, TransientError)
 
 
-@pytest.mark.parametrize("status", [500, 502])
+def test_gmail_settings_client_429_without_retry_after_keeps_delay_unknown():
+    def handler(_request):
+        return httpx.Response(429, text="slow down")
+
+    client = GmailSettingsClient(_endpoint(), transport=httpx.MockTransport(handler))
+    try:
+        with pytest.raises(ThrottledError) as error:
+            client.filters()
+    finally:
+        client.close()
+
+    assert error.value.retry_after is None
+
+
+@pytest.mark.parametrize("status", [500, 502, 503])
 def test_gmail_settings_client_uses_transient_errors_for_server_failures(status):
     def handler(_request):
         return httpx.Response(status, text="temporary problem")
@@ -187,6 +201,18 @@ def test_gmail_settings_client_uses_transient_errors_for_server_failures(status)
     client = GmailSettingsClient(_endpoint(), transport=httpx.MockTransport(handler))
     try:
         with pytest.raises(TransientError, match=f"HTTP {status}"):
+            client.filters()
+    finally:
+        client.close()
+
+
+def test_gmail_settings_client_503_with_invalid_retry_after_is_transient():
+    def handler(_request):
+        return httpx.Response(503, headers={"Retry-After": "later"}, text="temporary problem")
+
+    client = GmailSettingsClient(_endpoint(), transport=httpx.MockTransport(handler))
+    try:
+        with pytest.raises(TransientError, match="HTTP 503"):
             client.filters()
     finally:
         client.close()

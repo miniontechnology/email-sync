@@ -1,13 +1,18 @@
 """Minimal CardDAV and CalDAV client implemented with HTTP and XML."""
 
-import datetime as dt
 import xml.etree.ElementTree as ET
-from email.utils import parsedate_to_datetime
 from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
 
 import httpx
 
-from emailsync.errors import AuthError, PermanentError, ThrottledError, TransientError, wrap
+from emailsync.errors import (
+    AuthError,
+    PermanentError,
+    ThrottledError,
+    TransientError,
+    retry_after_seconds,
+    wrap,
+)
 from emailsync.oauth import OAuthBearerAuth, StaticBearerAuth
 from emailsync.options import Endpoint
 
@@ -126,16 +131,10 @@ class DavClient:
                 if response.status_code == 404 and allow_not_found:
                     return response
                 if response.status_code == 429:
-                    retry = response.headers.get("Retry-After", "")
-                    try:
-                        delay = max(0.0, float(retry))
-                    except ValueError:
-                        try:
-                            retry_at = parsedate_to_datetime(retry)
-                            delay = max(0.0, (retry_at - dt.datetime.now(dt.UTC)).total_seconds())
-                        except (TypeError, ValueError):
-                            delay = 300.0
-                    raise ThrottledError("DAV server rate limited the request", delay)
+                    raise ThrottledError(
+                        "DAV server rate limited the request",
+                        retry_after_seconds(response.headers.get("Retry-After")),
+                    )
                 if response.status_code >= 400 and not raw_statuses:
                     try:
                         response.raise_for_status()

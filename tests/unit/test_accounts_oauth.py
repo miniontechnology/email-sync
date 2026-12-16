@@ -15,7 +15,7 @@ from emailsync.connectors.dav import DavClient
 from emailsync.connectors.jmap import MAIL, JmapClient
 from emailsync.crypto import SecretBox
 from emailsync.db import Store
-from emailsync.errors import AuthError, PermanentError, ReauthRequired
+from emailsync.errors import AuthError, PermanentError, ReauthRequired, ThrottledError
 from emailsync.jobs.control import RunControl, TaskResult
 from emailsync.jobs.manager import JobManager
 from emailsync.oauth import (
@@ -470,6 +470,27 @@ def test_token_exchange_defaults_to_client_secret_basic():
     assert captured["authorization"] == "Basic " + base64.b64encode(b"client:client-secret").decode()
     assert "client_secret" not in captured["body"]
     assert "client_id" not in captured["body"]
+
+
+@pytest.mark.parametrize("status", [429, 503])
+def test_token_exchange_throttling_honors_retry_after(status):
+    def handler(request):
+        return httpx.Response(
+            status,
+            headers={"Retry-After": "7"},
+            request=request,
+        )
+
+    with pytest.raises(ThrottledError) as caught:
+        _oauth_post(
+            "https://idp.example.test/token",
+            {"grant_type": "authorization_code", "client_id": "client"},
+            {"client_id": "client"},
+            "client-secret",
+            transport=httpx.MockTransport(handler),
+        )
+
+    assert caught.value.retry_after == 7
 
 
 def test_default_scopes_falls_back_and_rejects_empty_intersection():

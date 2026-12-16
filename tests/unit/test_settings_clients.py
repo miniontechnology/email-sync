@@ -12,7 +12,7 @@ from emailsync.connectors.jmap import (
     VACATIONRESPONSE,
     JmapClient,
 )
-from emailsync.errors import AuthError, PermanentError, TransientError
+from emailsync.errors import AuthError, PermanentError, ThrottledError, TransientError
 from emailsync.options import Endpoint
 from emailsync.settings import managesieve
 from emailsync.settings.managesieve import ManageSieveClient
@@ -567,6 +567,49 @@ def test_jmap_settings_connect_requires_sieve_capability(monkeypatch):
 
     with pytest.raises(PermanentError, match="does not advertise the Sieve capability"):
         client.connect(SIEVE)
+    client.close()
+
+
+@pytest.mark.parametrize("kind", ["rateLimit", "tooManyRequests"])
+def test_jmap_method_rate_limits_are_throttled(kind):
+    client = jmap_client()
+    client.api_url = "https://jmap.example.test/api"
+    client.http.close()
+    client.http = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(
+                200,
+                json={"methodResponses": [["error", {"type": kind, "description": "slow down"}, "0"]]},
+                request=request,
+            )
+        )
+    )
+
+    with pytest.raises(ThrottledError) as caught:
+        client.call([["Email/get", {}, "0"]])
+
+    assert caught.value.retry_after is None
+    client.close()
+
+
+def test_jmap_http_retry_after_is_preserved():
+    client = jmap_client()
+    client.api_url = "https://jmap.example.test/api"
+    client.http.close()
+    client.http = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(
+                429,
+                headers={"Retry-After": "7"},
+                request=request,
+            )
+        )
+    )
+
+    with pytest.raises(ThrottledError) as caught:
+        client.call([["Email/get", {}, "0"]])
+
+    assert caught.value.retry_after == 7
     client.close()
 
 

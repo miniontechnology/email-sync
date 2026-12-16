@@ -237,7 +237,8 @@ def test_stalwart_rate_limit_retries_append_with_parsed_wait(tmp_path):
     assert result.status == "completed"
     assert store.ledger_items(job_id, "mail")[0]["status"] == db.DONE
     assert state.destination["INBOX"] == ["mid:a"]
-    assert control.throttle_delays == [23]
+    assert len(control.throttle_delays) == 1
+    assert 23 <= control.throttle_delays[0] <= 23 * 1.1
     assert control.throttle_waits == 1
 
 
@@ -260,7 +261,8 @@ def test_multi_folder_append_retry_skips_completed_folder(tmp_path):
     assert result.status == "completed"
     assert state.destination == {"INBOX": ["mid:multi"], "Work": ["mid:multi"]}
     assert store.ledger_items(job_id, "mail")[0]["dest_ref"] == "INBOX:1:1;Work:1:1"
-    assert control.throttle_delays == [13]
+    assert len(control.throttle_delays) == 1
+    assert 13 <= control.throttle_delays[0] <= 13 * 1.1
     assert control.throttle_waits == 1
 
 
@@ -285,7 +287,8 @@ def test_eof_after_throttle_wait_reconnects_and_retries_append(tmp_path, monkeyp
     assert result.status == "completed"
     assert store.ledger_items(job_id, "mail")[0]["status"] == db.DONE
     assert state.dest_reconnects == 1
-    assert control.throttle_delays == [9]
+    assert len(control.throttle_delays) == 1
+    assert 9 <= control.throttle_delays[0] <= 9 * 1.1
     assert control.throttle_waits == 1
 
 

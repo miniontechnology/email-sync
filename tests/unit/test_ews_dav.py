@@ -35,7 +35,7 @@ from emailsync.dav.graph_convert import (
 )
 from emailsync.dav.pipeline import DavMigration, _make_source
 from emailsync.dav.source import DavItem, DavScope
-from emailsync.errors import PermanentError, TransientError
+from emailsync.errors import PermanentError, ThrottledError
 from emailsync.jobs.control import RunControl
 from emailsync.options import CALENDARS_SOURCE_TYPES, CONTACTS_SOURCE_TYPES, Endpoint, JobConfig, Options
 
@@ -728,12 +728,12 @@ def test_ews_materialize_drops_only_missing_fetched_attachments(result, caplog):
     assert "disappeared before it could be downloaded" in caplog.text
 
 
-def test_ews_materialize_propagates_transient_cache_miss_errors():
+def test_ews_materialize_propagates_server_busy_cache_miss_errors():
     account = SimpleNamespace(fetch=lambda **_kwargs: (_ for _ in ()).throw(ErrorServerBusy("busy")))
     source = EwsDavSource(Endpoint("ews"), "calendars")
     source.account = account
 
-    with pytest.raises(TransientError, match="Temporary EWS connection error"):
+    with pytest.raises(ThrottledError, match="Exchange server busy"):
         source.materialize(_attachment_placeholder_data())
 
 
@@ -755,7 +755,7 @@ def test_ews_materialize_drops_attachment_when_cached_content_disappears(caplog)
     assert "disappeared before download" in caplog.text
 
 
-def test_ews_materialize_propagates_transient_cached_content_errors():
+def test_ews_materialize_propagates_server_busy_cached_content_errors():
     class BusyAttachment:
         parent_item = SimpleNamespace(account=None)
 
@@ -767,7 +767,7 @@ def test_ews_materialize_propagates_transient_cached_content_errors():
     source.account = SimpleNamespace()
     source._attachments[("event/1", "attachment/1")] = BusyAttachment()
 
-    with pytest.raises(TransientError, match="Temporary EWS connection error"):
+    with pytest.raises(ThrottledError, match="Exchange server busy"):
         source.materialize(_attachment_placeholder_data())
     assert ("event/1", "attachment/1") not in source._attachments
 

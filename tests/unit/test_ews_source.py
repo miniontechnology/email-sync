@@ -19,7 +19,7 @@ from requests import Timeout as RequestsTimeout
 from requests.adapters import HTTPAdapter
 
 from emailsync.connectors import ews
-from emailsync.errors import AuthError, PermanentError, TransientError
+from emailsync.errors import AuthError, PermanentError, ThrottledError, TransientError
 from emailsync.mail.ews_source import EwsSource
 from emailsync.mail.fingerprint import addresses, match_key, normalize_message_id
 from emailsync.mail.source import Scope
@@ -563,7 +563,7 @@ def test_ews_fetch_recovers_nonvanished_items_from_item_not_found_batch():
             AuthError,
             "ApplicationImpersonation",
         ),
-        (ErrorServerBusy("no"), TransientError, "Temporary EWS"),
+        (ErrorServerBusy("no"), ThrottledError, "Exchange server busy"),
         (ErrorTimeoutExpired("no"), TransientError, "Temporary EWS"),
         (TransportError("no"), TransientError, "Temporary EWS"),
         (RequestsConnectionError("no"), TransientError, "Temporary EWS"),
@@ -573,6 +573,14 @@ def test_ews_fetch_recovers_nonvanished_items_from_item_not_found_batch():
 def test_ews_errors_are_mapped(error, expected, message):
     with pytest.raises(expected, match=message):
         ews.call_ews(lambda: (_ for _ in ()).throw(error))
+
+
+@pytest.mark.parametrize(("back_off", "expected"), [(12, 12), (None, None), (0, None), (-1, None)])
+def test_ews_server_busy_uses_server_backoff(back_off, expected):
+    error = ErrorServerBusy("busy", back_off=back_off) if back_off is not None else ErrorServerBusy("busy")
+    with pytest.raises(ThrottledError) as caught:
+        ews.call_ews(lambda: (_ for _ in ()).throw(error))
+    assert caught.value.retry_after == expected
 
 
 def test_make_ews_account_uses_login_username_auth_type_and_optional_access_type(monkeypatch):

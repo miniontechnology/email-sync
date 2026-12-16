@@ -1,9 +1,11 @@
 import threading
 import time
 
-from emailsync.errors import ThrottledError, TransientError
+import pytest
+
+from emailsync.errors import ThrottledError, TransientError, backoff, throttle_backoff
 from emailsync.jobs.control import RunControl
-from emailsync.jobs.retry import retry_call
+from emailsync.jobs.retry import MAX_ATTEMPTS, retry_call
 
 
 class Reconnectable:
@@ -12,6 +14,22 @@ class Reconnectable:
 
     def reconnect(self):
         self.reconnects += 1
+
+
+class NoWaitControl:
+    def __init__(self):
+        self.stopped = False
+        self.aborted = False
+        self.throttles = []
+
+    def wait_throttle(self, _on_wait=None):
+        return self.stopped
+
+    def throttle(self, seconds):
+        self.throttles.append(seconds)
+
+    def sleep(self, _seconds):
+        return self.stopped
 
 
 def test_retry_reconnects_on_transient_error(monkeypatch):
@@ -33,7 +51,7 @@ def test_retry_reconnects_on_transient_error(monkeypatch):
 
 
 def test_throttle_retries_without_reconnect_or_attempt_failure():
-    control = RunControl()
+    control = NoWaitControl()
     calls = 0
 
     def operation():
@@ -47,6 +65,96 @@ def test_throttle_retries_without_reconnect_or_attempt_failure():
     assert calls == 2
 
 
+@pytest.mark.parametrize(("attempt", "delay"), [(1, 2), (2, 4), (7, 120), (10, 120)])
+def test_backoff_uses_equal_jitter_and_caps(monkeypatch, attempt, delay):
+    monkeypatch.setattr("emailsync.errors.random.uniform", lambda low, _high: low)
+    assert backoff(attempt) == delay / 2
+    monkeypatch.setattr("emailsync.errors.random.uniform", lambda _low, high: high)
+    assert backoff(attempt) == delay
+
+
+@pytest.mark.parametrize(("count", "delay"), [(1, 60), (2, 120), (4, 480), (5, 600), (8, 600)])
+def test_throttle_backoff_uses_equal_jitter_and_caps(monkeypatch, count, delay):
+    monkeypatch.setattr("emailsync.errors.random.uniform", lambda low, _high: low)
+    assert throttle_backoff(count) == delay / 2
+    monkeypatch.setattr("emailsync.errors.random.uniform", lambda _low, high: high)
+    assert throttle_backoff(count) == delay
+
+
+@pytest.mark.parametrize(("factor", "expected"), [(1.0, 10), (1.1, 11)])
+def test_retry_call_hinted_throttle_waits_at_least_retry_after(monkeypatch, factor, expected):
+    control = NoWaitControl()
+    monkeypatch.setattr("emailsync.jobs.retry.random.uniform", lambda _low, _high: factor)
+    calls = 0
+
+    def operation():
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise ThrottledError("slow down", 10)
+        return "ok"
+
+    assert retry_call(operation, control) == "ok"
+    assert control.throttles == [expected]
+    assert 10 <= control.throttles[0] <= 11
+
+
+def test_retry_call_no_hint_throttles_escalate_without_consuming_attempts(monkeypatch):
+    control = NoWaitControl()
+    connection = Reconnectable()
+    monkeypatch.setattr("emailsync.errors.random.uniform", lambda _low, high: high)
+    monkeypatch.setattr("emailsync.jobs.retry.backoff", lambda _attempt: 0)
+    calls = 0
+
+    def operation():
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise ThrottledError("slow down")
+        if calls == 2:
+            raise TransientError("temporary")
+        return "ok"
+
+    assert retry_call(operation, control, connection=connection, attempts=2) == "ok"
+    assert control.throttles == [60]
+    assert connection.reconnects == 1
+    assert calls == 3
+
+
+def test_retry_call_escalates_no_hint_delays(monkeypatch):
+    control = NoWaitControl()
+    monkeypatch.setattr("emailsync.errors.random.uniform", lambda _low, high: high)
+    calls = 0
+
+    def operation():
+        nonlocal calls
+        calls += 1
+        if calls <= 5:
+            raise ThrottledError("slow down")
+        return "ok"
+
+    assert retry_call(operation, control) == "ok"
+    assert control.throttles == [60, 120, 240, 480, 600]
+
+
+def test_retry_call_stops_after_seven_transient_attempts(monkeypatch):
+    control = NoWaitControl()
+    connection = Reconnectable()
+    calls = 0
+    monkeypatch.setattr("emailsync.jobs.retry.backoff", lambda _attempt: 0)
+
+    def operation():
+        nonlocal calls
+        calls += 1
+        raise TransientError("temporary")
+
+    assert MAX_ATTEMPTS == 7
+    with pytest.raises(TransientError):
+        retry_call(operation, control, connection=connection)
+    assert calls == 7
+    assert connection.reconnects == 6
+
+
 def test_control_sleep_wakes_on_stop():
     control = RunControl()
     thread = threading.Thread(target=lambda: (time.sleep(0.02), control.stop("cancel")))
@@ -55,3 +163,52 @@ def test_control_sleep_wakes_on_stop():
     assert control.sleep(10)
     thread.join()
     assert time.monotonic() - started < 1
+
+
+def test_wait_throttle_adds_stagger(monkeypatch):
+    control = RunControl()
+    sleeps = []
+    monkeypatch.setattr("emailsync.jobs.control.time.monotonic", lambda: 100.0)
+    monkeypatch.setattr("emailsync.jobs.control.random.uniform", lambda _low, high: high)
+    monkeypatch.setattr(control, "sleep", lambda seconds: sleeps.append(seconds) or False)
+
+    control.throttle(10)
+    assert not control.wait_throttle()
+    assert sleeps == [15]
+
+
+def test_wait_throttle_returns_promptly_when_stopped():
+    control = RunControl()
+    control.throttle(60)
+    control.stop("pause")
+
+    started = time.monotonic()
+    assert control.wait_throttle()
+    assert time.monotonic() - started < 0.5
+
+
+def test_retry_call_stops_promptly_during_throttle_wait(monkeypatch):
+    control = RunControl()
+    calls = 0
+    result = []
+    operation_started = threading.Event()
+    monkeypatch.setattr("emailsync.jobs.control.random.uniform", lambda low, _high: low)
+
+    def operation():
+        nonlocal calls
+        calls += 1
+        operation_started.set()
+        raise ThrottledError("slow down", 60)
+
+    worker = threading.Thread(target=lambda: result.append(retry_call(operation, control)))
+    worker.start()
+    assert operation_started.wait(1)
+    deadline = time.monotonic() + 1
+    while control.throttled_until <= time.monotonic() and time.monotonic() < deadline:
+        time.sleep(0.005)
+    control.stop("cancel")
+    worker.join(0.5)
+
+    assert not worker.is_alive()
+    assert result == [None]
+    assert calls == 1

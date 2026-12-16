@@ -1,6 +1,9 @@
+import random
 import threading
 import time
 from datetime import datetime
+
+THROTTLE_STAGGER_SECONDS = 5.0
 
 
 class RunControl:
@@ -73,7 +76,7 @@ class RunControl:
         if on_wait:
             when = datetime.fromtimestamp(time.time() + until - time.monotonic()).astimezone()
             on_wait(f"Throttled by server, waiting until {when:%H:%M}")
-        return self.sleep(until - time.monotonic())
+        return self.sleep(until - time.monotonic() + random.uniform(0, THROTTLE_STAGGER_SECONDS))
 
 
 class TaskResult:

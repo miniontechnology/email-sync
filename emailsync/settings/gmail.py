@@ -1,12 +1,17 @@
 """Gmail API client for account settings migrations."""
 
-import datetime as dt
-from email.utils import parsedate_to_datetime
 from urllib.parse import quote
 
 import httpx
 
-from emailsync.errors import AuthError, PermanentError, ThrottledError, TransientError, wrap
+from emailsync.errors import (
+    AuthError,
+    PermanentError,
+    ThrottledError,
+    TransientError,
+    retry_after_seconds,
+    wrap,
+)
 from emailsync.oauth import refresh_after_rejection
 from emailsync.options import Endpoint
 
@@ -45,21 +50,6 @@ def _error_reasons(payload):
                 str(item["reason"]) for item in values if isinstance(item, dict) and item.get("reason")
             )
     return reasons
-
-
-def _retry_after(value):
-    if not value:
-        return 30.0
-    try:
-        return max(0.0, float(value))
-    except ValueError:
-        try:
-            retry_at = parsedate_to_datetime(value)
-            if retry_at.tzinfo is None:
-                retry_at = retry_at.replace(tzinfo=dt.UTC)
-            return max(0.0, (retry_at - dt.datetime.now(dt.UTC)).total_seconds())
-        except (TypeError, ValueError, OverflowError):
-            return 30.0
 
 
 class GmailConflictError(PermanentError):
@@ -138,13 +128,14 @@ class GmailSettingsClient:
         if status == 429:
             raise ThrottledError(
                 f"Gmail API returned HTTP {status}: {message}",
-                _retry_after(response.headers.get("Retry-After")),
+                retry_after_seconds(response.headers.get("Retry-After")),
             )
         if status >= 500:
-            retry_after = response.headers.get("Retry-After")
-            if retry_after:
+            retry_after = retry_after_seconds(response.headers.get("Retry-After"))
+            if retry_after is not None:
                 raise ThrottledError(
-                    f"Gmail API returned HTTP {status}: {message}", _retry_after(retry_after)
+                    f"Gmail API returned HTTP {status}: {message}",
+                    retry_after,
                 )
             raise TransientError(f"Gmail API returned HTTP {status}: {message}")
         if status == 409:

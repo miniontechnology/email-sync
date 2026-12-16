@@ -1,4 +1,9 @@
 import imaplib
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
+
+import httpx
+import pytest
 
 from emailsync.crypto import SecretBox
 from emailsync.db import DONE, FAILED, Store
@@ -10,6 +15,7 @@ from emailsync.errors import (
     TransientError,
     backoff,
     classify,
+    retry_after_seconds,
     wrap,
 )
 from emailsync.mail.fingerprint import key_from_jmap, normalize_message_id, summary_from_headers
@@ -72,16 +78,76 @@ def test_error_classification_and_backoff():
     assert classify(RuntimeError("bad message")) is PermanentError
     assert classify(RuntimeError("rate limit")) is ThrottledError
     assert isinstance(ThrottledError("rate limited"), TransientError)
-    assert [backoff(i) for i in range(1, 5)] == [2, 4, 8, 16]
+    assert all(2 ** (attempt - 1) <= backoff(attempt) <= 2**attempt for attempt in range(1, 5))
+
+
+def test_retry_after_seconds_parses_seconds_and_http_dates():
+    assert retry_after_seconds("12") == 12
+    assert retry_after_seconds("1.5") == 1.5
+    assert retry_after_seconds("-3") == 0
+    assert retry_after_seconds(None) is None
+    assert retry_after_seconds("not a delay") is None
+
+    future = (datetime.now(UTC) + timedelta(seconds=60)).replace(microsecond=0)
+    future_delay = retry_after_seconds(format_datetime(future, usegmt=True))
+    assert future_delay is not None and 0 < future_delay <= 60
+    naive_future = future.replace(tzinfo=None).strftime("%a, %d %b %Y %H:%M:%S")
+    naive_delay = retry_after_seconds(naive_future)
+    assert naive_delay is not None and 0 < naive_delay <= 60
+    past = format_datetime(datetime.now(UTC) - timedelta(seconds=60), usegmt=True)
+    assert retry_after_seconds(past) == 0
+
+
+def test_http_status_error_retry_after_classification_and_wrap():
+    def status_error(status, headers=None, text=""):
+        response = httpx.Response(
+            status,
+            headers=headers,
+            text=text,
+            request=httpx.Request("GET", "https://example.test/resource"),
+        )
+        with pytest.raises(httpx.HTTPStatusError) as error:
+            response.raise_for_status()
+        return error.value
+
+    hinted_429 = status_error(429, {"Retry-After": "7"})
+    assert classify(hinted_429) is ThrottledError
+    assert wrap(hinted_429).retry_after == 7
+
+    unhinted_429 = status_error(429)
+    assert classify(unhinted_429) is ThrottledError
+    assert wrap(unhinted_429).retry_after is None
+
+    hinted_503 = status_error(503, {"Retry-After": "11"})
+    assert classify(hinted_503) is ThrottledError
+    assert wrap(hinted_503).retry_after == 11
+
+    unhinted_503 = status_error(503, text="[THROTTLED] try again in 30 seconds")
+    assert classify(unhinted_503) is TransientError
+    assert isinstance(wrap(unhinted_503), TransientError)
+
+    response = httpx.Response(
+        500,
+        headers={"Retry-After": "7"},
+        request=httpx.Request("GET", "https://example.test/resource"),
+    )
+    text_throttle = httpx.HTTPStatusError(
+        "[THROTTLED] try again in 30 seconds",
+        request=response.request,
+        response=response,
+    )
+    assert classify(text_throttle) is ThrottledError
+    assert wrap(text_throttle).retry_after == 7
 
 
 def test_stalwart_limit_classification_and_retry_after():
     cases = [
         ("[LIMIT] Too many requests, retry in 17 seconds", 17),
+        ("[THROTTLED] Too many requests, try again in 30 seconds", 30),
         ("[LIMIT] Too many requests, try again in 1 second", 1),
         ("[LIMIT] Too many requests, retry in 0 seconds", 1),
         ("[LIMIT] Too many requests, try again in 900 seconds", 600),
-        ("[LIMIT] Too many requests", 300),
+        ("[THROTTLED] Too many requests", None),
     ]
     for message, retry_after in cases:
         error = imaplib.IMAP4.error(message)

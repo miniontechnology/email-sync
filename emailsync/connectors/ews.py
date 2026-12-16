@@ -1,5 +1,6 @@
 """Shared connection and error handling for Exchange Web Services."""
 
+import math
 import threading
 from urllib.parse import urlsplit
 
@@ -30,7 +31,7 @@ from requests import ConnectionError as RequestsConnectionError
 from requests import Timeout as RequestsTimeout
 from requests.adapters import HTTPAdapter
 
-from emailsync.errors import AuthError, PermanentError, TransientError
+from emailsync.errors import AuthError, PermanentError, ThrottledError, TransientError
 
 _AUTH_TYPES = {"ntlm": NTLM, "basic": BASIC}
 _ACCESS_TYPES = {"delegate": DELEGATE, "impersonation": IMPERSONATION}
@@ -118,10 +119,15 @@ def map_ews_error(exc):
         return PermanentError("The requested EWS mailbox does not exist.")
     if isinstance(exc, ErrorAccessDenied):
         return AuthError("EWS access was denied; check the mailbox permissions.")
-    if isinstance(
-        exc,
-        (ErrorServerBusy, ErrorTimeoutExpired, TransportError, RequestsConnectionError, RequestsTimeout),
-    ):
+    if isinstance(exc, ErrorServerBusy):
+        try:
+            back_off = float(exc.back_off)
+        except (TypeError, ValueError):
+            back_off = None
+        if back_off is not None and (back_off <= 0 or not math.isfinite(back_off)):
+            back_off = None
+        return ThrottledError(f"Exchange server busy: {exc}", back_off)
+    if isinstance(exc, (ErrorTimeoutExpired, TransportError, RequestsConnectionError, RequestsTimeout)):
         return TransientError(f"Temporary EWS connection error: {exc}")
     return None
 

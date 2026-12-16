@@ -1,3 +1,4 @@
+import random
 from collections.abc import Callable
 
 from emailsync.errors import (
@@ -7,10 +8,11 @@ from emailsync.errors import (
     ThrottledError,
     TransientError,
     backoff,
+    throttle_backoff,
     wrap,
 )
 
-MAX_ATTEMPTS = 5
+MAX_ATTEMPTS = 7
 MAX_THROTTLES = 50
 
 
@@ -38,6 +40,7 @@ def retry_call(
 ):
     attempt = 0
     throttles = 0
+    no_hint_throttles = 0
     while not control.stopped and not control.aborted:
         if control.wait_throttle(on_wait):
             break
@@ -51,7 +54,12 @@ def retry_call(
                 throttles += 1
                 if throttles > MAX_THROTTLES:
                     raise error from exc
-                control.throttle(error.retry_after)
+                if error.retry_after is None:
+                    no_hint_throttles += 1
+                    delay = throttle_backoff(no_hint_throttles)
+                else:
+                    delay = error.retry_after * random.uniform(1.0, 1.1)
+                control.throttle(delay)
                 continue
             if isinstance(error, TransientError):
                 attempt += 1
