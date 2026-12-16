@@ -15,7 +15,7 @@ from html.parser import HTMLParser
 from emailsync import db
 from emailsync.connectors.jmap import SIEVE, VACATIONRESPONSE, JmapClient
 from emailsync.dav.graph_convert import tz_for
-from emailsync.errors import AuthError, FatalError, PermanentError, ReauthRequired, wrap
+from emailsync.errors import AuthError, FatalError, PermanentError, ReauthRequired, RunStopped, wrap
 from emailsync.jobs.control import TaskResult
 from emailsync.jobs.retry import retry_call
 from emailsync.options import OUTLOOK_SETTINGS_TYPES, JobConfig
@@ -178,6 +178,8 @@ class SettingsMigration:
     def _capture_read(operation):
         try:
             return operation(), None
+        except RunStopped:
+            raise
         except (AuthError, FatalError):
             raise
         except BaseException as exc:
@@ -1706,6 +1708,8 @@ class SettingsMigration:
 
     def _mark_failed(self, source_key, error, dest_ref=None, *, progress_count=1):
         wrapped = wrap(error)
+        if isinstance(wrapped, RunStopped):
+            return
         message = str(wrapped)[:1000]
         self._mark_ledger(source_key, db.FAILED, dest_ref=dest_ref, error=message)
         self.failed += 1
@@ -1717,6 +1721,8 @@ class SettingsMigration:
             return
         try:
             operation()
+        except RunStopped:
+            return
         except (AuthError, FatalError):
             raise
         except BaseException as exc:
@@ -3231,6 +3237,8 @@ class SettingsMigration:
             status = "paused" if isinstance(exc, ReauthRequired) else "failed"
             return self._finish(status, error)
         except BaseException as exc:
+            if self.control.stopped or self.control.aborted or isinstance(wrap(exc), RunStopped):
+                return self._finish_stopped()
             error = str(wrap(exc))
             self.log("error", error)
             return self._finish("failed", error)

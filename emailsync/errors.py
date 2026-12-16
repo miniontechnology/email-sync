@@ -16,6 +16,10 @@ class SyncError(Exception):
     """Base class for errors raised by connectors."""
 
 
+class RunStopped(SyncError):
+    """The run was paused, cancelled or aborted before the operation ran"""
+
+
 class TransientError(SyncError):
     """Network/server hiccup: reconnect and retry."""
 

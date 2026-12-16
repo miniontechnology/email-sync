@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 from emailsync.accounts import check_account_compat, load_accounts, resolve_endpoint
 from emailsync.config import Settings
 from emailsync.dav.pipeline import DavMigration
+from emailsync.errors import ReauthRequired, RunStopped
 from emailsync.jobs.control import RunControl, TaskResult
 from emailsync.mail.pipeline import MailMigration
 from emailsync.mail.source import make_source
@@ -690,6 +691,14 @@ class JobManager:
                 for future, kind in ((future, futures[future]) for future in futures):
                     try:
                         result = future.result()
+                    except RunStopped:
+                        if control.aborted:
+                            error = str(control.error or "Task aborted")
+                            status = "paused" if isinstance(control.error, ReauthRequired) else "failed"
+                        else:
+                            error = None
+                            status = "paused" if control.reason == "pause" else "cancelled"
+                        result = TaskResult(status, error)
                     except BaseException as exc:
                         error = str(exc)
                         self._log(job_id, "error", f"{kind} task crashed: {traceback.format_exc()[-2000:]}")

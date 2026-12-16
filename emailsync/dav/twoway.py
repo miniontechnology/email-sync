@@ -13,7 +13,7 @@ from emailsync import db
 from emailsync.dav.collections import collection_target
 from emailsync.dav.source import hash_for_uid
 from emailsync.dav.vobjects import content_hash
-from emailsync.errors import PermanentError
+from emailsync.errors import PermanentError, RunStopped
 
 
 def _safe_filename(uid: str, kind: str) -> str:
@@ -164,6 +164,8 @@ class DavTwoWayReconciler:
                 items = (
                     self._call(lambda scope=scope: self.source.items(scope, strict=True), self.source) or []
                 )
+            except RunStopped:
+                raise
             except Exception as exc:
                 self._failed(exc)
                 self.log("warning", f"Could not snapshot DAV source collection {scope.name}: {exc}")
@@ -248,6 +250,8 @@ class DavTwoWayReconciler:
                     )
                     or []
                 )
+            except RunStopped:
+                raise
             except Exception as exc:
                 self._failed(exc)
                 self.log(
@@ -416,6 +420,8 @@ class DavTwoWayReconciler:
             if self._stopped():
                 return None
             return hash_for_uid(result[1], self.kind, uid) if result else None
+        except RunStopped:
+            raise
         except Exception as exc:
             self.log("warning", f"Could not read back DAV object {ref}: {exc}")
             return None
@@ -435,6 +441,8 @@ class DavTwoWayReconciler:
                 ),
                 self.dest,
             )
+        except RunStopped:
+            raise
         except Exception as exc:
             self._failed(exc)
             return False
@@ -470,6 +478,8 @@ class DavTwoWayReconciler:
                 ),
                 self.source,
             )
+        except RunStopped:
+            raise
         except Exception as exc:
             self._failed(exc)
             return False
@@ -518,6 +528,8 @@ class DavTwoWayReconciler:
                 return
             self._failed(exc)
             return
+        except RunStopped:
+            raise
         except Exception as exc:
             self._failed(exc)
             return
@@ -638,6 +650,8 @@ class DavTwoWayReconciler:
                     deleted = self._call(
                         lambda ref=item.ref, etag=item.etag: self.dest.delete(ref, etag), self.dest
                     )
+            except RunStopped:
+                raise
             except Exception as exc:
                 self._failed(exc)
                 continue

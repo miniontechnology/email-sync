@@ -2,6 +2,7 @@ import imaplib
 import json
 
 from emailsync import db
+from emailsync.errors import ThrottledError
 from emailsync.jobs.control import RunControl
 from emailsync.mail.pipeline import MailMigration
 from emailsync.options import Endpoint, JobConfig, Options
@@ -55,6 +56,22 @@ class ImmediateThrottleControl(RunControl):
 
     def sleep(self, _seconds):
         return self.stopped
+
+
+class StopAfterThrottleControl(RunControl):
+    def __init__(self):
+        super().__init__()
+        self.throttled = False
+
+    def throttle(self, seconds):
+        self.throttled = True
+        return super().throttle(seconds)
+
+    def wait_throttle(self, on_wait=None):
+        if self.throttled:
+            self.stop("pause")
+            return True
+        return False
 
 
 def make_store(tmp_path):
@@ -385,6 +402,66 @@ def test_pause_and_cancel_return_without_creating_ledger_rows(tmp_path):
     cancelled = MailMigration(store, job_id, make_config(), control, source_factory, dest_factory).run()
     assert cancelled.status == "cancelled"
     assert store.ledger_counts(job_id, "mail") == {}
+
+
+def test_pause_during_copy_does_not_record_item_failure(tmp_path):
+    store, job_id = make_store(tmp_path)
+    state = FakeMailState({"INBOX": [FakeMail("mid:a", b"a", ["INBOX"])]})
+    state.append_errors = [ThrottledError("slow down", 30)]
+
+    result = run_migration(
+        store,
+        job_id,
+        state,
+        options=Options(verify=False, workers=1),
+        control=StopAfterThrottleControl(),
+    )
+
+    assert result.status == "paused"
+    assert store.get_tasks(job_id)[0]["failed"] == 0
+    row = store.ledger_items(job_id, "mail")[0]
+    assert row["status"] == db.UPLOADING
+    assert not any(event["level"] == "error" for event in store.get_events(job_id))
+
+
+def test_pause_during_state_reconcile_does_not_advance_baseline(tmp_path):
+    store, job_id = make_store(tmp_path)
+    message = FakeMail("mid:flags", b"body", ["INBOX"])
+    state = FakeMailState({"INBOX": [message]})
+    assert run_migration(store, job_id, state).status == "completed"
+    row = store.ledger_items(job_id, "mail")[0]
+    old_info = row["info"]
+    message.flags = ("\\Seen",)
+    source_factory, base_dest_factory = factories(state)
+
+    def dest_factory(endpoint, options):
+        destination = base_dest_factory(endpoint, options)
+
+        def apply_state(_changes, retry):
+            def fail():
+                raise ThrottledError("slow down", 30)
+
+            return retry(fail)
+
+        destination.apply_state = apply_state
+        return destination
+
+    control = StopAfterThrottleControl()
+    result = MailMigration(
+        store,
+        job_id,
+        make_config(),
+        control,
+        source_factory=source_factory,
+        dest_factory=dest_factory,
+    ).run()
+
+    assert result.status == "paused"
+    assert store.get_tasks(job_id)[0]["failed"] == 0
+    updated_row = store.ledger_items(job_id, "mail")[0]
+    assert updated_row["info"] == old_info
+    assert updated_row["status"] == row["status"]
+    assert not any(event["level"] == "error" for event in store.get_events(job_id))
 
 
 def test_settled_flags_sync_without_upload_and_updates_baseline(tmp_path):

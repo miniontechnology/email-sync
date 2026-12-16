@@ -18,7 +18,7 @@ from emailsync.dav.jmap_dest import JmapDavDestination
 from emailsync.dav.source import DavSource, hash_for_uid
 from emailsync.dav.twoway import DavTwoWayReconciler
 from emailsync.dav.vobjects import content_hash
-from emailsync.errors import AuthError, FatalError, ReauthRequired, wrap
+from emailsync.errors import AuthError, FatalError, ReauthRequired, RunStopped, wrap
 from emailsync.jobs.control import TaskResult
 from emailsync.jobs.retry import retry_call
 from emailsync.options import JobConfig
@@ -374,6 +374,8 @@ class DavMigration:
     def _destination_hash_after_put(self, href, uid):
         try:
             current = self._retry(lambda: self.dest.get(href), self.dest)
+        except RunStopped:
+            raise
         except Exception as exc:
             self.log("warning", f"Could not read back DAV object {href}: {exc}")
             return None
@@ -402,6 +404,8 @@ class DavMigration:
         return {"href": href, "displayname": target_name}
 
     def _record_failure(self, scope, key, uid, target, error):
+        if isinstance(wrap(error), RunStopped):
+            return
         if not self.options.dry_run:
             self.store.ledger_mark(
                 self.job_id,
@@ -456,6 +460,8 @@ class DavMigration:
                     )
                 except (AuthError, FatalError):
                     raise
+                except RunStopped:
+                    return
                 except Exception as exc:
                     error = str(wrap(exc))[:1000]
                     self.store.ledger_mark(
@@ -751,6 +757,8 @@ class DavMigration:
                         future.result()
                     except (AuthError, FatalError) as exc:
                         self.control.abort(exc)
+                    except RunStopped:
+                        pass
                     except BaseException as exc:
                         self.log("error", str(wrap(exc)))
                         self._record_failure(scope.name, source_key, item.uid, target, exc)
@@ -797,6 +805,23 @@ class DavMigration:
             )
             return TaskResult(status, error)
         except BaseException as exc:
+            if self.control.stopped or self.control.aborted or isinstance(wrap(exc), RunStopped):
+                if self.control.aborted:
+                    error = str(self.control.error or "Task aborted")
+                    status = "paused" if isinstance(self.control.error, ReauthRequired) else "failed"
+                else:
+                    error = None
+                    status = "paused" if self.control.reason == "pause" else "cancelled"
+                self.progress.set_message(error or status.replace("_", " ").capitalize())
+                self.progress.flush(force=True)
+                self.store.update_task(
+                    self.job_id,
+                    self.kind,
+                    status=status,
+                    message=error or self.progress.message,
+                    finished_at=time.time(),
+                )
+                return TaskResult(status, error)
             error = str(wrap(exc))
             self.log("error", error)
             self.progress.flush(force=True)

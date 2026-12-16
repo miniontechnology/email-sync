@@ -3,7 +3,7 @@
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 
-from emailsync.errors import PermanentError
+from emailsync.errors import PermanentError, RunStopped
 from emailsync.mail.folders import gmail_folder_label, gmail_real_targets, map_source_folder
 from emailsync.mail.index import DestIndex
 from emailsync.mail.state import DestCopy, StateChange, normalize_flags
@@ -334,6 +334,8 @@ class TwoWayReconciler:
                 if self.source.has_message(target, key):
                     self._put_pair(key, "ignored", [], [], entry.folders, entry.flags, entry.mixed_flags)
                     return
+            except RunStopped:
+                raise
             except Exception as exc:
                 self.warning_count += 1
                 if self.warning_count <= 20:
@@ -348,6 +350,8 @@ class TwoWayReconciler:
             raw = self.retry(lambda: self.dest.fetch_raw(copy.ref), self.dest)
             date = self.retry(lambda: self.dest.fetch_internaldate(copy.ref), self.dest)
             self.source.append(target, raw, entry.flags, date)
+        except RunStopped:
+            raise
         except Exception as exc:
             self.warning_count += 1
             if self.warning_count <= 20:
@@ -475,6 +479,8 @@ class TwoWayReconciler:
                         )
                         if not removed:
                             raise PermanentError("Source lacks UIDPLUS; folder removal was skipped")
+        except RunStopped:
+            raise
         except Exception as exc:
             self.warning_count += 1
             if self.warning_count <= 20:
@@ -723,6 +729,8 @@ class TwoWayReconciler:
                     self.retry(lambda item=item: self.dest.to_trash(item["copies"]), self.dest)
                 self.store.pairs_delete(self.job_id, [item["key"]])
                 self.progress.increment("__total__", "trashed")
+            except RunStopped:
+                raise
             except Exception as exc:
                 self.failed(str(exc))
                 self.log(f"Could not move {item['key']} to Trash; will retry: {exc}", "warning")

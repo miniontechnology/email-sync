@@ -5,6 +5,7 @@ from emailsync.errors import (
     AuthError,
     FatalError,
     PermanentError,
+    RunStopped,
     ThrottledError,
     TransientError,
     backoff,
@@ -43,13 +44,15 @@ def retry_call(
     no_hint_throttles = 0
     while not control.stopped and not control.aborted:
         if control.wait_throttle(on_wait):
-            break
+            raise RunStopped("Run stopped before the operation completed")
         if control.stopped or control.aborted:
-            break
+            raise RunStopped("Run stopped before the operation completed")
         try:
             return operation()
         except BaseException as exc:
             error = wrap(exc)
+            if isinstance(error, RunStopped):
+                raise error from None
             if isinstance(error, (AuthError, FatalError)):
                 raise error from exc
             if isinstance(error, ThrottledError):
@@ -77,9 +80,9 @@ def retry_call(
                     if isinstance(reconnect_error, (AuthError, FatalError)):
                         raise reconnect_error from reconnect_exc
                 if control.sleep(backoff(attempt)):
-                    break
+                    raise RunStopped("Run stopped before the operation completed") from exc
                 continue
             if isinstance(error, PermanentError):
                 raise error from exc
             raise error from exc
-    return None
+    raise RunStopped("Run stopped before the operation completed")

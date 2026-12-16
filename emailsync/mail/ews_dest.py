@@ -10,7 +10,7 @@ from exchangelib.errors import ErrorItemNotFound
 from exchangelib.folders import Messages
 
 from emailsync.connectors.ews import call_ews, make_ews_account, release_ews_account
-from emailsync.errors import AuthError, FatalError, PermanentError, wrap
+from emailsync.errors import AuthError, FatalError, PermanentError, RunStopped, wrap
 from emailsync.mail.dest import StateApplyResult
 from emailsync.mail.ews_folders import EwsFolderEntry, walk_ews_folders
 from emailsync.mail.fingerprint import key_from_ews
@@ -288,6 +288,8 @@ class EwsDest:
     @staticmethod
     def _record_error(change: StateChange, errors: dict[str, str], exc: Exception) -> None:
         error = wrap(exc)
+        if isinstance(error, RunStopped):
+            raise error
         if isinstance(error, (AuthError, FatalError)):
             raise error from exc
         errors[change.source_key] = str(error)

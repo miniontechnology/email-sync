@@ -3,7 +3,14 @@ import time
 
 import pytest
 
-from emailsync.errors import AuthError, ThrottledError, TransientError, backoff, throttle_backoff
+from emailsync.errors import (
+    AuthError,
+    RunStopped,
+    ThrottledError,
+    TransientError,
+    backoff,
+    throttle_backoff,
+)
 from emailsync.jobs.control import RunControl
 from emailsync.jobs.retry import MAX_ATTEMPTS, retry_call
 
@@ -155,6 +162,56 @@ def test_retry_call_stops_after_seven_transient_attempts(monkeypatch):
     assert connection.reconnects == 6
 
 
+def test_retry_call_raises_when_stopped_before_first_attempt():
+    control = RunControl()
+    control.stop("pause")
+    calls = 0
+
+    def operation():
+        nonlocal calls
+        calls += 1
+
+    with pytest.raises(RunStopped, match="Run stopped before the operation completed"):
+        retry_call(operation, control)
+
+    assert calls == 0
+
+
+def test_retry_call_propagates_run_stopped_from_nested_operation():
+    control = NoWaitControl()
+    error = RunStopped("Run stopped before the operation completed")
+
+    def operation():
+        raise error
+
+    with pytest.raises(RunStopped) as caught:
+        retry_call(operation, control)
+
+    assert caught.value is error
+
+
+def test_retry_call_raises_when_stopped_during_transient_backoff(monkeypatch):
+    control = NoWaitControl()
+    calls = 0
+    monkeypatch.setattr("emailsync.jobs.retry.backoff", lambda _attempt: 2)
+
+    def stop_during_sleep(_seconds):
+        control.stopped = True
+        return True
+
+    monkeypatch.setattr(control, "sleep", stop_during_sleep)
+
+    def operation():
+        nonlocal calls
+        calls += 1
+        raise TransientError("temporary")
+
+    with pytest.raises(RunStopped, match="Run stopped before the operation completed"):
+        retry_call(operation, control)
+
+    assert calls == 1
+
+
 def test_control_sleep_wakes_on_stop():
     control = RunControl()
     thread = threading.Thread(target=lambda: (time.sleep(0.02), control.stop("cancel")))
@@ -183,7 +240,7 @@ def test_retry_call_does_not_run_operation_if_aborted_during_throttle_wait(monke
     sleeping = threading.Event()
     actual_sleep = control.sleep
     calls = 0
-    result = []
+    stopped_errors = []
 
     def observe_sleep(seconds, throttle_padding=0.0):
         sleeping.set()
@@ -195,14 +252,21 @@ def test_retry_call_does_not_run_operation_if_aborted_during_throttle_wait(monke
         return "unexpected"
 
     monkeypatch.setattr(control, "sleep", observe_sleep)
-    worker = threading.Thread(target=lambda: result.append(retry_call(operation, control)))
+
+    def run():
+        try:
+            retry_call(operation, control)
+        except RunStopped as exc:
+            stopped_errors.append(exc)
+
+    worker = threading.Thread(target=run)
     worker.start()
     assert sleeping.wait(1)
     control.abort(AuthError("denied"))
     worker.join(0.5)
 
     assert not worker.is_alive()
-    assert result == [None]
+    assert len(stopped_errors) == 1
     assert calls == 0
 
 
@@ -221,7 +285,8 @@ def test_retry_call_rechecks_abort_after_throttle_wait(monkeypatch):
 
     monkeypatch.setattr(control, "wait_throttle", abort_before_wait_returns)
 
-    assert retry_call(operation, control) is None
+    with pytest.raises(RunStopped):
+        retry_call(operation, control)
     assert calls == 0
 
 
@@ -283,7 +348,7 @@ def test_wait_throttle_returns_promptly_when_stopped():
 def test_retry_call_stops_promptly_during_throttle_wait(monkeypatch):
     control = RunControl()
     calls = 0
-    result = []
+    stopped_errors = []
     operation_started = threading.Event()
     monkeypatch.setattr("emailsync.jobs.control.random.uniform", lambda low, _high: low)
 
@@ -293,7 +358,13 @@ def test_retry_call_stops_promptly_during_throttle_wait(monkeypatch):
         operation_started.set()
         raise ThrottledError("slow down", 60)
 
-    worker = threading.Thread(target=lambda: result.append(retry_call(operation, control)))
+    def run():
+        try:
+            retry_call(operation, control)
+        except RunStopped as exc:
+            stopped_errors.append(exc)
+
+    worker = threading.Thread(target=run)
     worker.start()
     assert operation_started.wait(1)
     deadline = time.monotonic() + 1
@@ -303,5 +374,5 @@ def test_retry_call_stops_promptly_during_throttle_wait(monkeypatch):
     worker.join(0.5)
 
     assert not worker.is_alive()
-    assert result == [None]
+    assert len(stopped_errors) == 1
     assert calls == 1
