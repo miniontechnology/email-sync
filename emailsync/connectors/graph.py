@@ -104,11 +104,11 @@ class GraphClient:
         if status == 412:
             raise GraphPreconditionFailedError(f"Microsoft Graph returned HTTP 412: {message}")
         if method == "POST" and status in (429, 503):
-            retry_after = response.headers.get("Retry-After")
+            retry_after = retry_after_seconds(response.headers.get("Retry-After"))
             if retry_after is not None:
                 raise ThrottledError(
                     f"Microsoft Graph returned HTTP {status}: {message}",
-                    retry_after_seconds(retry_after),
+                    retry_after,
                 )
             raise PermanentError(
                 f"Microsoft Graph POST returned HTTP {status} without Retry-After: {message}"
