@@ -632,7 +632,7 @@ def test_state_apply_per_change_errors_set_retryable_count(tmp_path, error, retr
     def dest_factory(endpoint, options):
         destination = base_dest_factory(endpoint, options)
 
-        def apply_state(changes, _retry):
+        def apply_state(changes, retry):
             return {change.source_key: error for change in changes}
 
         destination.apply_state = apply_state
@@ -667,7 +667,7 @@ def test_whole_state_apply_transient_error_counts_each_change_as_retryable(tmp_p
     def dest_factory(endpoint, options):
         destination = base_dest_factory(endpoint, options)
 
-        def apply_state(_changes, _retry):
+        def apply_state(_changes, retry):
             raise TransientError("temporary state update failure")
 
         destination.apply_state = apply_state
@@ -684,10 +684,7 @@ def test_whole_state_apply_transient_error_counts_each_change_as_retryable(tmp_p
 
     assert result.status == "completed_with_errors"
     assert result.retryable == 2
-    assert all(
-        row["error"] == "temporary state update failure"
-        for row in store.ledger_items(job_id, "mail")
-    )
+    assert all(row["error"] == "temporary state update failure" for row in store.ledger_items(job_id, "mail"))
 
 
 def test_settled_flags_sync_without_upload_and_updates_baseline(tmp_path):
