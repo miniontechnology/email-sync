@@ -258,6 +258,72 @@ def test_contact_copy_and_rerun_skip_by_uid(tmp_path):
     assert store.get_tasks(job_id)[0]["already"] == 1
 
 
+def test_dav_scope_prefetches_ledger_rows_in_one_batch(tmp_path):
+    store = db.Store(tmp_path / "contacts.db")
+    job_id = store.create_job("contacts", {}, None)
+    items = [_contact(f"person-{i}", f"Person {i}") for i in range(3)]
+    state = State({"Default": items}, {})
+    calls = []
+    ledger_get_many = store.ledger_get_many
+
+    def counted_ledger_get_many(job_id, kind, keys):
+        keys = list(keys)
+        calls.append(keys)
+        return ledger_get_many(job_id, kind, keys)
+
+    store.ledger_get_many = counted_ledger_get_many
+
+    result = migrate(store, job_id, "contacts", state)
+
+    assert result.status == "completed"
+    assert calls == [["Default|person-0", "Default|person-1", "Default|person-2"]]
+
+
+def test_duplicate_dav_uid_refreshes_ledger_after_baseline_write(tmp_path):
+    store = db.Store(tmp_path / "contacts.db")
+    job_id = store.create_job("contacts", {}, None)
+    original = DavItem(
+        "person-1",
+        _contact("person-1", "One").data,
+        "fp:One",
+        ref="default/person-1.vcf",
+        etag='"etag-original"',
+    )
+    changed = _contact("person-1", "Changed")
+    state = State({"Default": [original, changed]}, {"default": [original]})
+    options = Options(update_changed_items=True, workers=1, verify=False)
+    store.ledger_mark(
+        job_id,
+        "contacts",
+        "Default|person-1",
+        db.DONE,
+        match_key=original.uid,
+        targets=["Default"],
+        dest_ref=original.ref,
+    )
+
+    calls = []
+    ledger_get_many = store.ledger_get_many
+
+    def counted_ledger_get_many(job_id, kind, keys):
+        keys = list(keys)
+        calls.append(keys)
+        return ledger_get_many(job_id, kind, keys)
+
+    store.ledger_get_many = counted_ledger_get_many
+
+    result = migrate(store, job_id, "contacts", state, options)
+
+    assert result.status == "completed"
+    assert calls == [
+        ["Default|person-1", "Default|person-1"],
+        ["Default|person-1"],
+        ["Default|person-1"],
+    ]
+    assert len(state.update_calls) == 1
+    assert state.destination["default"][0].data == changed.data
+
+
 def _contact(uid, name, phone=True, note=""):
     lines = ["BEGIN:VCARD", "VERSION:3.0", f"UID:{uid}", f"FN:{name}"]
     if phone:

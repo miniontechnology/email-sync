@@ -670,6 +670,11 @@ class DavMigration:
                 items = self._retry(lambda scope=scope: source.items(scope), source) or []
                 self.progress.total(scope.name, len(items))
                 counts = Counter(item.uid for item in items)
+                rows = self.store.ledger_get_many(
+                    self.job_id,
+                    self.kind,
+                    [f"{scope.name}|{item.uid}" for item in items],
+                )
                 self._two_way_ambiguous_keys.update(
                     f"{scope.name}|{item.uid}" for item in items if item.ambiguous or counts[item.uid] > 1
                 )
@@ -694,7 +699,11 @@ class DavMigration:
                     if self.control.stopped or self.control.aborted:
                         break
                     source_key = f"{scope.name}|{item.uid}"
-                    row = self.store.ledger_get_many(self.job_id, self.kind, [source_key]).get(source_key)
+                    row = (
+                        self.store.ledger_get_many(self.job_id, self.kind, [source_key]).get(source_key)
+                        if counts[item.uid] > 1
+                        else rows.get(source_key)
+                    )
                     if row and row["status"] in db.SETTLED:
                         if self._two_way_active:
                             self.progress.update(scope.name, "already")
