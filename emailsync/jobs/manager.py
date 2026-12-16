@@ -23,6 +23,7 @@ from emailsync.options import JobConfig
 from emailsync.settings.pipeline import SettingsMigration
 
 _ACTIVE = {"queued", "running"}
+RETRY_PASS_DELAY_SECONDS = 60.0
 _RESUMABLE = {
     "paused",
     "cancelled",
@@ -667,6 +668,29 @@ class JobManager:
             return self.mail_factory(self.store, job_id, config, control, **kwargs)
         return self.dav_factory(self.store, job_id, kind, config, control, log=log)
 
+    def _run_kind(self, job_id, kind, config, control):
+        result = self._migration(job_id, kind, config, control).run()
+        if (
+            kind != "settings"
+            and result.status == "completed_with_errors"
+            and result.retryable > 0
+            and not config.options.dry_run
+            and not control.stopped
+            and not control.aborted
+        ):
+            retryable = result.retryable
+            self._log(
+                job_id,
+                "warning",
+                f"{kind}: {retryable} item(s) failed on temporary errors; "
+                f"retrying them in {RETRY_PASS_DELAY_SECONDS:.0f} s",
+            )
+            if control.sleep(RETRY_PASS_DELAY_SECONDS):
+                return result
+            result = self._migration(job_id, kind, config, control).run()
+            self._log(job_id, "info", f"{kind}: retry pass finished with status {result.status}")
+        return result
+
     def _run_job(self, job_id):
         control = RunControl()
         with self._lock:
@@ -682,11 +706,12 @@ class JobManager:
             config = self._load_config(job)
             results = {}
             kinds = config.enabled_kinds()
+            controls = {kind: control.child() for kind in kinds}
             with ThreadPoolExecutor(
                 max_workers=max(1, len(kinds)), thread_name_prefix=f"job-{job_id}-task"
             ) as pool:
                 futures = {
-                    pool.submit(self._migration(job_id, kind, config, control).run): kind for kind in kinds
+                    pool.submit(self._run_kind, job_id, kind, config, controls[kind]): kind for kind in kinds
                 }
                 for future, kind in ((future, futures[future]) for future in futures):
                     try:

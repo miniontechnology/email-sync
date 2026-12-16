@@ -5,8 +5,9 @@ from emailsync.dav.ews_dest import EwsContactsDestination
 from emailsync.dav.jmap_dest import JmapDavDestination
 from emailsync.dav.pipeline import DavDestination, DavMigration
 from emailsync.dav.source import DavItem, DavScope, DavSource
-from emailsync.errors import ThrottledError
+from emailsync.errors import ThrottledError, TransientError
 from emailsync.jobs.control import RunControl
+from emailsync.jobs.retry import MAX_ATTEMPTS
 from emailsync.options import Endpoint, JobConfig, Options
 
 
@@ -23,6 +24,7 @@ class State:
     collections: list | None = None
     direct: bool = False
     home: str = "home"
+    put_errors: list = field(default_factory=list)
 
 
 class Source:
@@ -87,6 +89,8 @@ class Destination:
 
     def put(self, collection, filename, data):
         self.state.put_calls += 1
+        if self.state.put_errors:
+            raise self.state.put_errors.pop(0)
         destination = self.state.destination.setdefault(collection["href"], [])
         if any(item.data == data for item in destination):
             return False
@@ -540,7 +544,9 @@ def test_upload_response_loss_is_safe_to_resume(tmp_path):
     job_id = store.create_job("contacts", {}, None)
     data = b"BEGIN:VCARD\r\nVERSION:3.0\r\nUID:person-1\r\nFN:Person\r\nEND:VCARD\r\n"
     state = State({"Default": [DavItem("person-1", data, "fp:person")]}, {}, fail_after_put=True)
-    assert migrate(store, job_id, "contacts", state).status == "completed_with_errors"
+    result = migrate(store, job_id, "contacts", state)
+    assert result.status == "completed_with_errors"
+    assert result.retryable == 0
     assert len(state.destination["default"]) == 1
     assert migrate(store, job_id, "contacts", state).status == "completed"
     assert len(state.destination["default"]) == 1
@@ -564,6 +570,23 @@ def test_pause_during_dav_copy_does_not_record_item_failure(tmp_path, monkeypatc
     row = store.ledger_items(job_id, "contacts", limit=None)[0]
     assert row["status"] == db.UPLOADING
     assert not any(event["level"] == "error" for event in store.get_events(job_id))
+
+
+def test_transient_dav_put_failures_are_counted_as_retryable(tmp_path, monkeypatch):
+    store = db.Store(tmp_path / "transient-contacts.db")
+    job_id = store.create_job("contacts", {}, None)
+    data = b"BEGIN:VCARD\r\nVERSION:3.0\r\nUID:person-1\r\nFN:Person\r\nEND:VCARD\r\n"
+    state = State(
+        {"Default": [DavItem("person-1", data, "fp:person")]},
+        {},
+        put_errors=[TransientError("temporary upload failure") for _ in range(MAX_ATTEMPTS)],
+    )
+    monkeypatch.setattr("emailsync.jobs.retry.backoff", lambda _attempt: 0)
+
+    result = migrate(store, job_id, "contacts", state)
+
+    assert result.status == "completed_with_errors"
+    assert result.retryable == 1
 
 
 def test_calendar_target_matches_display_name_case_insensitively(tmp_path):

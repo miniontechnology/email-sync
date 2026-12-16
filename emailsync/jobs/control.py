@@ -6,14 +6,23 @@ from datetime import datetime
 THROTTLE_STAGGER_SECONDS = 5.0
 
 
-class RunControl:
+class _SharedRunState:
     def __init__(self):
-        self._stop = threading.Event()
-        self._abort = threading.Event()
-        self._lock = threading.Lock()
-        self._reason: str | None = None
-        self._error: BaseException | None = None
+        self.lock = threading.Lock()
+        self.reason: str | None = None
+        self.error: BaseException | None = None
+
+
+class RunControl:
+    def __init__(self, _stop=None, _abort=None, _shared=None):
+        self._stop = _stop if _stop is not None else threading.Event()
+        self._abort = _abort if _abort is not None else threading.Event()
+        self._shared = _shared if _shared is not None else _SharedRunState()
+        self._throttle_lock = threading.Lock()
         self._throttled_until = 0.0
+
+    def child(self) -> "RunControl":
+        return RunControl(self._stop, self._abort, self._shared)
 
     @property
     def stopped(self) -> bool:
@@ -21,8 +30,8 @@ class RunControl:
 
     @property
     def reason(self) -> str | None:
-        with self._lock:
-            return self._reason
+        with self._shared.lock:
+            return self._shared.reason
 
     @property
     def aborted(self) -> bool:
@@ -30,30 +39,30 @@ class RunControl:
 
     @property
     def error(self) -> BaseException | None:
-        with self._lock:
-            return self._error
+        with self._shared.lock:
+            return self._shared.error
 
     def stop(self, reason: str) -> None:
         if reason not in ("pause", "cancel"):
             raise ValueError("stop reason must be 'pause' or 'cancel'")
-        with self._lock:
-            self._reason = reason
+        with self._shared.lock:
+            self._shared.reason = reason
         self._stop.set()
 
     def abort(self, error: BaseException) -> None:
-        with self._lock:
-            if self._error is None:
-                self._error = error
+        with self._shared.lock:
+            if self._shared.error is None:
+                self._shared.error = error
         self._abort.set()
 
     def throttle(self, seconds: float) -> float:
-        with self._lock:
+        with self._throttle_lock:
             self._throttled_until = max(self._throttled_until, time.monotonic() + max(0, seconds))
             return self._throttled_until
 
     @property
     def throttled_until(self) -> float:
-        with self._lock:
+        with self._throttle_lock:
             return self._throttled_until
 
     def sleep(self, seconds: float, throttle_padding: float = 0.0) -> bool:
@@ -83,9 +92,10 @@ class RunControl:
 
 
 class TaskResult:
-    def __init__(self, status: str, error: str | None = None):
+    def __init__(self, status: str, error: str | None = None, retryable: int = 0):
         self.status = status
         self.error = error
+        self.retryable = retryable
 
     def __iter__(self):
         yield self.status

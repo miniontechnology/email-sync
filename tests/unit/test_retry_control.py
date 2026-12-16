@@ -11,8 +11,16 @@ from emailsync.errors import (
     backoff,
     throttle_backoff,
 )
-from emailsync.jobs.control import RunControl
+from emailsync.jobs.control import RunControl, TaskResult
 from emailsync.jobs.retry import MAX_ATTEMPTS, retry_call
+
+
+def test_task_result_retryable_preserves_existing_equality_and_repr():
+    result = TaskResult("completed", retryable=2)
+
+    assert tuple(result) == ("completed", None)
+    assert result == TaskResult("completed")
+    assert repr(result) == "TaskResult(status='completed', error=None)"
 
 
 class Reconnectable:
@@ -232,6 +240,65 @@ def test_control_sleep_wakes_on_abort():
 
     thread.join()
     assert time.monotonic() - started < 1
+
+
+def test_child_throttle_deadlines_are_isolated():
+    parent = RunControl()
+    child = parent.child()
+    sibling = parent.child()
+
+    deadline = child.throttle(60)
+
+    assert child.throttled_until == deadline
+    assert parent.throttled_until == 0
+    assert sibling.throttled_until == 0
+
+
+def test_parent_stop_stops_child():
+    parent = RunControl()
+    child = parent.child()
+
+    parent.stop("pause")
+
+    assert child.stopped
+    assert child.reason == "pause"
+
+
+def test_child_abort_is_shared_with_parent_and_siblings():
+    parent = RunControl()
+    child = parent.child()
+    sibling = parent.child()
+    error = AuthError("denied")
+
+    child.abort(error)
+
+    assert parent.aborted
+    assert sibling.aborted
+    assert parent.error is error
+    assert sibling.error is error
+
+
+def test_sibling_sleep_wakes_on_child_abort(monkeypatch):
+    parent = RunControl()
+    sleeper = parent.child()
+    aborter = parent.child()
+    entered_wait = threading.Event()
+    actual_wait = parent._stop.wait
+    result = []
+
+    def observe_wait(timeout=None):
+        entered_wait.set()
+        return actual_wait(timeout)
+
+    monkeypatch.setattr(parent._stop, "wait", observe_wait)
+    worker = threading.Thread(target=lambda: result.append(sleeper.sleep(10)))
+    worker.start()
+    assert entered_wait.wait(1)
+    aborter.abort(AuthError("denied"))
+    worker.join(0.5)
+
+    assert not worker.is_alive()
+    assert result == [True]
 
 
 def test_retry_call_does_not_run_operation_if_aborted_during_throttle_wait(monkeypatch):
