@@ -955,7 +955,7 @@ class MailMigration:
         except BaseException as exc:
             if self.control.stopped or self.control.aborted or isinstance(wrap(exc), RunStopped):
                 for thread in workers:
-                    thread.join(timeout=1)
+                    thread.join()
                 if self.control.aborted:
                     error = str(self.control.error or "Task aborted")
                     status = "paused" if isinstance(self.control.error, ReauthRequired) else "failed"

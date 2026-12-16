@@ -1,8 +1,10 @@
 import imaplib
 import json
+import threading
+import time
 
 from emailsync import db
-from emailsync.errors import ThrottledError
+from emailsync.errors import RunStopped, ThrottledError
 from emailsync.jobs.control import RunControl
 from emailsync.mail.pipeline import MailMigration
 from emailsync.options import Endpoint, JobConfig, Options
@@ -422,6 +424,102 @@ def test_pause_during_copy_does_not_record_item_failure(tmp_path):
     row = store.ledger_items(job_id, "mail")[0]
     assert row["status"] == db.UPLOADING
     assert not any(event["level"] == "error" for event in store.get_events(job_id))
+
+
+def test_pause_during_scan_waits_for_inflight_upload(tmp_path, monkeypatch):
+    store, job_id = make_store(tmp_path)
+    state = FakeMailState(
+        {"INBOX": [FakeMail(f"mid:{number}", str(number).encode(), ["INBOX"]) for number in range(3)]}
+    )
+    control = RunControl()
+    upload_started = threading.Event()
+    release_upload = threading.Event()
+    upload_finished = threading.Event()
+    scan_paused = threading.Event()
+    run_returned = threading.Event()
+    order = []
+    order_lock = threading.Lock()
+    source_factory, base_dest_factory = factories(state)
+    monkeypatch.setattr("emailsync.mail.pipeline.MAX_BATCH_MESSAGES", 1)
+
+    def blocking_source_factory(endpoint, options):
+        source = source_factory(endpoint, options)
+        fetch_meta = source.fetch_meta
+
+        def fetch_meta_with_pause(scope, uids):
+            metas = fetch_meta(scope, uids)
+            pause_uid = state.messages["INBOX"][2].uid
+
+            class BlockingMetadata(dict):
+                def get(self, uid, default=None):
+                    if uid == pause_uid:
+                        if not upload_started.wait(timeout=5):
+                            raise AssertionError("worker upload did not start")
+                        with order_lock:
+                            order.append("scan_paused")
+                        control.stop("pause")
+                        scan_paused.set()
+                        raise RunStopped("Run stopped during scan")
+                    return super().get(uid, default)
+
+            return BlockingMetadata(metas)
+
+        source.fetch_meta = fetch_meta_with_pause
+        return source
+
+    def blocking_dest_factory(endpoint, options):
+        destination = base_dest_factory(endpoint, options)
+        upload = destination.upload
+
+        def upload_while_blocked(*args, **kwargs):
+            upload_started.set()
+            if not release_upload.wait(timeout=5):
+                raise AssertionError("upload was not released")
+            result = upload(*args, **kwargs)
+            upload_finished.set()
+            with order_lock:
+                order.append("upload_finished")
+            return result
+
+        destination.upload = upload_while_blocked
+        return destination
+
+    migration = MailMigration(
+        store,
+        job_id,
+        make_config(),
+        control,
+        source_factory=blocking_source_factory,
+        dest_factory=blocking_dest_factory,
+    )
+    results = []
+
+    def run():
+        results.append(migration.run())
+        with order_lock:
+            order.append("run_return")
+        run_returned.set()
+
+    def release_later():
+        if upload_started.wait(timeout=5):
+            time.sleep(1.25)
+            release_upload.set()
+
+    runner = threading.Thread(target=run, daemon=True)
+    releaser = threading.Thread(target=release_later, daemon=True)
+    runner.start()
+    releaser.start()
+    try:
+        assert scan_paused.wait(timeout=5)
+        assert run_returned.wait(timeout=5)
+        assert upload_finished.wait(timeout=5)
+    finally:
+        release_upload.set()
+        runner.join(timeout=5)
+        releaser.join(timeout=5)
+
+    assert results[0].status == "paused"
+    assert order.index("upload_finished") < order.index("run_return")
 
 
 def test_pause_during_state_reconcile_does_not_advance_baseline(tmp_path):
