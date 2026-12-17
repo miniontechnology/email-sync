@@ -46,7 +46,6 @@ document.addEventListener("DOMContentLoaded", () => {
       const isEws = type === "ews";
       const presetOAuth = isGoogle || isMicrosoft;
       if (presetOAuth && authMethodSelect) authMethodSelect.value = "oauth";
-      if (isEws && authMethodSelect) authMethodSelect.value = "password";
       const tokenOption = authMethodSelect?.querySelector('option[value="token"]');
       if (tokenOption) tokenOption.hidden = type === "imap";
       if (type === "imap" && authMethodSelect?.value === "token") authMethodSelect.value = "password";
