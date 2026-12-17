@@ -1310,6 +1310,10 @@ def test_web_dashboard_detail_validation_and_secret_redaction(tmp_path):
             "Keeps eligible mail, contacts, and calendars synchronized; "
             "large deletion changes pause for review."
         ) in form.text
+        assert "Pause if more than this many items would be deleted or moved to Trash" in form.text
+        assert (
+            "Pause if more than this percent of a folder or collection would be deleted or moved to Trash"
+        ) in form.text
         mail_source = form.text.split('name="mail_source_type"', 1)[1].split("</select>", 1)[0]
         mail_dest = form.text.split('name="mail_dest_type"', 1)[1].split("</select>", 1)[0]
         assert '<option value="ews"' in mail_source
