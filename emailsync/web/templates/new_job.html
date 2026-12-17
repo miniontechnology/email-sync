@@ -181,8 +181,8 @@
     <div class="option-group" data-deletion-safety hidden>
       <h3>Deletion safety</h3>
       <div class="options-grid">
-        <label class="field"><span>Pause if more than this many messages move to Trash</span><input type="number" name="max_deletions" min="0" value="{{ values.get('max_deletions','50') }}"></label>
-        <label class="field"><span>Pause if more than this percent of a folder moves to Trash</span><input type="number" name="max_deletion_percent" min="0" max="100" value="{{ values.get('max_deletion_percent','10') }}"></label>
+        <label class="field"><span>Pause if more than this many items would be deleted or moved to Trash</span><input type="number" name="max_deletions" min="0" value="{{ values.get('max_deletions','50') }}"></label>
+        <label class="field"><span>Pause if more than this percent of a folder or collection would be deleted or moved to Trash</span><input type="number" name="max_deletion_percent" min="0" max="100" value="{{ values.get('max_deletion_percent','10') }}"></label>
       </div>
     </div>
     <div class="option-group" data-mail-options {% if values.get('mail_source_type', 'none') == 'none' %}hidden{% endif %}>

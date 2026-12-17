@@ -1,7 +1,7 @@
 # Roadmap
 
-Things deliberately left out of v1 so the core migration path could be made reliable first.
-Roughly in priority order; open an issue/PR to reprioritise.
+Deferred work and items not yet verified against real services. The core migration path is
+implemented; open an issue or PR to reprioritise.
 
 ## Sources & destinations
 - **Google account preset** for generic OAuth sign-in (requires a user-supplied Google Cloud OAuth
@@ -25,8 +25,8 @@ Roughly in priority order; open an issue/PR to reprioritise.
   against a real tenant.
 - EWS one-way mail, contacts and calendars sources and destinations for on-premises Exchange and
   Stalwart Exchange mode — done. Multi-step calendar crash recovery on servers that discard named
-  properties and attachment/photo round trips on Stalwart remain unverified. Use Microsoft 365 for
-  Exchange Online as EWS is retired there.
+  properties and attachment/photo round trips on Stalwart remain unverified. Microsoft is retiring
+  EWS in Exchange Online; use Microsoft 365 endpoints for Exchange Online.
 - Exchange ActiveSync not planned (built for phones; not faster than IMAP or Graph).
 - Sieve filters, JMAP vacation responses, and signatures — done for ManageSieve/JMAP endpoints.
 - Gmail account settings and cross-format filter translation — done.
@@ -49,12 +49,16 @@ Roughly in priority order; open an issue/PR to reprioritise.
 ## Performance
 - IMAP destination: `APPEND` once + server-side `COPY`/`MULTIAPPEND` for messages with several
   labels (currently appended once per target folder).
-- JMAP destination: batching several `Email/import` calls per request.
+- JMAP destination: batching several `Email/import` calls per request. A one-request Blob/upload
+  plus Email/import back-reference experiment failed under load on Stalwart 1.2.0, so uploads stay
+  two requests.
 - Graph `$batch` for faster destination writes.
+- Adaptive worker counts when servers throttle.
 - Streaming very large messages to disk instead of memory.
 
 ## App
-- Authentication / multi-user access control for the web UI.
+- Multi-user authentication and role-based access control for the web UI. A single shared password
+  already protects the current UI.
 - Per-folder, address-book, and calendar selection checkboxes in the UI — done.
 - Notifications (email/webhook) on completion or failure, with scheduled summaries — done.
 - Export of the ledger / migration report as CSV.
@@ -67,4 +71,5 @@ Roughly in priority order; open an issue/PR to reprioritise.
 - Microsoft 365 app-only access.
 - A real Google Takeout export.
 - Dovecot/Cyrus master-user and SASL authorize-as logins.
-- The account and job forms in a browser.
+- The account and job forms were screenshot-reviewed in a browser, but have not been end-to-end
+  verified through a browser against real services.

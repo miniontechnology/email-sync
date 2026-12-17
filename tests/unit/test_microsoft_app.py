@@ -643,6 +643,12 @@ def test_microsoft_app_account_saves_secret_and_shows_setup_without_rendering_it
         assert f"New-ServicePrincipal -AppId {CLIENT_ID}" in edit_page.text
         assert "<Enterprise application object ID>" in html.unescape(edit_page.text)
         assert "Exchange RBAC for Applications" in edit_page.text
+        assert "Contacts.ReadWrite" in edit_page.text
+        assert "Calendars.ReadWrite" in edit_page.text
+        assert "MailboxSettings.ReadWrite" in edit_page.text
+        assert "Mail.ReadWrite" in edit_page.text
+        assert "Application Contacts.ReadWrite" in edit_page.text
+        assert "Application Calendars.ReadWrite" in edit_page.text
         assert 'data-admin-mode="microsoft"' in client.get("/jobs/new").text
 
         accounts_page = client.get("/accounts")
