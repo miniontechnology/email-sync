@@ -161,7 +161,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const syncFlags = document.querySelector('[name="sync_flags_labels"]');
     const removeStale = document.querySelector("[data-remove-stale-labels]");
     if (removeStale) {
-      removeStale.hidden = !mailGmailOptionsVisible || !syncFlags?.checked;
+      removeStale.hidden = mailSource === "none" || !syncFlags?.checked;
     }
     const deletionSafety = document.querySelector("[data-deletion-safety]");
     if (deletionSafety) deletionSafety.hidden = !twoWayInput?.checked;

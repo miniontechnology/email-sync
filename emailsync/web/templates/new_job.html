@@ -213,7 +213,7 @@
         <label class="check-field"><input type="checkbox" name="skip_deleted" {% if not values or values.get('skip_deleted') %}checked{% endif %}><span>Skip deleted mail</span></label>
         <label class="check-field"><input type="checkbox" name="verify" {% if not values or values.get('verify') %}checked{% endif %}><span>Verify copied mail</span></label>
         <label class="check-field"><input type="checkbox" name="sync_flags_labels" {% if not values or values.get('sync_flags_labels') %}checked{% endif %}><span>Update flags and labels on copied mail</span></label>
-        <label class="check-field" data-remove-stale-labels {% if values.get('mail_source_type', 'none') not in ("gmail", "mbox") or (values and not values.get('sync_flags_labels')) %}hidden{% endif %}><input type="checkbox" name="remove_stale_labels" {% if values.get('remove_stale_labels') %}checked{% endif %}><span>Also remove from folders whose label was removed</span></label>
+        <label class="check-field" data-remove-stale-labels {% if values.get('mail_source_type', 'none') == 'none' or (values and not values.get('sync_flags_labels')) %}hidden{% endif %}><input type="checkbox" name="remove_stale_labels" {% if values.get('remove_stale_labels') %}checked{% endif %}><span>Also remove from folders whose label was removed</span></label>
       </div>
     </div>
     <div class="option-group" data-gmail-label-options {% if not mail_gmail_options_visible and not settings_configured %}hidden{% endif %}>
