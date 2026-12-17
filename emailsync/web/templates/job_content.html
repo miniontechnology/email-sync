@@ -28,7 +28,7 @@
       <div><strong>{{ task.copied }}</strong><span>Copied</span></div><div><strong>{{ task.skipped }}</strong><span>Skipped</span></div>
       <div><strong>{{ task.updated }}</strong><span>Updated</span></div>
       <div><strong>{{ task.failed }}</strong><span>Failed</span></div>{% if task.bytes %}<div><strong>{{ task.rate }} KB/s</strong><span>Average rate</span></div>{% endif %}
-      {% if task.kind in ("contacts", "calendars") %}<div><strong>{{ task.copied_back }}</strong><span>Copied back</span></div><div><strong>{{ task.trashed }}</strong><span>Deleted</span></div>{% elif task.kind == "mail" and (task.copied_back or task.trashed) %}<div><strong>{{ task.copied_back }}</strong><span>Copied back</span></div><div><strong>{{ task.trashed }}</strong><span>Moved to Trash</span></div>{% endif %}
+      {% if task.kind in ("contacts", "calendars") and (job.two_way_enabled or task.copied_back or task.trashed) %}<div><strong>{{ task.copied_back }}</strong><span>Copied back</span></div><div><strong>{{ task.trashed }}</strong><span>Deleted</span></div>{% elif task.kind == "mail" and (task.copied_back or task.trashed) %}<div><strong>{{ task.copied_back }}</strong><span>Copied back</span></div><div><strong>{{ task.trashed }}</strong><span>Moved to Trash</span></div>{% endif %}
     </div>
   </section>
   {% endfor %}
@@ -51,11 +51,11 @@
 <section class="panel table-panel">
   <div class="section-heading"><div><h2>Failed items</h2><p>These items will be retried when the job resumes.</p></div></div>
   <div class="table-wrap"><table><thead><tr><th>Source item</th><th>Error</th><th>Updated</th></tr></thead><tbody>
-  {% for row in failed %}<tr><td class="scope-name">{{ row.source_key }}</td><td class="error-text">{{ row.error }}</td><td>{{ row.updated_at|int }}</td></tr>{% endfor %}
+  {% for row in failed %}{% set updated_iso = row.updated_at|localtime(true) %}<tr><td class="scope-name">{{ row.source_key }}</td><td class="error-text">{{ row.error }}</td><td><time datetime="{{ updated_iso }}" title="{{ updated_iso }}">{{ row.updated_at|localtime }}</time></td></tr>{% endfor %}
   </tbody></table></div>
 </section>
 {% endif %}
 <section class="panel event-panel">
   <div class="section-heading"><div><h2>Activity</h2><p>Latest migration events.</p></div></div>
-  {% if events %}<ul class="events">{% for event in events %}<li><time>{{ event.ts|int }}</time><span class="event-level level-{{ event.level }}">{{ event.level }}</span><span>{{ event.message }}</span></li>{% endfor %}</ul>{% else %}<p class="muted">No activity yet.</p>{% endif %}
+  {% if events %}<ul class="events">{% for event in events %}{% set event_iso = event.ts|localtime(true) %}<li><time datetime="{{ event_iso }}" title="{{ event_iso }}">{{ event.ts|localtime }}</time><span class="event-level level-{{ event.level }}">{{ event.level }}</span><span>{{ event.message }}</span></li>{% endfor %}</ul>{% else %}<p class="muted">No activity yet.</p>{% endif %}
 </section>

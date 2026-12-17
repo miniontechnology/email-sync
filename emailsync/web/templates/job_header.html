@@ -5,8 +5,13 @@
     {% else %}<form method="post" action="/jobs/{{ job.id }}/resume"><input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}"><button class="button primary">Resume{% if job.status == "completed_with_errors" or job.status == "failed" %} / retry failed{% endif %}</button></form>{% endif %}
     {% if job.editable %}<a class="button secondary" href="/jobs/{{ job.id }}/edit">Edit</a>{% endif %}
     {% if job.dry_run and job.editable %}<form method="post" action="/jobs/{{ job.id }}/run-real" data-confirm="Turn off dry run and copy for real?"><input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}"><button class="button primary">Run for real</button></form>{% endif %}
-    <form method="post" action="/jobs/{{ job.id }}/clone"><input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}"><button class="button secondary">Clone</button></form>
-    <form method="post" action="/jobs/{{ job.id }}/forget" data-confirm="Forget all migration progress?"><input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}"><button class="button secondary">Forget progress</button></form>
-    <form method="post" action="/jobs/{{ job.id }}/delete" data-confirm="Delete this migration and its uploaded files?"><input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}"><button class="button danger">Delete</button></form>
+    <details class="menu">
+      <summary class="button secondary">More</summary>
+      <div class="menu-panel">
+        <form method="post" action="/jobs/{{ job.id }}/clone"><input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}"><button class="button secondary">Clone</button></form>
+        <form method="post" action="/jobs/{{ job.id }}/forget" data-confirm="Forget all migration progress?"><input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}"><button class="button secondary">Forget progress</button></form>
+        <form method="post" action="/jobs/{{ job.id }}/delete" data-confirm="Delete this migration and its uploaded files?"><input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}"><button class="button danger">Delete</button></form>
+      </div>
+    </details>
   </div>
 </div>

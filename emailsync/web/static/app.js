@@ -24,78 +24,155 @@ document.addEventListener("DOMContentLoaded", () => {
     if (form && !window.confirm(form.dataset.confirm)) event.preventDefault();
   });
 
+  document.addEventListener("click", event => {
+    for (const menu of document.querySelectorAll("details.menu[open]")) {
+      if (!menu.contains(event.target)) menu.open = false;
+    }
+  });
+
   const accountType = document.querySelector('form.form-stack select[name="type"]');
   if (accountType) {
-    const appCredential = accountType.form.querySelector('[name="app_credential"]');
-    const certificateAction = accountType.form.querySelector('[name="app_certificate_action"]');
+    const form = accountType.form;
+    const appCredential = form.querySelector('[name="app_credential"]');
+    const certificateAction = form.querySelector('[name="app_certificate_action"]');
+    const authMethodSelect = form.querySelector('[name="auth_method"]');
+    const adminSelect = form.querySelector('[name="admin_mode"]');
     const updateAccountForm = () => {
-      const isWorkspace = accountType.value === "google_workspace";
-      const isMicrosoftApp = accountType.value === "microsoft_app";
-      const isEws = accountType.value === "ews";
-      for (const name of [
-        "tenant", "url", "host", "port", "security", "username", "auth_method",
-        "admin_mode", "master_separator", "password", "token", "issuer_url",
-        "client_id", "client_secret", "scopes", "insecure_tls"
-      ]) {
-        const input = accountType.form.querySelector(`[name="${name}"]`);
-        const field = input?.closest(".field, .check-field");
-        if (field) {
-          field.hidden = name === "tenant"
-            ? isWorkspace || isEws
-            : ["url", "username", "password", "admin_mode", "insecure_tls"].includes(name)
-              ? isWorkspace || isMicrosoftApp
-              : isWorkspace || isMicrosoftApp || isEws;
-        }
+      const type = accountType.value;
+      const isWorkspace = type === "google_workspace";
+      const isMicrosoftApp = type === "microsoft_app";
+      const isGoogle = type === "google";
+      const isMicrosoft = type === "microsoft";
+      const isEws = type === "ews";
+      const presetOAuth = isGoogle || isMicrosoft;
+      if (presetOAuth && authMethodSelect) authMethodSelect.value = "oauth";
+      const tokenOption = authMethodSelect?.querySelector('option[value="token"]');
+      if (tokenOption) tokenOption.hidden = type === "imap";
+      if (type === "imap" && authMethodSelect?.value === "token") authMethodSelect.value = "password";
+      const authMethod = isEws ? "password" : authMethodSelect?.value || "password";
+      for (const option of adminSelect?.querySelectorAll("[data-admin-mode]") || []) {
+        option.hidden =
+          (["ews_impersonation", "ews_delegate"].includes(option.value) && !isEws) ||
+          Boolean(option.value && authMethod !== "password");
       }
-      const ewsAuthField = accountType.form.querySelector("[data-ews-auth-field]");
+      if (adminSelect?.selectedOptions[0]?.hidden) adminSelect.value = "";
+      const adminMode = adminSelect?.value || "";
+      const showField = (name, visible) => {
+        const field = form.querySelector(`[name="${name}"]`)?.closest(".field, .check-field");
+        if (field) field.hidden = !visible;
+      };
+      showField("tenant", isMicrosoft || isMicrosoftApp);
+      const genericType = ["jmap", "imap", "carddav", "caldav"].includes(type);
+      showField("url", genericType || isEws);
+      showField("host", genericType);
+      showField("port", genericType);
+      showField("security", genericType);
+      const urlInput = form.querySelector('[name="url"]');
+      const urlOptionalSuffix = urlInput?.closest(".field")?.querySelector("[data-optional-suffix]");
+      if (urlOptionalSuffix) urlOptionalSuffix.hidden = type !== "imap";
+      const hostOptionalSuffix = form.querySelector('[name="host"]')
+        ?.closest(".field")?.querySelector("[data-optional-suffix]");
+      if (hostOptionalSuffix) hostOptionalSuffix.hidden = !["jmap", "carddav", "caldav"].includes(type);
+      if (urlInput) {
+        const urlExamples = {
+          jmap: "https://mail.example.com",
+          imap: "https://mail.example.com",
+          carddav: "https://mail.example.com/dav/card/",
+          caldav: "https://mail.example.com/dav/cal/",
+          ews: "https://mail.example.com/EWS/Exchange.asmx"
+        };
+        urlInput.placeholder = urlExamples[type] || "https://mail.example.com";
+      }
+      showField("username", ["jmap", "imap", "carddav", "caldav", "ews", "microsoft"].includes(type));
+      showField("auth_method", ["jmap", "imap", "carddav", "caldav"].includes(type));
+      showField("admin_mode", ["jmap", "imap", "carddav", "caldav", "ews"].includes(type));
+      showField("master_separator", adminMode === "master");
+      showField("password", authMethod === "password" && ["jmap", "imap", "carddav", "caldav", "ews"].includes(type));
+      showField("token", authMethod === "token" && ["jmap", "carddav", "caldav"].includes(type));
+      showField("client_id", authMethod === "oauth" && !["ews", "google_workspace", "microsoft_app"].includes(type));
+      showField("insecure_tls", ["jmap", "imap", "carddav", "caldav", "ews"].includes(type));
+      const oauthSettings = form.querySelector("[data-account-oauth-settings]");
+      const oauthEnabled = authMethod === "oauth" && !["ews", "google_workspace", "microsoft_app"].includes(type);
+      if (oauthSettings) oauthSettings.hidden = !oauthEnabled;
+      const issuerField = form.querySelector("[data-oauth-issuer-field]");
+      if (issuerField) issuerField.hidden = !oauthEnabled || presetOAuth;
+      const clientSecretField = form.querySelector("[data-oauth-client-secret]");
+      const microsoftSecretSaved = clientSecretField?.querySelector("input")
+        ?.dataset.microsoftSecretSaved === "1";
+      if (clientSecretField) {
+        clientSecretField.hidden = !oauthEnabled || (isMicrosoft && !microsoftSecretSaved);
+      }
+      const ewsAuthField = form.querySelector("[data-ews-auth-field]");
       if (ewsAuthField) ewsAuthField.hidden = !isEws;
-      const adminSelect = accountType.form.querySelector('[name="admin_mode"]');
-      for (const option of adminSelect?.querySelectorAll("[data-ews-admin-mode]") || []) {
-        option.hidden = !isEws;
-      }
-      if (!isEws && adminSelect?.value.startsWith("ews_")) adminSelect.value = "";
-      const appClientId = accountType.form.querySelector('[name="app_client_id"]');
-      const appClientSecret = accountType.form.querySelector('[name="app_client_secret"]');
+      const appClientId = form.querySelector('[name="app_client_id"]');
+      const appClientSecret = form.querySelector('[name="app_client_secret"]');
       if (appClientId) appClientId.closest(".field").hidden = !isMicrosoftApp;
       const certificateMode = appCredential?.value === "certificate";
       if (appClientSecret) {
         appClientSecret.closest(".field").hidden = !isMicrosoftApp || certificateMode;
       }
-      const credentialField = accountType.form.querySelector("[data-microsoft-app-field] select[name='app_credential']")
+      const credentialField = form.querySelector("[data-microsoft-app-field] select[name='app_credential']")
         ?.closest(".field");
       if (credentialField) credentialField.hidden = !isMicrosoftApp;
-      const certificateActionField = accountType.form.querySelector("[data-app-certificate-action-field]");
+      const certificateActionField = form.querySelector("[data-app-certificate-action-field]");
       if (certificateActionField) certificateActionField.hidden = !isMicrosoftApp || !certificateMode;
-      const certificateYearsField = accountType.form.querySelector("[data-app-certificate-years-field]");
+      const certificateYearsField = form.querySelector("[data-app-certificate-years-field]");
       if (certificateYearsField) {
         certificateYearsField.hidden = !isMicrosoftApp || !certificateMode || certificateAction?.value !== "generate";
       }
-      for (const field of accountType.form.querySelectorAll("[data-app-certificate-upload-field]")) {
+      for (const field of form.querySelectorAll("[data-app-certificate-upload-field]")) {
         field.hidden = !isMicrosoftApp || !certificateMode || certificateAction?.value !== "upload";
       }
-      const secretHelp = accountType.form.querySelector("[data-app-secret-help]");
+      const secretHelp = form.querySelector("[data-app-secret-help]");
       if (secretHelp) secretHelp.hidden = certificateMode;
-      const certificateHelp = accountType.form.querySelector("[data-app-certificate-help]");
+      const certificateHelp = form.querySelector("[data-app-certificate-help]");
       if (certificateHelp) certificateHelp.hidden = !certificateMode;
-      const keyField = accountType.form.querySelector("[data-service-account-key-field]");
+      const keyField = form.querySelector("[data-service-account-key-field]");
       if (keyField) keyField.hidden = !isWorkspace;
-      for (const selector of ["[data-admin-help]", "[data-google-oauth-help]"]) {
-        const help = accountType.form.querySelector(selector);
-        if (help) help.hidden = isWorkspace || isMicrosoftApp || isEws;
-      }
-      const ewsAdminHelp = accountType.form.querySelector("[data-ews-admin-help]");
+      const adminHelp = form.querySelector("[data-admin-help]");
+      if (adminHelp) adminHelp.hidden = !adminMode || isEws;
+      const googleOAuthHelp = form.querySelector("[data-google-oauth-help]");
+      if (googleOAuthHelp) googleOAuthHelp.hidden = !isGoogle;
+      const microsoftOAuthHelp = form.querySelector("[data-microsoft-oauth-help]");
+      if (microsoftOAuthHelp) microsoftOAuthHelp.hidden = !isMicrosoft;
+      const ewsAdminHelp = form.querySelector("[data-ews-admin-help]");
       if (ewsAdminHelp) ewsAdminHelp.hidden = !isEws;
-      const workspaceHelp = accountType.form.querySelector("[data-google-workspace-help]");
+      const workspaceHelp = form.querySelector("[data-google-workspace-help]");
       if (workspaceHelp) workspaceHelp.hidden = !isWorkspace;
-      const microsoftAppHelp = accountType.form.querySelector("[data-microsoft-app-help]");
+      const microsoftAppHelp = form.querySelector("[data-microsoft-app-help]");
       if (microsoftAppHelp) microsoftAppHelp.hidden = !isMicrosoftApp;
-      const oauthPanel = document.querySelector("[data-account-oauth-panel]");
-      if (oauthPanel) oauthPanel.hidden = isWorkspace || isMicrosoftApp || isEws;
+      const oauthPanel = form.parentElement.querySelector("[data-account-oauth-panel]");
+      if (oauthPanel) oauthPanel.hidden = !oauthEnabled;
     };
     accountType.addEventListener("change", updateAccountForm);
+    authMethodSelect?.addEventListener("change", updateAccountForm);
+    adminSelect?.addEventListener("change", updateAccountForm);
     appCredential?.addEventListener("change", updateAccountForm);
     certificateAction?.addEventListener("change", updateAccountForm);
     updateAccountForm();
+  }
+
+  const notificationForm = document.querySelector('form[action="/settings/notifications"]');
+  if (notificationForm) {
+    const emailEnabled = notificationForm.querySelector('[name="email_enabled"]');
+    const webhookEnabled = notificationForm.querySelector('[name="webhook_enabled"]');
+    const emailOptions = notificationForm.querySelector("[data-email-options]");
+    const webhookOptions = notificationForm.querySelector("[data-webhook-options]");
+    const digest = notificationForm.querySelector('[name="digest"]');
+    const digestTime = notificationForm.querySelector("[data-digest-time]");
+    const digestWeekday = notificationForm.querySelector("[data-digest-weekday]");
+    const updateNotificationVisibility = () => {
+      if (emailOptions) emailOptions.hidden = !emailEnabled?.checked && emailOptions.dataset.managed !== "1";
+      if (webhookOptions) {
+        webhookOptions.hidden = !webhookEnabled?.checked && webhookOptions.dataset.managed !== "1";
+      }
+      if (digestTime) digestTime.hidden = digest?.value === "off";
+      if (digestWeekday) digestWeekday.hidden = digest?.value !== "weekly";
+    };
+    emailEnabled?.addEventListener("change", updateNotificationVisibility);
+    webhookEnabled?.addEventListener("change", updateNotificationVisibility);
+    digest?.addEventListener("change", updateNotificationVisibility);
+    updateNotificationVisibility();
   }
 
   const twoWayInput = document.querySelector('[name="two_way"]');

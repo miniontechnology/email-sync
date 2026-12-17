@@ -299,6 +299,51 @@ def test_save_account_accepts_master_mode_and_defaults_separator(tmp_path):
     assert config["master_separator"] == "*"
 
 
+def test_save_account_accepts_ews_admin_mode_with_stale_auth_method(tmp_path):
+    store, client = account_client(tmp_path)
+    with client:
+        response = client.post(
+            "/accounts",
+            data={
+                "name": "Exchange admin",
+                "type": "ews",
+                "url": "https://exchange.example.test/EWS/Exchange.asmx",
+                "username": "admin@example.test",
+                "password": "admin-secret",
+                "auth_method": "oauth",
+                "admin_mode": "ews_impersonation",
+                "ews_auth": "basic",
+            },
+            follow_redirects=False,
+        )
+
+    assert response.status_code == 303
+    account_id = int(response.headers["location"].rsplit("/", 1)[-1])
+    config = store.get_account(account_id)["config"]
+    assert config["auth_method"] == "password"
+    assert config["admin_mode"] == "ews_impersonation"
+
+
+def test_save_account_rejects_token_auth_for_jmap_master_mode(tmp_path):
+    _store, client = account_client(tmp_path)
+    with client:
+        response = client.post(
+            "/accounts",
+            data={
+                "name": "Invalid JMAP admin",
+                "type": "jmap",
+                "url": "https://mail.example.test",
+                "username": "admin@example.test",
+                "token": "static-token",
+                "auth_method": "token",
+                "admin_mode": "master",
+            },
+        )
+
+    assert response.status_code == 422
+    assert "Admin access needs a password account" in response.text
+
+
 @pytest.mark.parametrize(
     ("account_type", "auth_method", "admin_mode", "separator", "message"),
     [

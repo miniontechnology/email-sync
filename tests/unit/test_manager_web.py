@@ -3,6 +3,7 @@ import io
 import json
 import time
 import zipfile
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,7 +19,13 @@ from emailsync.jobs.control import TaskResult
 from emailsync.jobs.manager import JobManager, ResetConfirmationRequired, merge_saved_settings
 from emailsync.mail.folders import Folder
 from emailsync.options import Endpoint, JobConfig, Options
-from emailsync.web.app import _config_to_values, _safe_form_values, create_app
+from emailsync.web.app import (
+    _config_to_values,
+    _format_job,
+    _safe_form_values,
+    create_app,
+    templates,
+)
 
 
 class CompletedMigration:
@@ -1381,6 +1388,55 @@ def test_completed_dry_run_fragment_includes_status_and_actions(tmp_path):
     assert "Dry run" in response.text
     assert f'href="/jobs/{job_id}/edit">Edit</a>' in response.text
     assert "Run for real" in response.text
+    assert '<summary class="button secondary">More</summary>' in response.text
+    menu_html = response.text.split('<details class="menu">', 1)[1].split("</details>", 1)[0]
+    assert f'action="/jobs/{job_id}/clone"' in menu_html
+    assert f'action="/jobs/{job_id}/forget" data-confirm="Forget all migration progress?"' in menu_html
+    assert (
+        f'action="/jobs/{job_id}/delete" data-confirm="Delete this migration and its uploaded files?"'
+        in menu_html
+    )
+    assert f'<form method="post" action="/jobs/{job_id}/delete"' in menu_html
+    assert '<button class="button danger">Delete</button>' in menu_html
+
+
+def test_localtime_filter_formats_local_and_iso_timestamps():
+    timestamp = 1_767_000_000
+    local_timestamp = datetime.fromtimestamp(timestamp).astimezone()
+
+    localtime_filter = templates.env.filters["localtime"]
+    assert localtime_filter(timestamp) == local_timestamp.strftime("%Y-%m-%d %H:%M:%S")
+    assert localtime_filter(timestamp, iso=True) == local_timestamp.isoformat(timespec="seconds")
+
+
+def test_job_summary_uses_readable_kind_and_endpoint_labels():
+    config = {
+        "name": "Readable migration",
+        "options": Options().to_dict(),
+        "endpoints": {
+            "mail": {"source": Endpoint("gmail").to_dict(), "dest": Endpoint("jmap").to_dict()},
+            "contacts": {
+                "source": Endpoint("carddav").to_dict(),
+                "dest": Endpoint("carddav").to_dict(),
+            },
+            "calendars": {
+                "source": Endpoint("graph").to_dict(),
+                "dest": Endpoint("ews").to_dict(),
+            },
+            "settings": {
+                "source": Endpoint("graph_settings").to_dict(),
+                "dest": Endpoint("ews_settings").to_dict(),
+            },
+        },
+    }
+
+    summary = _format_job({"id": 1, "status": "completed", "config": config})["summary"]
+
+    assert summary == (
+        "Mail: Gmail → JMAP · Contacts: CardDAV → CardDAV · "
+        "Calendars: Microsoft 365 → Exchange (EWS) · "
+        "Account settings: Microsoft 365 → Exchange (EWS)"
+    )
 
 
 def test_running_job_fragment_includes_pause_but_not_edit(tmp_path):
