@@ -77,10 +77,10 @@ limits. Create saved accounts in **Accounts**, then select them for compatible m
    **Accounts in this organizational directory only** and enter the tenant ID or verified domain
    in Email Sync. For broader sign-in, choose the organization and personal-account option.
 2. Under **Authentication → Add a platform → Mobile and desktop applications**, add the loopback
-   redirect URI `http://127.0.0.1/oauth/callback`. Microsoft ignores the port on loopback addresses.
-   If the form does not accept this URI, add it under the app manifest as a public-client redirect
-   URI. The application callback itself defaults to
-   `http://127.0.0.1:8080/oauth/callback`; see
+   callback URI used by Email Sync. It defaults to
+   `http://127.0.0.1:8080/oauth/callback` and can be changed with
+   `EMAIL_SYNC_OAUTH_REDIRECT_URI`. If the form does not accept the URI, add it under the app
+   manifest as a public-client redirect URI. See
    [reverse proxy and OAuth setup](INSTALL.md#reverse-proxies-and-oauth).
 3. Copy the **Application (client) ID**. A public client does not need a client secret.
 4. In Email Sync, add **Microsoft 365 / Outlook**, enter the client ID and optional tenant, save,
