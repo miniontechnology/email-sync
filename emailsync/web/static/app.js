@@ -146,15 +146,18 @@ document.addEventListener("DOMContentLoaded", () => {
     const mailGmailOptionsVisible = mailSource !== "none"
       && (["gmail", "mbox"].includes(mailSource)
         || ["google", "google_workspace"].includes(accountType));
+    const settingsConfigured = ["settings_source", "settings_dest"]
+      .some(prefix => type(prefix) !== "none");
     const settingsGmailOptionsVisible = ["settings_source", "settings_dest"]
       .some(prefix => type(prefix) === "gmail_api");
-    const gmailOptionsVisible = mailGmailOptionsVisible || settingsGmailOptionsVisible;
     const gmailLabelOptions = document.querySelector("[data-gmail-label-options]");
-    if (gmailLabelOptions) gmailLabelOptions.hidden = !gmailOptionsVisible;
+    if (gmailLabelOptions) gmailLabelOptions.hidden = !mailGmailOptionsVisible && !settingsConfigured;
+    const gmailImportant = document.querySelector("[data-gmail-important]");
+    if (gmailImportant) gmailImportant.hidden = !mailGmailOptionsVisible && !settingsGmailOptionsVisible;
     const gmailFolderNote = document.querySelector("[data-mail-gmail-note]");
     if (gmailFolderNote) gmailFolderNote.hidden = !mailGmailOptionsVisible;
     const settingsGmailHint = document.querySelector("[data-settings-gmail-hint]");
-    if (settingsGmailHint) settingsGmailHint.hidden = !settingsGmailOptionsVisible;
+    if (settingsGmailHint) settingsGmailHint.hidden = !settingsConfigured;
     const syncFlags = document.querySelector('[name="sync_flags_labels"]');
     const removeStale = document.querySelector("[data-remove-stale-labels]");
     if (removeStale) {

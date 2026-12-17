@@ -11,6 +11,16 @@
 {% if errors %}
 <div class="alert error"><strong>Please review these details</strong><ul>{% for error in errors %}<li>{{ error }}</li>{% endfor %}</ul></div>
 {% endif %}
+{% set mail_source_account = namespace(type='') %}
+{% for account in accounts %}
+  {% if values.get('mail_source_account_id')|string == account.id|string %}
+    {% set mail_source_account.type = account.config.get('type', '') %}
+  {% endif %}
+{% endfor %}
+{% set mail_source_type = values.get('mail_source_type', 'none') %}
+{% set mail_gmail_options_visible = mail_source_type != 'none' and (mail_source_type in ('gmail', 'mbox') or mail_source_account.type in ('google', 'google_workspace')) %}
+{% set settings_configured = values.get('settings_source_type', 'none') != 'none' or values.get('settings_dest_type', 'none') != 'none' %}
+{% set settings_gmail_visible = values.get('settings_source_type', 'none') == 'gmail_api' or values.get('settings_dest_type', 'none') == 'gmail_api' %}
 <form action="{{ form_action }}" method="post" enctype="multipart/form-data" class="form-stack" {% if editing %}data-job-id="{{ job_id }}"{% endif %} {% if bulk %}data-bulk="true"{% endif %}><input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}">
   <section class="panel">
     <div class="section-heading"><div><h2>Basics</h2><p>Name this migration so it’s easy to find later.</p></div></div>
@@ -206,16 +216,16 @@
         <label class="check-field" data-remove-stale-labels {% if values.get('mail_source_type', 'none') not in ("gmail", "mbox") or (values and not values.get('sync_flags_labels')) %}hidden{% endif %}><input type="checkbox" name="remove_stale_labels" {% if values.get('remove_stale_labels') %}checked{% endif %}><span>Also remove from folders whose label was removed</span></label>
       </div>
     </div>
-    <div class="option-group" data-gmail-label-options {% if values.get('mail_source_type', 'none') not in ("gmail", "mbox") and values.get('settings_source_type', 'none') != 'gmail_api' and values.get('settings_dest_type', 'none') != 'gmail_api' %}hidden{% endif %}>
-      <h3>Gmail labels</h3>
+    <div class="option-group" data-gmail-label-options {% if not mail_gmail_options_visible and not settings_configured %}hidden{% endif %}>
+      <h3>Archive and labels</h3>
       <div class="options-grid">
         <label class="field"><span>Archive target</span><input name="archive_target" value="{{ values.get('archive_target','@archive') }}"></label>
       </div>
       <div class="checks-row">
-        <label class="check-field"><input type="checkbox" name="gmail_important_as_folder" {% if values.get('gmail_important_as_folder') %}checked{% endif %}><span>Import Gmail Important as a folder</span></label>
+        <label class="check-field" data-gmail-important {% if not mail_gmail_options_visible and not settings_gmail_visible %}hidden{% endif %}><input type="checkbox" name="gmail_important_as_folder" {% if values.get('gmail_important_as_folder') %}checked{% endif %}><span>Import Gmail Important as a folder</span></label>
       </div>
-      <p class="hint" id="folder-picker-gmail-note" data-mail-gmail-note {% if values.get('mail_source_type', 'none') not in ("gmail", "mbox") %}hidden{% endif %}>Mail with no label, or whose labels are all unticked, goes to the archive target (clear it to skip that mail). Spam and Trash are copied only when ticked.</p>
-      <p class="hint" data-settings-gmail-hint {% if values.get('settings_source_type', 'none') != 'gmail_api' and values.get('settings_dest_type', 'none') != 'gmail_api' %}hidden{% endif %}>Also used when translating Gmail filters that archive or mark mail Important.</p>
+      <p class="hint" id="folder-picker-gmail-note" data-mail-gmail-note {% if not mail_gmail_options_visible %}hidden{% endif %}>Mail with no label, or whose labels are all unticked, goes to the archive target (clear it to skip that mail). Spam and Trash are copied only when ticked.</p>
+      <p class="hint" data-settings-gmail-hint {% if not settings_configured %}hidden{% endif %}>Also used when translating filters and rules that archive mail.</p>
     </div>
     <div class="option-group" data-contacts-calendars-options {% if values.get('contacts_source_type', 'none') == 'none' and values.get('calendars_source_type', 'none') == 'none' %}hidden{% endif %}>
       <h3>Contacts and calendars</h3>
