@@ -628,6 +628,7 @@ document.addEventListener("DOMContentLoaded", () => {
     };
 
     const renderRows = () => {
+      const gmailSource = ["gmail", "mbox"].includes(value("mail_source_type"));
       if (!sourceRows) return;
       const mapping = parseMap();
       const excluded = parseExcluded();
