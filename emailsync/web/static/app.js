@@ -37,13 +37,6 @@ document.addEventListener("DOMContentLoaded", () => {
     const certificateAction = form.querySelector('[name="app_certificate_action"]');
     const authMethodSelect = form.querySelector('[name="auth_method"]');
     const adminSelect = form.querySelector('[name="admin_mode"]');
-    const allowedAdminModes = {
-      jmap: ["", "stalwart"],
-      imap: ["", "stalwart", "master", "authzid"],
-      carddav: ["", "stalwart"],
-      caldav: ["", "stalwart"],
-      ews: ["", "stalwart", "ews_impersonation", "ews_delegate"]
-    };
     const updateAccountForm = () => {
       const type = accountType.value;
       const isWorkspace = type === "google_workspace";
@@ -57,9 +50,10 @@ document.addEventListener("DOMContentLoaded", () => {
       if (tokenOption) tokenOption.hidden = type === "imap";
       if (type === "imap" && authMethodSelect?.value === "token") authMethodSelect.value = "password";
       const authMethod = authMethodSelect?.value || "password";
-      const validAdminModes = allowedAdminModes[type] || [""];
       for (const option of adminSelect?.querySelectorAll("[data-admin-mode]") || []) {
-        option.hidden = !validAdminModes.includes(option.value) || Boolean(option.value && authMethod !== "password");
+        option.hidden =
+          (["ews_impersonation", "ews_delegate"].includes(option.value) && !isEws) ||
+          Boolean(option.value && authMethod !== "password");
       }
       if (adminSelect?.selectedOptions[0]?.hidden) adminSelect.value = "";
       const adminMode = adminSelect?.value || "";

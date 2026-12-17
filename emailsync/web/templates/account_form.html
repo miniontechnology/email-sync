@@ -9,13 +9,6 @@
 {% set config = account.config if account else {} %}
 {% set account_type = config.get('type', 'jmap') %}
 {% set auth_method = 'oauth' if account_type in ('google', 'microsoft') else config.get('auth_method', 'password') %}
-{% set allowed_admin_modes = {
-  'jmap': ['', 'stalwart'],
-  'imap': ['', 'stalwart', 'master', 'authzid'],
-  'carddav': ['', 'stalwart'],
-  'caldav': ['', 'stalwart'],
-  'ews': ['', 'stalwart', 'ews_impersonation', 'ews_delegate']
-}.get(account_type, ['']) %}
 <form method="post" action="{{ '/accounts/' ~ account.id if account else '/accounts' }}" class="form-stack"><input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}">
   <section class="panel">
     <div class="options-grid">
@@ -45,8 +38,8 @@
       </select></label>
       <label class="field" {% if account_type in ('google', 'microsoft', 'google_workspace', 'microsoft_app') %}hidden{% endif %}><span>Admin access</span><select name="admin_mode">
         {% for value, label in [('', 'None'), ('stalwart', 'Stalwart impersonation (user%admin)'), ('master', 'Master user (user*admin, Dovecot)'), ('authzid', 'SASL authorization identity (Dovecot, Cyrus)'), ('ews_impersonation', 'EWS impersonation (ApplicationImpersonation)'), ('ews_delegate', 'EWS delegate (Full Access)')] %}
-        <option value="{{ value }}" data-admin-mode="{{ value }}" {% if value not in allowed_admin_modes or (value and auth_method != 'password') %}hidden{% endif %} {% if config.get('admin_mode','') == value %}selected{% endif %}>{{ label }}</option>
-        {% endfor %}
+        <option value="{{ value }}" data-admin-mode="{{ value }}" {% if (value in ('ews_impersonation', 'ews_delegate') and account_type != 'ews') or (value and auth_method != 'password') %}hidden{% endif %} {% if config.get('admin_mode','') == value %}selected{% endif %}>{{ label }}</option>
+      {% endfor %}
       </select></label>
       <label class="field" {% if account_type != 'imap' or config.get('admin_mode') != 'master' %}hidden{% endif %}><span>Master user separator</span><input name="master_separator" maxlength="3" value="{{ config.get('master_separator','*') or '*' }}"></label>
       <label class="field" {% if auth_method != 'password' %}hidden{% endif %}><span>New password</span><input type="password" name="password" autocomplete="new-password" placeholder="{{ 'Password saved; leave blank to keep it' if account and account.has_password else 'Leave blank if not used' }}"></label>
