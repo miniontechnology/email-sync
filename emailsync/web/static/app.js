@@ -86,7 +86,7 @@ document.addEventListener("DOMContentLoaded", () => {
       showField("username", ["jmap", "imap", "carddav", "caldav", "ews", "microsoft"].includes(type));
       showField("auth_method", ["jmap", "imap", "carddav", "caldav"].includes(type));
       showField("admin_mode", ["jmap", "imap", "carddav", "caldav", "ews"].includes(type));
-      showField("master_separator", type === "imap" && adminMode === "master");
+      showField("master_separator", adminMode === "master");
       showField("password", authMethod === "password" && ["jmap", "imap", "carddav", "caldav", "ews"].includes(type));
       showField("token", authMethod === "token" && ["jmap", "carddav", "caldav"].includes(type));
       showField("client_id", authMethod === "oauth" && !["ews", "google_workspace", "microsoft_app"].includes(type));
