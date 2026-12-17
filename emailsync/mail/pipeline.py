@@ -8,7 +8,15 @@ from dataclasses import dataclass
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from emailsync import db
-from emailsync.errors import AuthError, FatalError, ReauthRequired, RunStopped, wrap
+from emailsync.errors import (
+    AuthError,
+    FatalError,
+    ReauthRequired,
+    RunStopped,
+    ThrottledError,
+    TransientError,
+    wrap,
+)
 from emailsync.jobs.control import RunControl, TaskResult
 from emailsync.jobs.retry import retry_call
 from emailsync.mail.cache import MailCache
@@ -139,6 +147,7 @@ class MailMigration:
         self.progress = _Progress(store, job_id)
         self.index = DestIndex(scope=self.options.dedup_scope)
         self._failed = 0
+        self._retryable_failures = 0
         self._failure_lock = threading.Lock()
         self._state_not_found = 0
         self._state_ambiguous = 0
@@ -158,8 +167,12 @@ class MailMigration:
         self.log(level, message)
 
     def _note_failure(self, scope_name, source_key, key, folders, error):
-        if isinstance(error, BaseException) and isinstance(wrap(error), RunStopped):
+        wrapped_error = wrap(error) if isinstance(error, BaseException) else None
+        if isinstance(wrapped_error, RunStopped):
             return
+        retryable = isinstance(wrapped_error, TransientError) and not isinstance(
+            wrapped_error, ThrottledError
+        )
         text = str(error)[:1000]
         self.store.ledger_mark(
             self.job_id, "mail", source_key, db.FAILED, match_key=key, targets=folders, error=text
@@ -167,6 +180,8 @@ class MailMigration:
         self.progress.increment(scope_name, "failed")
         with self._failure_lock:
             self._failed += 1
+            if retryable:
+                self._retryable_failures += 1
 
     def _retry(self, operation, connection=None):
         def waiting(message):
@@ -308,7 +323,7 @@ class MailMigration:
     def _state_failure(self, source_key, error):
         self._state_error_count += 1
         if self._state_error_count <= 20:
-            self._say(f"Flags/labels update failed for {source_key}: {error}", "warning")
+            self._say(f"Flags/labels update failed for {source_key}: {str(error)}", "warning")
 
     def _emit_state_summaries(self):
         if self._state_summary_emitted:
@@ -413,19 +428,25 @@ class MailMigration:
             if isinstance(error, (AuthError, FatalError)):
                 raise error from exc
             run_stopped = isinstance(error, RunStopped)
-            errors = {change.source_key: str(error) for change in changes}
+            errors = {change.source_key: error for change in changes}
 
         for row, change, baseline, targets in pending:
             error = errors.get(change.source_key)
             if error:
                 if run_stopped:
                     continue
+                error_text = str(error)
+                retryable = isinstance(error, TransientError) and not isinstance(
+                    error, (ThrottledError, RunStopped)
+                )
                 self.store.ledger_mark(
-                    self.job_id, "mail", change.source_key, row["status"], error=str(error)
+                    self.job_id, "mail", change.source_key, row["status"], error=error_text
                 )
                 with self._failure_lock:
                     self._failed += 1
-                self._state_failure(change.source_key, error)
+                    if retryable:
+                        self._retryable_failures += 1
+                self._state_failure(change.source_key, error_text)
                 continue
             self.store.ledger_mark(
                 self.job_id,
@@ -941,7 +962,8 @@ class MailMigration:
             )
             if self._full_check and status in ("completed", "completed_with_errors"):
                 self.store.update_job(self.job_id, last_full_check_at=self._run_started_at)
-            return TaskResult(status, error)
+            retryable = self._retryable_failures if status in ("completed", "completed_with_errors") else 0
+            return TaskResult(status, error, retryable=retryable)
         except (AuthError, FatalError) as exc:
             error = str(exc)
             self._say(error, "error")

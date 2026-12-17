@@ -10,7 +10,7 @@ from exchangelib.errors import ErrorItemNotFound
 from exchangelib.folders import Messages
 
 from emailsync.connectors.ews import call_ews, make_ews_account, release_ews_account
-from emailsync.errors import AuthError, FatalError, PermanentError, RunStopped, wrap
+from emailsync.errors import AuthError, FatalError, PermanentError, RunStopped, SyncError, wrap
 from emailsync.mail.dest import StateApplyResult
 from emailsync.mail.ews_folders import EwsFolderEntry, walk_ews_folders
 from emailsync.mail.fingerprint import key_from_ews
@@ -286,16 +286,16 @@ class EwsDest:
         return getattr(item, "datetime_received", None)
 
     @staticmethod
-    def _record_error(change: StateChange, errors: dict[str, str], exc: Exception) -> None:
+    def _record_error(change: StateChange, errors: dict[str, str | SyncError], exc: Exception) -> None:
         error = wrap(exc)
         if isinstance(error, RunStopped):
             raise error
         if isinstance(error, (AuthError, FatalError)):
             raise error from exc
-        errors[change.source_key] = str(error)
+        errors[change.source_key] = error
 
     def apply_state(self, changes: list[StateChange], retry) -> StateApplyResult:
-        errors: dict[str, str] = {}
+        errors: dict[str, str | SyncError] = {}
         unsupported_flags = defaultdict(set)
 
         for change in changes:

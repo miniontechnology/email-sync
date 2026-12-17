@@ -18,7 +18,15 @@ from emailsync.dav.jmap_dest import JmapDavDestination
 from emailsync.dav.source import DavSource, hash_for_uid
 from emailsync.dav.twoway import DavTwoWayReconciler
 from emailsync.dav.vobjects import content_hash
-from emailsync.errors import AuthError, FatalError, ReauthRequired, RunStopped, wrap
+from emailsync.errors import (
+    AuthError,
+    FatalError,
+    ReauthRequired,
+    RunStopped,
+    ThrottledError,
+    TransientError,
+    wrap,
+)
 from emailsync.jobs.control import TaskResult
 from emailsync.jobs.retry import retry_call
 from emailsync.options import JobConfig
@@ -224,6 +232,7 @@ class DavMigration:
         self.options = config.options
         self.progress = _DavProgress(store, job_id, kind)
         self.failed = 0
+        self.retryable_failures = 0
         self._failed_lock = threading.Lock()
         self._destination_lock = threading.Lock()
         self._not_found = 0
@@ -404,8 +413,12 @@ class DavMigration:
         return {"href": href, "displayname": target_name}
 
     def _record_failure(self, scope, key, uid, target, error):
-        if isinstance(wrap(error), RunStopped):
+        wrapped_error = wrap(error)
+        if isinstance(wrapped_error, RunStopped):
             return
+        retryable = isinstance(wrapped_error, TransientError) and not isinstance(
+            wrapped_error, ThrottledError
+        )
         if not self.options.dry_run:
             self.store.ledger_mark(
                 self.job_id,
@@ -414,11 +427,13 @@ class DavMigration:
                 db.FAILED,
                 match_key=uid,
                 targets=[target["displayname"]],
-                error=str(error)[:1000],
+                error=str(wrapped_error)[:1000],
             )
         self.progress.update(scope, "failed")
         with self._failed_lock:
             self.failed += 1
+            if retryable:
+                self.retryable_failures += 1
 
     def _process(
         self, scope, item, target, indexed, source_key, collection_name, settled_row=None, source_hash=None
@@ -463,7 +478,13 @@ class DavMigration:
                 except RunStopped:
                     return
                 except Exception as exc:
-                    error = str(wrap(exc))[:1000]
+                    wrapped_error = wrap(exc)
+                    if isinstance(wrapped_error, RunStopped):
+                        return
+                    error = str(wrapped_error)[:1000]
+                    retryable = isinstance(wrapped_error, TransientError) and not isinstance(
+                        wrapped_error, (ThrottledError, RunStopped)
+                    )
                     self.store.ledger_mark(
                         self.job_id,
                         self.kind,
@@ -476,6 +497,8 @@ class DavMigration:
                     self._update_warning(f"Changed item update failed for {source_key}: {error}")
                     with self._failed_lock:
                         self.failed += 1
+                        if retryable:
+                            self.retryable_failures += 1
                     return
                 if self.control.stopped or self.control.aborted:
                     return
@@ -793,7 +816,8 @@ class DavMigration:
                 message=error or self.progress.message,
                 finished_at=time.time(),
             )
-            return TaskResult(status, error)
+            retryable = self.retryable_failures if status in ("completed", "completed_with_errors") else 0
+            return TaskResult(status, error, retryable=retryable)
         except (AuthError, FatalError) as exc:
             error = str(exc)
             self.log("error", error)
