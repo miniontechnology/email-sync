@@ -62,10 +62,27 @@ document.addEventListener("DOMContentLoaded", () => {
         if (field) field.hidden = !visible;
       };
       showField("tenant", isMicrosoft || isMicrosoftApp);
-      showField("url", ["jmap", "carddav", "caldav", "ews"].includes(type));
-      showField("host", type === "imap");
-      showField("port", type === "imap");
-      showField("security", type === "imap");
+      const genericType = ["jmap", "imap", "carddav", "caldav"].includes(type);
+      showField("url", genericType || isEws);
+      showField("host", genericType);
+      showField("port", genericType);
+      showField("security", genericType);
+      const urlInput = form.querySelector('[name="url"]');
+      const urlOptionalSuffix = urlInput?.closest(".field")?.querySelector("[data-optional-suffix]");
+      if (urlOptionalSuffix) urlOptionalSuffix.hidden = type !== "imap";
+      const hostOptionalSuffix = form.querySelector('[name="host"]')
+        ?.closest(".field")?.querySelector("[data-optional-suffix]");
+      if (hostOptionalSuffix) hostOptionalSuffix.hidden = !["jmap", "carddav", "caldav"].includes(type);
+      if (urlInput) {
+        const urlExamples = {
+          jmap: "https://mail.example.com",
+          imap: "https://mail.example.com",
+          carddav: "https://mail.example.com/dav/card/",
+          caldav: "https://mail.example.com/dav/cal/",
+          ews: "https://mail.example.com/EWS/Exchange.asmx"
+        };
+        urlInput.placeholder = urlExamples[type] || "https://mail.example.com";
+      }
       showField("username", ["jmap", "imap", "carddav", "caldav", "ews", "microsoft"].includes(type));
       showField("auth_method", ["jmap", "imap", "carddav", "caldav"].includes(type));
       showField("admin_mode", ["jmap", "imap", "carddav", "caldav", "ews"].includes(type));

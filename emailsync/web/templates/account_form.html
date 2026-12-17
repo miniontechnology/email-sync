@@ -19,10 +19,10 @@
         {% endfor %}
       </select></label>
       <label class="field" {% if account_type not in ('microsoft', 'microsoft_app') %}hidden{% endif %}><span>Tenant ID or domain (Microsoft only)</span><input name="tenant" value="{{ config.get('tenant','') }}" placeholder="common (OAuth only)"></label>
-      <label class="field" {% if account_type not in ('jmap', 'carddav', 'caldav', 'ews') %}hidden{% endif %}><span>Server URL</span><input name="url" value="{{ config.get('url','') }}" placeholder="https://mail.example.com/EWS/Exchange.asmx"></label>
-      <label class="field" {% if account_type != 'imap' %}hidden{% endif %}><span>Host</span><input name="host" value="{{ config.get('host','') }}" placeholder="imap.example.com"></label>
-      <label class="field" {% if account_type != 'imap' %}hidden{% endif %}><span>Port</span><input name="port" type="number" value="{{ config.get('port','') }}"></label>
-      <label class="field" {% if account_type != 'imap' %}hidden{% endif %}><span>Security</span><select name="security">
+      <label class="field" {% if account_type not in ('jmap', 'imap', 'carddav', 'caldav', 'ews') %}hidden{% endif %}><span>Server URL<small class="muted" data-optional-suffix {% if account_type != 'imap' %}hidden{% endif %}> (optional — for JMAP/CardDAV/CalDAV)</small></span><input name="url" value="{{ config.get('url','') }}" placeholder="{% if account_type == 'ews' %}https://mail.example.com/EWS/Exchange.asmx{% elif account_type == 'carddav' %}https://mail.example.com/dav/card/{% elif account_type == 'caldav' %}https://mail.example.com/dav/cal/{% else %}https://mail.example.com{% endif %}"></label>
+      <label class="field" {% if account_type not in ('jmap', 'imap', 'carddav', 'caldav') %}hidden{% endif %}><span>Host<small class="muted" data-optional-suffix {% if account_type not in ('jmap', 'carddav', 'caldav') %}hidden{% endif %}> (optional — for IMAP/ManageSieve)</small></span><input name="host" value="{{ config.get('host','') }}" placeholder="imap.example.com"></label>
+      <label class="field" {% if account_type not in ('jmap', 'imap', 'carddav', 'caldav') %}hidden{% endif %}><span>Port</span><input name="port" type="number" value="{{ config.get('port','') }}"></label>
+      <label class="field" {% if account_type not in ('jmap', 'imap', 'carddav', 'caldav') %}hidden{% endif %}><span>Security</span><select name="security">
         {% for value in ['ssl','starttls','none'] %}<option value="{{ value }}" {% if config.get('security','ssl') == value %}selected{% endif %}>{{ value|upper }}</option>{% endfor %}
       </select></label>
       <label class="field" {% if account_type not in ('jmap', 'imap', 'carddav', 'caldav', 'ews', 'microsoft') %}hidden{% endif %}><span>Username</span><input name="username" autocomplete="username" value="{{ config.get('username','') }}"></label>
