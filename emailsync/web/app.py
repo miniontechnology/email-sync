@@ -2341,7 +2341,8 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                 raise ValueError("Unsupported admin access mode.")
             if admin_mode in {"ews_impersonation", "ews_delegate"} and account_type != "ews":
                 raise ValueError("EWS impersonation and delegate access require an EWS account.")
-            if admin_mode and (preset or config["auth_method"] != "password"):
+            effective_auth_method = "password" if account_type == "ews" else config["auth_method"]
+            if admin_mode and (preset or effective_auth_method != "password"):
                 raise ValueError("Admin access needs a password account for this mode.")
             if account_type == "ews":
                 parsed_url = urlsplit(config["url"])
