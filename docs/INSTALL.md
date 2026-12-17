@@ -5,6 +5,8 @@ application data under `/data`, and reads optional import files from `/import`.
 
 ## Synology Container Manager
 
+On an x86 Synology NAS, use Container Manager with these steps:
+
 1. Create a project directory on a persistent shared folder. Put `docker-compose.yml` there and
    create an `import` subdirectory for large Takeout exports.
 2. Create a private `.env` file next to the Compose file. Set a stable `EMAIL_SYNC_SECRET_KEY` and
@@ -14,6 +16,7 @@ application data under `/data`, and reads optional import files from `/import`.
 
 If `EMAIL_SYNC_PASSWORD` is not set, the first start creates a random password in
 `/data/admin-password` inside the data volume. Retrieve it through a secure administrative path.
+When the password is first generated, the startup warning logs the file path, not the password.
 The service is plain HTTP by default; use a TLS reverse proxy for access over untrusted networks.
 
 The Compose file publishes port 8080, persists `email-sync-data` at `/data`, and mounts `./import`
@@ -113,7 +116,7 @@ Environment variables use the `EMAIL_SYNC_` prefix. Unset values use the default
 | `EMAIL_SYNC_MAX_UPLOAD_MB` | `2048` | Maximum size of one web upload, in MiB. |
 | `EMAIL_SYNC_MICROSOFT_CLIENT_ID` | Unset | Optional default client ID for Microsoft 365 / Outlook delegated accounts. |
 | `EMAIL_SYNC_OAUTH_REDIRECT_URI` | `http://127.0.0.1:8080/oauth/callback` | OAuth callback URI used by the web application. |
-| `EMAIL_SYNC_PASSWORD` | Unset; generated on first start | Web UI password. Without this variable, the generated password is saved as `/data/admin-password`. |
+| `EMAIL_SYNC_PASSWORD` | Unset; generated on first start | Web UI password. Without this variable, the generated password is saved as `/data/admin-password`. Changing it signs out existing sessions. |
 | `EMAIL_SYNC_SECRET_KEY` | Unset; generated key saved as `/data/secret.key` | Key used to encrypt saved credentials. Keep it stable for the lifetime of saved credentials. |
 | `EMAIL_SYNC_SMTP_FROM` | Unset | Default sender address for email notifications. |
 | `EMAIL_SYNC_SMTP_HOST` | Unset | SMTP server. Setting this environment variable enables email notifications. |

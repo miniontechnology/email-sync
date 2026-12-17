@@ -25,8 +25,8 @@ implemented; open an issue or PR to reprioritise.
   against a real tenant.
 - EWS one-way mail, contacts and calendars sources and destinations for on-premises Exchange and
   Stalwart Exchange mode — done. Multi-step calendar crash recovery on servers that discard named
-  properties and attachment/photo round trips on Stalwart remain unverified. Use Microsoft 365
-  endpoints for Exchange Online.
+  properties and attachment/photo round trips on Stalwart remain unverified. Microsoft is retiring
+  EWS in Exchange Online; use Microsoft 365 endpoints for Exchange Online.
 - Exchange ActiveSync not planned (built for phones; not faster than IMAP or Graph).
 - Sieve filters, JMAP vacation responses, and signatures — done for ManageSieve/JMAP endpoints.
 - Gmail account settings and cross-format filter translation — done.

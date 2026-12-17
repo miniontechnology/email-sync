@@ -67,7 +67,7 @@ certificate private key are stored encrypted.
 4. Use **Test connection** for each configured endpoint. For contacts and calendars, use **Load
    address books** or **Load calendars** to inspect the source collections. For mail, choose **Load
    folders** and review the source folder list.
-5. Leave **Dry run** enabled and create the migration. Review its scopes, counts, warnings, and
+5. Tick **Dry run** and create the migration. Review its scopes, counts, warnings, and
    failed items.
 6. When the plan is correct, use **Run for real** on the job page or edit the job, clear **Dry run**,
    and choose **Save and run**.
@@ -96,8 +96,8 @@ These fields are shown when **Two-way sync (keep both accounts in sync)** is che
 
 | Exact field label | Default | Behavior |
 |---|---:|---|
-| **Pause if more than this many messages move to Trash** | `50` | Pause for review when the proposed deletion count exceeds this limit. |
-| **Pause if more than this percent of a folder moves to Trash** | `10` | Pause when the proposed deletions exceed this percentage. The percentage check applies to mail folders or DAV collections with at least 20 items. |
+| **Pause if more than this many items would be deleted or moved to Trash** | `50` | Pause for review when the proposed deletion count exceeds this limit. |
+| **Pause if more than this percent of a folder or collection would be deleted or moved to Trash** | `10` | Pause when the proposed deletions exceed this percentage. The percentage check applies to mail folders or DAV collections with at least 20 items. |
 
 The same limits govern mail and DAV deletion proposals. See [Two-way sync and deletion review](#two-way-sync-and-deletion-review).
 
@@ -280,7 +280,7 @@ accounts that support acting as the listed mailbox.
 
 ## Notifications
 
-Open **Settings → Notifications**. Notification delivery is independent of migration results:
+Open **Notifications** from the top navigation. Notification delivery is independent of migration results:
 delivery failures do not change the migration status.
 
 Email and webhook notifications are disabled unless configured in the UI or enabled by their

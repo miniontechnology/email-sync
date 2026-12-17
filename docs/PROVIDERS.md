@@ -5,8 +5,9 @@ limits. Create saved accounts in **Accounts**, then select them for compatible m
 
 ## Google OAuth
 
-1. In Google Cloud Console, create a project and configure an OAuth consent screen as **External**.
-   Add your account as a test user and configure
+1. In Google Cloud Console, create a project and enable the **CalDAV API** and **Google Contacts
+   CardDAV API**.
+2. Configure the OAuth consent screen as **External**. Add your account as a test user and configure
    these scopes:
    - `openid`
    - `email`
@@ -36,6 +37,9 @@ limits. Create saved accounts in **Accounts**, then select them for compatible m
   Gmail API settings.
 - Gmail IMAP must be enabled for the mailbox. Google app passwords can be used with a password
   account where the Google account's security policy permits them.
+- While the consent screen publishing status is **Testing**, Google refresh tokens expire after
+  seven days. Affected jobs pause until you sign in again and resume them. Switching the consent
+  screen to **In production** avoids this testing-mode expiry.
 - The Google OAuth device authorization flow is not implemented.
 
 ## Google Workspace service account (domain-wide delegation)
@@ -65,7 +69,8 @@ limits. Create saved accounts in **Accounts**, then select them for compatible m
 ### Limits
 
 - `gmail.imap_admin` is the Workspace domain-wide delegation scope selected for the Gmail/IMAP
-  endpoint.
+  endpoint. It exposes all mailbox labels, including hidden labels, and ignores IMAP folder size
+  limits.
 - CardDAV and CalDAV domain-wide delegation are configured by the provider preset but have not been
   verified against a real Workspace tenant.
 - Service-account JSON keys are powerful credentials. Protect the key and the Email Sync data
@@ -77,7 +82,8 @@ limits. Create saved accounts in **Accounts**, then select them for compatible m
    **Accounts in this organizational directory only** and enter the tenant ID or verified domain
    in Email Sync. For broader sign-in, choose the organization and personal-account option.
 2. Under **Authentication → Add a platform → Mobile and desktop applications**, add the loopback
-   callback URI used by Email Sync. It defaults to
+   redirect URI `http://127.0.0.1/oauth/callback`. Microsoft ignores the port for loopback
+   redirect URIs, so this URI matches any local port. Email Sync's callback defaults to
    `http://127.0.0.1:8080/oauth/callback` and can be changed with
    `EMAIL_SYNC_OAUTH_REDIRECT_URI`. If the form does not accept the URI, add it under the app
    manifest as a public-client redirect URI. See
@@ -222,7 +228,8 @@ Existing accounts may need to sign in again to grant new consent.
 
 ### Limits
 
-- EWS migrations are one-way; Exchange Online should use Microsoft 365 / Outlook endpoints.
+- EWS migrations are one-way. Microsoft is retiring EWS in Exchange Online; use Microsoft 365 /
+  Outlook endpoints for Exchange Online.
 - Autodiscover is not used. Server support for EWS mail properties can vary. Mail copies the
   original MIME; destinations request preservation of Seen, Flagged, Answered, Draft, and delivery
   time. Later draft changes, keywords, and categories are not synchronized. EWS mail sources do not
