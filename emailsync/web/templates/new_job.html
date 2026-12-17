@@ -11,12 +11,22 @@
 {% if errors %}
 <div class="alert error"><strong>Please review these details</strong><ul>{% for error in errors %}<li>{{ error }}</li>{% endfor %}</ul></div>
 {% endif %}
+{% set mail_source_account = namespace(type='') %}
+{% for account in accounts %}
+  {% if values.get('mail_source_account_id')|string == account.id|string %}
+    {% set mail_source_account.type = account.config.get('type', '') %}
+  {% endif %}
+{% endfor %}
+{% set mail_source_type = values.get('mail_source_type', 'none') %}
+{% set mail_gmail_options_visible = mail_source_type != 'none' and (mail_source_type in ('gmail', 'mbox') or mail_source_account.type in ('google', 'google_workspace')) %}
+{% set settings_configured = values.get('settings_source_type', 'none') != 'none' or values.get('settings_dest_type', 'none') != 'none' %}
+{% set settings_gmail_visible = values.get('settings_source_type', 'none') == 'gmail_api' or values.get('settings_dest_type', 'none') == 'gmail_api' %}
 <form action="{{ form_action }}" method="post" enctype="multipart/form-data" class="form-stack" {% if editing %}data-job-id="{{ job_id }}"{% endif %} {% if bulk %}data-bulk="true"{% endif %}><input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}">
   <section class="panel">
     <div class="section-heading"><div><h2>Basics</h2><p>Name this migration so it’s easy to find later.</p></div></div>
     <label class="field narrow"><span>{{ "Name prefix" if bulk else "Migration name" }}</span><input name="name" {% if not bulk %}required{% endif %} value="{{ values.get('name','') }}" placeholder="{{ 'Department' if bulk else 'Gmail to Stalwart' }}"></label>
     {% if bulk %}
-    <label class="field full"><span>Users</span><textarea name="users" required rows="8" placeholder="alice@example.com&#10;bob@example.com, bob@new.example.com">{{ values.get('users','') }}</textarea><small class="muted">One mailbox per line, or source and destination separated by a comma, space, or arrow. Lines starting with # are ignored. Connection tests use the first user.</small></label>
+    <label class="field full"><span>Users</span><textarea name="users" required rows="8" placeholder="alice@example.com&#10;bob@example.com, bob@new.example.com">{{ values.get('users','') }}</textarea><small>One mailbox per line, or source and destination separated by a comma, space, or arrow. Lines starting with # are ignored. Connection tests use the first user.</small></label>
     {% endif %}
   </section>
 
@@ -30,7 +40,7 @@
       {% for side in ("source", "dest") %}
       <fieldset class="endpoint-card">
         {% set selected_type = values.get(kind ~ '_' ~ side ~ '_type', 'none') %}
-        <legend>{{ side|title }}</legend>
+        <legend>{{ "Destination" if side == "dest" else "Source" }}</legend>
         <label class="field"><span>Connection type</span>
           <select name="{{ kind }}_{{ side }}_type" data-endpoint-type>
             <option value="none" {% if selected_type == "none" %}selected{% endif %}>Not configured</option>
@@ -45,7 +55,7 @@
             {% endif %}
           </select>
         </label>
-        <label class="field"><span>Saved account</span>
+        <label class="field" data-saved-account-field {% if selected_type in ("none", "mbox") %}hidden{% endif %}><span>Saved account</span>
           <select name="{{ kind }}_{{ side }}_account_id" data-saved-account>
             <option value="">{{ "Select a saved Google account" if selected_type == "gmail_api" else ("Select a saved Microsoft account" if selected_type == "graph_settings" else ("Select a saved EWS account" if selected_type == "ews_settings" else "Manual connection details")) }}</option>
             {% for account in accounts %}
@@ -62,13 +72,13 @@
         {% if not bulk %}
         <label class="field" data-act-as-field hidden><span>Act as mailbox</span><input name="{{ kind }}_{{ side }}_act_as" value="{{ values.get(kind ~ '_' ~ side ~ '_act_as','') }}" placeholder="user@example.com"></label>
         {% endif %}
-        <div class="preset-row">
-          {% if kind == "mail" and side == "source" %}<button type="button" class="text-button" data-preset="gmail" data-target="{{ kind }}_{{ side }}">Use Gmail settings</button>{% endif %}
-          {% if kind == "mail" and side == "dest" %}<button type="button" class="text-button" data-preset="jmap" data-target="{{ kind }}_{{ side }}">Use Stalwart JMAP</button>{% endif %}
-          {% if kind in ("contacts", "calendars") %}<button type="button" class="text-button" data-preset="dav" data-target="{{ kind }}_{{ side }}">Use Stalwart DAV</button>{% endif %}
-          <button type="button" class="text-button test-endpoint" data-kind="{{ kind }}" data-side="{{ side }}">Test connection</button>
+        <div class="preset-row" data-preset-row {% if selected_type in ("none", "mbox") %}hidden{% endif %}>
+          {% if kind == "mail" and side == "source" %}<button type="button" class="text-button" data-preset="gmail" data-target="{{ kind }}_{{ side }}" {% if selected_type != "gmail" %}hidden{% endif %}>Use Gmail settings</button>{% endif %}
+          {% if kind == "mail" and side == "dest" %}<button type="button" class="text-button" data-preset="jmap" data-target="{{ kind }}_{{ side }}" {% if selected_type != "jmap" %}hidden{% endif %}>Use Stalwart JMAP</button>{% endif %}
+          {% if kind in ("contacts", "calendars") %}<button type="button" class="text-button" data-preset="dav" data-target="{{ kind }}_{{ side }}" {% if selected_type not in ("carddav", "caldav") %}hidden{% endif %}>Use Stalwart DAV</button>{% endif %}
+          <button type="button" class="text-button test-endpoint" data-kind="{{ kind }}" data-side="{{ side }}" {% if selected_type in ("none", "mbox") %}hidden{% endif %}>Test connection</button>
         </div>
-        <div class="endpoint-fields" data-endpoint-fields="{{ kind }}_{{ side }}" {% if kind == "settings" and selected_type in ("gmail_api", "graph_settings", "ews_settings") %}hidden{% endif %}>
+        <div class="endpoint-fields" data-endpoint-fields="{{ kind }}_{{ side }}" {% if selected_type == "none" or (kind == "settings" and selected_type in ("gmail_api", "graph_settings", "ews_settings")) %}hidden{% endif %}>
           <div class="imap-fields">
             <div class="field-row">
               <label class="field"><span>Host</span><input name="{{ kind }}_{{ side }}_host" value="{{ values.get(kind ~ '_' ~ side ~ '_host','') }}" placeholder="{{ 'sieve.example.com' if kind == 'settings' else 'imap.example.com' }}"></label>
@@ -84,14 +94,14 @@
           <div class="credential-fields">
             <label class="field"><span>Username</span><input name="{{ kind }}_{{ side }}_username" value="{{ values.get(kind ~ '_' ~ side ~ '_username','') }}" autocomplete="username"></label>
             <label class="field"><span>Password</span><input type="password" name="{{ kind }}_{{ side }}_password" autocomplete="new-password" placeholder="{{ 'Leave blank to keep the saved password' if editing else 'Stored securely' }}"></label>
-            {% if side == "dest" and kind != "settings" %}<label class="field"><span>JMAP token (optional)</span><input type="password" name="{{ kind }}_{{ side }}_token" autocomplete="new-password" placeholder="{{ 'Leave blank to keep the saved token' if editing else '' }}"></label>{% endif %}
+            {% if side == "dest" and kind != "settings" %}<label class="field" data-endpoint-token-field {% if selected_type not in ("jmap", "carddav", "caldav") %}hidden{% endif %}><span>Access token (optional)</span><input type="password" name="{{ kind }}_{{ side }}_token" autocomplete="new-password" placeholder="{{ 'Leave blank to keep the saved token' if editing else '' }}"></label>{% endif %}
           </div>
           <div class="file-fields"><label class="field"><span>Choose files</span><input type="file" name="{{ kind }}_{{ side }}_files" multiple accept=".vcf,.ics,.zip"><small>Google Takeout exports are supported.</small>{% if editing and values.get(kind ~ '_' ~ side ~ '_files_existing') %}<small>Currently: {{ values.get(kind ~ '_' ~ side ~ '_files_existing') }} — choose files to replace them</small>{% endif %}</label></div>
           {% if kind == "mail" and side == "source" %}
           <div class="mbox-fields" hidden>
             <label class="field"><span>Choose Takeout files</span><input type="file" name="mail_source_files" multiple accept=".mbox,.zip,.tgz,.tar.gz"><small>For large exports, use the mounted import folder below.</small>{% if editing and values.get('mail_source_files_existing') %}<small>Currently: {{ values.get('mail_source_files_existing') }}</small>{% endif %}</label>
             <div class="import-file-picker" data-import-files="mail_source" data-selected-files='{{ values.get("mail_source_import_files", [])|tojson }}'>
-              <div class="folder-picker-heading"><div><h3>Import folder</h3><p class="muted">Choose readable files from the mounted import folder.</p></div><button class="button secondary" type="button" data-refresh-import-files>Refresh</button></div>
+              <div class="folder-picker-heading"><div><h3>Import folder</h3><p class="hint">Choose readable files from the mounted import folder.</p></div><button class="button secondary" type="button" data-refresh-import-files>Refresh</button></div>
               <div class="test-result" data-import-files-status aria-live="polite"></div>
               <div data-import-files-list></div>
             </div>
@@ -110,16 +120,16 @@
         <input type="hidden" name="graph_event_attachments_present" value="1">
         <label class="check-field" data-graph-event-attachments {% if selected_type not in ("graph", "ews") %}hidden{% endif %}><input type="checkbox" name="graph_event_attachments" {% if values.get('graph_event_attachments', True) %}checked{% endif %}><span>Copy event attachments (downloads on event writes)</span></label>
         {% endif %}
-        <div class="test-result" aria-live="polite"></div>
+        <div class="test-result" data-endpoint-test-result aria-live="polite" {% if selected_type in ("none", "mbox") %}hidden{% endif %}></div>
       </fieldset>
       {% endfor %}
     </div>
     {% if kind in ("contacts", "calendars") %}
     {% set map_field = "address_book_map" if kind == "contacts" else "calendar_map" %}
     {% set exclude_field = "exclude_address_books" if kind == "contacts" else "exclude_calendars" %}
-    <div class="folder-picker-block collection-picker-block" data-collection-picker="{{ kind }}">
+    <div class="folder-picker-block collection-picker-block" data-collection-picker="{{ kind }}" {% if values.get(kind ~ '_source_type', 'none') == 'none' %}hidden{% endif %}>
       <div class="folder-picker-heading">
-        <div><h3>{{ "Address books" if kind == "contacts" else "Calendars" }}</h3><p class="muted">Choose which source collections to include and optionally rename their destinations.</p></div>
+        <div><h3>{{ "Address books" if kind == "contacts" else "Calendars" }}</h3><p class="hint">Choose which source collections to include and optionally rename their destinations.</p></div>
         <button class="button secondary" type="button" data-load-collections>{{ "Load address books" if kind == "contacts" else "Load calendars" }}</button>
       </div>
       <div class="test-result" data-collection-source-status aria-live="polite"></div>
@@ -137,10 +147,13 @@
     {% endif %}
     {% if kind == "settings" %}
     <input type="hidden" name="settings_options_present" value="1">
-    <div class="checks-row">
-      <label class="check-field"><input type="checkbox" name="settings_filters" {% if 'settings_filters' not in values or values.get('settings_filters') %}checked{% endif %}><span>Filters (Sieve scripts)</span></label>
-      <label class="check-field"><input type="checkbox" name="settings_vacation" {% if 'settings_vacation' not in values or values.get('settings_vacation') %}checked{% endif %}><span>Vacation reply</span></label>
-      <label class="check-field"><input type="checkbox" name="settings_signatures" {% if 'settings_signatures' not in values or values.get('settings_signatures') %}checked{% endif %}><span>Signatures</span></label>
+    <div data-settings-options {% if values.get('settings_source_type', 'none') == 'none' and values.get('settings_dest_type', 'none') == 'none' %}hidden{% endif %}>
+      <div class="checks-row">
+        <label class="check-field"><input type="checkbox" name="settings_filters" {% if 'settings_filters' not in values or values.get('settings_filters') %}checked{% endif %}><span>Filters and rules</span></label>
+        <label class="check-field"><input type="checkbox" name="settings_vacation" {% if 'settings_vacation' not in values or values.get('settings_vacation') %}checked{% endif %}><span>Vacation reply</span></label>
+        <label class="check-field"><input type="checkbox" name="settings_signatures" {% if 'settings_signatures' not in values or values.get('settings_signatures') %}checked{% endif %}><span>Signatures</span></label>
+      </div>
+      <p class="hint">Gmail filters, Outlook/Exchange inbox rules or Sieve scripts</p>
     </div>
     {% endif %}
   </section>
@@ -148,53 +161,84 @@
 
   <section class="panel">
     <div class="section-heading"><div><h2>Migration options</h2><p>Defaults favor safety: nothing is deleted, and existing copies in the destination are skipped.</p></div></div>
-    <div class="options-grid">
-      <label class="field"><span>Workers</span><input type="number" name="workers" min="1" max="16" value="{{ values.get('workers','4') }}"></label>
-      <label class="field"><span>Deduplication scope</span><select name="dedup_scope"><option value="folder" {% if values.get('dedup_scope','folder') == 'folder' %}selected{% endif %}>Per folder</option><option value="account" {% if values.get('dedup_scope') == 'account' %}selected{% endif %}>Whole account</option></select></label>
-      <label class="field"><span>Archive target</span><input name="archive_target" value="{{ values.get('archive_target','@archive') }}"></label>
-      <label class="field"><span>Only messages since</span><input type="date" name="since" value="{{ values.get('since','') }}"></label>
-      <label class="field" data-sync-interval><span>Sync interval (minutes)</span><input type="number" name="sync_interval_minutes" min="0" value="{{ values.get('sync_interval_minutes','0') }}"></label>
-      <label class="field"><span>Full check every N hours</span><input type="number" name="full_check_hours" min="0" value="{{ values.get('full_check_hours','24') }}"><small class="muted">Repeat runs only read what changed; a full check re-reads everything to catch changes a server didn't report.</small></label>
-      <label class="field"><span>Pause if more than this many messages move to Trash</span><input type="number" name="max_deletions" min="0" value="{{ values.get('max_deletions','50') }}"></label>
-      <label class="field"><span>Pause if more than this percent of a folder moves to Trash</span><input type="number" name="max_deletion_percent" min="0" max="100" value="{{ values.get('max_deletion_percent','10') }}"></label>
-    </div>
-    <div class="folder-picker-block" id="folder-picker">
-      <div class="folder-picker-heading">
-        <div><h3>Folders</h3><p class="muted">Choose the source folders to include and optionally rename their destinations.</p></div>
-        <button class="button secondary" type="button" id="load-folders">Load folders</button>
+    <div class="option-group">
+      <h3>General</h3>
+      <div class="checks-row">
+        {% if bulk %}
+        <label class="check-field"><input type="checkbox" name="dry_run" checked disabled><span>Dry run</span></label>
+        <p class="hint">Bulk migrations start as dry runs.</p>
+        {% else %}
+        <label class="check-field"><input type="checkbox" name="dry_run" {% if values.get('dry_run') %}checked{% endif %}><span>Dry run</span></label>
+        {% endif %}
+        <label class="check-field"><input type="checkbox" name="notify" {% if not values or values.get('notify') %}checked{% endif %}><span>Send notifications for this migration</span></label>
+        <label class="field" data-sync-interval><span>Sync interval (minutes)</span><input type="number" name="sync_interval_minutes" min="0" value="{{ values.get('sync_interval_minutes','0') }}"></label>
+        <div class="option-check" data-two-way-option>
+          <label class="check-field"><input type="checkbox" name="two_way" {% if values.get('two_way') %}checked{% endif %}><span>Two-way sync (keep both accounts in sync)</span></label>
+          <small class="hint" data-two-way-hint hidden>Keeps eligible mail, contacts, and calendars synchronized; large deletion changes pause for review.</small>
+        </div>
       </div>
-      <p class="muted" id="folder-picker-gmail-note" {% if values.get('mail_source_type') not in ("gmail", "mbox") %}hidden{% endif %}>Mail with no label, or whose labels are all unticked, goes to the archive target (clear it to skip that mail). Spam and Trash are copied only when ticked.</p>
-      <div class="test-result" id="folder-picker-status" aria-live="polite"></div>
-      <div class="test-result" id="folder-picker-dest-status" aria-live="polite"></div>
-      <div id="folder-picker-result"></div>
-      <datalist id="dest-folder-options"></datalist>
     </div>
-    <details class="folder-advanced">
-      <summary>Advanced: exclude list and folder mapping</summary>
+    <div class="option-group" data-deletion-safety hidden>
+      <h3>Deletion safety</h3>
       <div class="options-grid">
-        <label class="field full"><span>Folder mapping (one source =&gt; destination per line)</span><textarea name="folder_map" rows="4" placeholder="[Gmail]/Work => Work">{{ values.get('folder_map','') }}</textarea></label>
-        <label class="field full"><span>Exclude source folders (one per line)</span><textarea name="exclude_folders" rows="3">{{ values.get('exclude_folders','') }}</textarea></label>
+        <label class="field"><span>Pause if more than this many messages move to Trash</span><input type="number" name="max_deletions" min="0" value="{{ values.get('max_deletions','50') }}"></label>
+        <label class="field"><span>Pause if more than this percent of a folder moves to Trash</span><input type="number" name="max_deletion_percent" min="0" max="100" value="{{ values.get('max_deletion_percent','10') }}"></label>
+      </div>
+    </div>
+    <div class="option-group" data-mail-options {% if values.get('mail_source_type', 'none') == 'none' %}hidden{% endif %}>
+      <h3>Mail</h3>
+      <div class="options-grid">
+        <label class="field"><span>Only messages since</span><input type="date" name="since" value="{{ values.get('since','') }}"></label>
+      </div>
+      <div class="folder-picker-block" id="folder-picker">
+        <div class="folder-picker-heading">
+          <div><h3>Folders</h3><p class="hint">Choose the source folders to include and optionally rename their destinations.</p></div>
+          <button class="button secondary" type="button" id="load-folders">Load folders</button>
+        </div>
+        <div class="test-result" id="folder-picker-status" aria-live="polite"></div>
+        <div class="test-result" id="folder-picker-dest-status" aria-live="polite"></div>
+        <div id="folder-picker-result"></div>
+        <datalist id="dest-folder-options"></datalist>
+      </div>
+      <details class="folder-advanced">
+        <summary>Advanced: exclude list and folder mapping</summary>
+        <div class="options-grid">
+          <label class="field full"><span>Folder mapping (one source =&gt; destination per line)</span><textarea name="folder_map" rows="4" placeholder="[Gmail]/Work => Work">{{ values.get('folder_map','') }}</textarea></label>
+          <label class="field full"><span>Exclude source folders (one per line)</span><textarea name="exclude_folders" rows="3">{{ values.get('exclude_folders','') }}</textarea></label>
+        </div>
+      </details>
+      <div class="checks-row">
+        <label class="check-field"><input type="checkbox" name="include_spam" {% if values.get('include_spam') %}checked{% endif %}><span>Include spam</span></label>
+        <label class="check-field"><input type="checkbox" name="include_trash" {% if values.get('include_trash') %}checked{% endif %}><span>Include trash</span></label>
+        <label class="check-field"><input type="checkbox" name="skip_deleted" {% if not values or values.get('skip_deleted') %}checked{% endif %}><span>Skip deleted mail</span></label>
+        <label class="check-field"><input type="checkbox" name="verify" {% if not values or values.get('verify') %}checked{% endif %}><span>Verify copied mail</span></label>
+        <label class="check-field"><input type="checkbox" name="sync_flags_labels" {% if not values or values.get('sync_flags_labels') %}checked{% endif %}><span>Update flags and labels on copied mail</span></label>
+        <label class="check-field" data-remove-stale-labels {% if values.get('mail_source_type', 'none') == 'none' or (values and not values.get('sync_flags_labels')) %}hidden{% endif %}><input type="checkbox" name="remove_stale_labels" {% if values.get('remove_stale_labels') %}checked{% endif %}><span>Also remove from folders whose label was removed</span></label>
+      </div>
+    </div>
+    <div class="option-group" data-gmail-label-options {% if not mail_gmail_options_visible and not settings_configured %}hidden{% endif %}>
+      <h3>Archive and labels</h3>
+      <div class="options-grid">
+        <label class="field"><span>Archive target</span><input name="archive_target" value="{{ values.get('archive_target','@archive') }}"></label>
+      </div>
+      <div class="checks-row">
+        <label class="check-field" data-gmail-important {% if not mail_gmail_options_visible and not settings_gmail_visible %}hidden{% endif %}><input type="checkbox" name="gmail_important_as_folder" {% if values.get('gmail_important_as_folder') %}checked{% endif %}><span>Import Gmail Important as a folder</span></label>
+      </div>
+      <p class="hint" id="folder-picker-gmail-note" data-mail-gmail-note {% if not mail_gmail_options_visible %}hidden{% endif %}>Mail with no label, or whose labels are all unticked, goes to the archive target (clear it to skip that mail). Spam and Trash are copied only when ticked.</p>
+      <p class="hint" data-settings-gmail-hint {% if not settings_configured %}hidden{% endif %}>Also used when translating filters and rules that archive mail.</p>
+    </div>
+    <div class="option-group" data-contacts-calendars-options {% if values.get('contacts_source_type', 'none') == 'none' and values.get('calendars_source_type', 'none') == 'none' %}hidden{% endif %}>
+      <h3>Contacts and calendars</h3>
+      <label class="check-field"><input type="checkbox" name="update_changed_items" {% if not values or values.get('update_changed_items') %}checked{% endif %}><span>Update contacts and events that changed on the source</span></label>
+    </div>
+    <details class="folder-advanced option-group" data-advanced-options>
+      <summary>Advanced</summary>
+      <div class="options-grid">
+        <label class="field"><span>Workers</span><input type="number" name="workers" min="1" max="16" value="{{ values.get('workers','4') }}"></label>
+        <label class="field" data-mail-dedup-scope {% if values.get('mail_source_type', 'none') == 'none' %}hidden{% endif %}><span>Deduplication scope</span><select name="dedup_scope"><option value="folder" {% if values.get('dedup_scope','folder') == 'folder' %}selected{% endif %}>Per folder</option><option value="account" {% if values.get('dedup_scope') == 'account' %}selected{% endif %}>Whole account</option></select></label>
+        <label class="field"><span>Full check every N hours</span><input type="number" name="full_check_hours" min="0" value="{{ values.get('full_check_hours','24') }}"><small>Repeat runs only read what changed; a full check re-reads everything to catch changes a server didn't report.</small></label>
       </div>
     </details>
-    <div class="checks-row">
-      <label class="check-field"><input type="checkbox" name="include_spam" {% if values.get('include_spam') %}checked{% endif %}><span>Include spam</span></label>
-      <label class="check-field"><input type="checkbox" name="include_trash" {% if values.get('include_trash') %}checked{% endif %}><span>Include trash</span></label>
-      <label class="check-field"><input type="checkbox" name="gmail_important_as_folder" {% if values.get('gmail_important_as_folder') %}checked{% endif %}><span>Import Gmail Important as a folder</span></label>
-      <label class="check-field"><input type="checkbox" name="skip_deleted" {% if not values or values.get('skip_deleted') %}checked{% endif %}><span>Skip deleted mail</span></label>
-      {% if bulk %}
-      <label class="check-field"><input type="checkbox" name="dry_run" checked disabled><span>Dry run</span></label>
-      <p class="muted">Bulk migrations start as dry runs.</p>
-      {% else %}
-      <label class="check-field"><input type="checkbox" name="dry_run" {% if values.get('dry_run') %}checked{% endif %}><span>Dry run</span></label>
-      {% endif %}
-      <label class="check-field"><input type="checkbox" name="verify" {% if not values or values.get('verify') %}checked{% endif %}><span>Verify copied mail</span></label>
-      <label class="check-field"><input type="checkbox" name="sync_flags_labels" {% if not values or values.get('sync_flags_labels') %}checked{% endif %}><span>Update flags and labels on copied mail</span></label>
-      <label class="check-field"><input type="checkbox" name="remove_stale_labels" {% if values.get('remove_stale_labels') %}checked{% endif %}><span>Also remove from folders whose label was removed</span></label>
-      <label class="check-field"><input type="checkbox" name="update_changed_items" {% if not values or values.get('update_changed_items') %}checked{% endif %}><span>Update contacts and events that changed on the source</span></label>
-      <label class="check-field"><input type="checkbox" name="two_way" {% if values.get('two_way') %}checked{% endif %}><span>Two-way sync (keep both accounts in sync)</span></label>
-      <label class="check-field"><input type="checkbox" name="notify" {% if not values or values.get('notify') %}checked{% endif %}><span>Send notifications for this migration</span></label>
-      <p class="muted">Two-way sync applies to recurring mail migrations and to contacts/calendars when both endpoints use CardDAV/CalDAV. Unticking an address book or calendar pauses its two-way sync. EWS endpoints, File/Takeout sources and JMAP destinations remain one-way. Large deletion runs pause for review; DAV deletions are saved and downloadable.</p>
-    </div>
   </section>
   {% if bulk and preview is defined %}
   <section class="panel">
