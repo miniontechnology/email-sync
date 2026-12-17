@@ -49,7 +49,7 @@ document.addEventListener("DOMContentLoaded", () => {
       const tokenOption = authMethodSelect?.querySelector('option[value="token"]');
       if (tokenOption) tokenOption.hidden = type === "imap";
       if (type === "imap" && authMethodSelect?.value === "token") authMethodSelect.value = "password";
-      const authMethod = authMethodSelect?.value || "password";
+      const authMethod = isEws ? "password" : authMethodSelect?.value || "password";
       for (const option of adminSelect?.querySelectorAll("[data-admin-mode]") || []) {
         option.hidden =
           (["ews_impersonation", "ews_delegate"].includes(option.value) && !isEws) ||

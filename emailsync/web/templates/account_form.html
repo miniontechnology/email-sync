@@ -8,7 +8,7 @@
 {% if message %}<div class="alert success"><p>{{ message }}</p></div>{% endif %}
 {% set config = account.config if account else {} %}
 {% set account_type = config.get('type', 'jmap') %}
-{% set auth_method = 'oauth' if account_type in ('google', 'microsoft') else config.get('auth_method', 'password') %}
+{% set auth_method = 'password' if account_type == 'ews' else ('oauth' if account_type in ('google', 'microsoft') else config.get('auth_method', 'password')) %}
 <form method="post" action="{{ '/accounts/' ~ account.id if account else '/accounts' }}" class="form-stack"><input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}">
   <section class="panel">
     <div class="options-grid">
