@@ -1,15 +1,23 @@
 """Error classification used by the retry logic."""
 
 import imaplib
+import math
+import random
 import re
 import socket
 import ssl
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 
 import httpx
 
 
 class SyncError(Exception):
     """Base class for errors raised by connectors."""
+
+
+class RunStopped(SyncError):
+    """The run was paused, cancelled or aborted before the operation ran"""
 
 
 class TransientError(SyncError):
@@ -39,9 +47,32 @@ class FatalError(SyncError):
 class ThrottledError(TransientError):
     """Server asked us to slow down."""
 
-    def __init__(self, message: str, retry_after: float = 300.0):
+    def __init__(self, message: str, retry_after: float | None = None):
         super().__init__(message)
         self.retry_after = retry_after
+
+
+def retry_after_seconds(value: str | None) -> float | None:
+    if value is None:
+        return None
+    value = str(value).strip()
+    if not value:
+        return None
+    try:
+        seconds = float(value)
+    except ValueError:
+        try:
+            retry_at = parsedate_to_datetime(value)
+            if retry_at is None:
+                return None
+            if retry_at.tzinfo is None:
+                retry_at = retry_at.replace(tzinfo=UTC)
+            seconds = (retry_at - datetime.now(UTC)).total_seconds()
+        except (IndexError, TypeError, ValueError, OverflowError, OSError):
+            return None
+    if not math.isfinite(seconds):
+        return None
+    return max(0.0, seconds)
 
 
 THROTTLE_MARKERS = (
@@ -69,6 +100,16 @@ FATAL_MARKERS = ("[overquota]", "quota exceeded", "over quota", "mailbox full")
 def classify(exc: BaseException) -> type[SyncError]:
     if isinstance(exc, SyncError):
         return type(exc)
+    if isinstance(exc, httpx.HTTPStatusError):
+        status = exc.response.status_code
+        if status == 429:
+            return ThrottledError
+        if status == 503:
+            return (
+                ThrottledError
+                if retry_after_seconds(exc.response.headers.get("Retry-After")) is not None
+                else TransientError
+            )
     text = str(exc).lower()
     if any(m in text for m in THROTTLE_MARKERS):
         return ThrottledError
@@ -103,14 +144,33 @@ def classify(exc: BaseException) -> type[SyncError]:
 def wrap(exc: BaseException) -> SyncError:
     if isinstance(exc, SyncError):
         return exc
-    cls = classify(exc)
     msg = f"{type(exc).__name__}: {exc}"
+    if isinstance(exc, httpx.HTTPStatusError):
+        status = exc.response.status_code
+        retry_after = retry_after_seconds(exc.response.headers.get("Retry-After"))
+        if status == 429:
+            return ThrottledError(msg, retry_after)
+        if status == 503:
+            if retry_after is not None:
+                return ThrottledError(msg, retry_after)
+            return TransientError(msg)
+    cls = classify(exc)
     if cls is ThrottledError:
         match = THROTTLE_RETRY_AFTER_RE.search(str(exc))
-        retry_after = max(1, min(600, int(match.group(1)))) if match else 300
+        retry_after = max(1, min(600, int(match.group(1)))) if match else None
+        if isinstance(exc, httpx.HTTPStatusError):
+            header_delay = retry_after_seconds(exc.response.headers.get("Retry-After"))
+            if header_delay is not None:
+                retry_after = header_delay
         return ThrottledError(msg, retry_after)
     return cls(msg)
 
 
 def backoff(attempt: int, base: float = 2.0, cap: float = 120.0) -> float:
-    return min(cap, base * (2 ** max(0, attempt - 1)))
+    delay = min(cap, base * 2 ** max(0, attempt - 1))
+    return delay / 2 + random.uniform(0, delay / 2)
+
+
+def throttle_backoff(count: int) -> float:
+    delay = min(600.0, 60.0 * 2 ** max(0, count - 1))
+    return delay / 2 + random.uniform(0, delay / 2)

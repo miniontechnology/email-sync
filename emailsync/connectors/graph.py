@@ -1,12 +1,17 @@
 """Microsoft Graph HTTP client for contacts and calendar access."""
 
-import datetime as dt
-from email.utils import parsedate_to_datetime
 from urllib.parse import urljoin, urlsplit
 
 import httpx
 
-from emailsync.errors import AuthError, PermanentError, ThrottledError, TransientError, wrap
+from emailsync.errors import (
+    AuthError,
+    PermanentError,
+    ThrottledError,
+    TransientError,
+    retry_after_seconds,
+    wrap,
+)
 from emailsync.oauth import OAuthBearerAuth
 
 GRAPH_BASE = "https://graph.microsoft.com/v1.0"
@@ -39,21 +44,6 @@ def _response_message(response):
         if isinstance(error, dict) and error.get("message"):
             return str(error["message"])
     return response.text or response.reason_phrase
-
-
-def _retry_after(value):
-    if not value:
-        return 30.0
-    try:
-        return max(0.0, float(value))
-    except ValueError:
-        try:
-            retry_at = parsedate_to_datetime(value)
-            if retry_at.tzinfo is None:
-                retry_at = retry_at.replace(tzinfo=dt.UTC)
-            return max(0.0, (retry_at - dt.datetime.now(dt.UTC)).total_seconds())
-        except (TypeError, ValueError, OverflowError):
-            return 30.0
 
 
 class GraphClient:
@@ -114,11 +104,11 @@ class GraphClient:
         if status == 412:
             raise GraphPreconditionFailedError(f"Microsoft Graph returned HTTP 412: {message}")
         if method == "POST" and status in (429, 503):
-            retry_after = response.headers.get("Retry-After")
-            if retry_after:
+            retry_after = retry_after_seconds(response.headers.get("Retry-After"))
+            if retry_after is not None:
                 raise ThrottledError(
                     f"Microsoft Graph returned HTTP {status}: {message}",
-                    _retry_after(retry_after),
+                    retry_after,
                 )
             raise PermanentError(
                 f"Microsoft Graph POST returned HTTP {status} without Retry-After: {message}"
@@ -128,7 +118,7 @@ class GraphClient:
         if status in THROTTLED_STATUSES:
             raise ThrottledError(
                 f"Microsoft Graph returned HTTP {status}: {message}",
-                _retry_after(response.headers.get("Retry-After")),
+                retry_after_seconds(response.headers.get("Retry-After")),
             )
         if status >= 500:
             raise TransientError(f"Microsoft Graph returned HTTP {status}: {message}")

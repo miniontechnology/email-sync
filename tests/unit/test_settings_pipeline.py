@@ -6,7 +6,7 @@ import pytest
 
 from emailsync import db
 from emailsync.connectors.jmap import SIEVE, VACATIONRESPONSE
-from emailsync.errors import PermanentError
+from emailsync.errors import PermanentError, ThrottledError
 from emailsync.jobs.control import RunControl
 from emailsync.options import Endpoint, JobConfig, Options
 from emailsync.settings import pipeline as pipeline_module
@@ -412,6 +412,22 @@ class Harness:
     @property
     def task(self):
         return self.store.get_tasks(self.job_id)[0]
+
+
+class StopAfterThrottleControl(RunControl):
+    def __init__(self):
+        super().__init__()
+        self.throttled = False
+
+    def throttle(self, seconds):
+        self.throttled = True
+        return super().throttle(seconds)
+
+    def wait_throttle(self, on_wait=None):
+        if self.throttled:
+            self.stop("pause")
+            return True
+        return False
 
 
 def test_settings_models_have_expected_fields():
@@ -1764,6 +1780,47 @@ def test_gmail_filter_deletes_unchanged_owned_copy_when_equal_filter_exists(tmp_
         assert selected_owner["match_key"] == f"{selected_digest}:{selected_digest}"
     assert row["dest_ref"] is None
     assert row["match_key"] is None
+
+
+def test_stop_during_gmail_filter_delete_preserves_ledger_ownership(tmp_path):
+    source = State(filters=[{"id": "source-filter", "criteria": {"from": "old@example.org"}, "action": {}}])
+    destination = State()
+    h = Harness(
+        tmp_path,
+        source_type="gmail_api",
+        dest_type="gmail_api",
+        source_state=source,
+        dest_state=destination,
+        options=Options(verify=False, settings_vacation=False, settings_signatures=False),
+        control=StopAfterThrottleControl(),
+    )
+
+    assert h.run().status == "completed"
+    owned = next(
+        row
+        for row in h.store.ledger_items(h.job_id, "settings", limit=None)
+        if row["source_key"] == "gmail-filter:source-filter"
+    )
+    old_id = owned["dest_ref"]
+    source.filters[0]["criteria"]["from"] = "new@example.org"
+    destination.filters.append(
+        {"id": "selected-filter", "criteria": {"from": "new@example.org"}, "action": {}}
+    )
+    destination.failures[f"filter:delete:{old_id}"] = ThrottledError("slow down", 30)
+
+    assert h.run().status == "paused"
+
+    row = next(
+        row
+        for row in h.store.ledger_items(h.job_id, "settings", limit=None)
+        if row["source_key"] == "gmail-filter:source-filter"
+    )
+    assert row["status"] == db.DONE
+    assert row["dest_ref"] == old_id
+    assert row["match_key"] == owned["match_key"]
+    assert h.task["failed"] == 0
+    assert {item["id"] for item in destination.filters} == {old_id, "selected-filter"}
+    assert not any(level == "error" for level, _message in h.logs)
 
 
 def test_identical_source_gmail_filters_do_not_share_destination_ownership(tmp_path):

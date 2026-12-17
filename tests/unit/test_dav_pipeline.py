@@ -5,6 +5,7 @@ from emailsync.dav.ews_dest import EwsContactsDestination
 from emailsync.dav.jmap_dest import JmapDavDestination
 from emailsync.dav.pipeline import DavDestination, DavMigration
 from emailsync.dav.source import DavItem, DavScope, DavSource
+from emailsync.errors import ThrottledError
 from emailsync.jobs.control import RunControl
 from emailsync.options import Endpoint, JobConfig, Options
 
@@ -155,17 +156,33 @@ def config(kind="contacts", options=None):
     )
 
 
-def migrate(store, job_id, kind, state, options=None, log=None):
+def migrate(store, job_id, kind, state, options=None, log=None, control=None):
     return DavMigration(
         store,
         job_id,
         kind,
         config(kind, options),
-        RunControl(),
+        control or RunControl(),
         source_factory=lambda ep, k: Source(state, ep, k),
         dest_factory=lambda ep, k: Destination(state, ep, k),
         log=log,
     ).run()
+
+
+class StopAfterThrottleControl(RunControl):
+    def __init__(self):
+        super().__init__()
+        self.throttled = False
+
+    def throttle(self, seconds):
+        self.throttled = True
+        return super().throttle(seconds)
+
+    def wait_throttle(self, on_wait=None):
+        if self.throttled:
+            self.stop("pause")
+            return True
+        return False
 
 
 def test_dav_destination_items_carry_href_and_etag():
@@ -527,6 +544,26 @@ def test_upload_response_loss_is_safe_to_resume(tmp_path):
     assert len(state.destination["default"]) == 1
     assert migrate(store, job_id, "contacts", state).status == "completed"
     assert len(state.destination["default"]) == 1
+
+
+def test_pause_during_dav_copy_does_not_record_item_failure(tmp_path, monkeypatch):
+    store = db.Store(tmp_path / "contacts.db")
+    job_id = store.create_job("contacts", {}, None)
+    state = State({"Default": [_contact("person-1", "Person")]}, {})
+    control = StopAfterThrottleControl()
+
+    def throttled_put(_destination, *_args):
+        raise ThrottledError("slow down", 30)
+
+    monkeypatch.setattr(Destination, "put", throttled_put)
+
+    result = migrate(store, job_id, "contacts", state, control=control)
+
+    assert result.status == "paused"
+    assert store.get_tasks(job_id)[0]["failed"] == 0
+    row = store.ledger_items(job_id, "contacts", limit=None)[0]
+    assert row["status"] == db.UPLOADING
+    assert not any(event["level"] == "error" for event in store.get_events(job_id))
 
 
 def test_calendar_target_matches_display_name_case_insensitively(tmp_path):

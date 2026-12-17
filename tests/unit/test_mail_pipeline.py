@@ -1,7 +1,10 @@
 import imaplib
 import json
+import threading
+import time
 
 from emailsync import db
+from emailsync.errors import RunStopped, ThrottledError
 from emailsync.jobs.control import RunControl
 from emailsync.mail.pipeline import MailMigration
 from emailsync.options import Endpoint, JobConfig, Options
@@ -55,6 +58,22 @@ class ImmediateThrottleControl(RunControl):
 
     def sleep(self, _seconds):
         return self.stopped
+
+
+class StopAfterThrottleControl(RunControl):
+    def __init__(self):
+        super().__init__()
+        self.throttled = False
+
+    def throttle(self, seconds):
+        self.throttled = True
+        return super().throttle(seconds)
+
+    def wait_throttle(self, on_wait=None):
+        if self.throttled:
+            self.stop("pause")
+            return True
+        return False
 
 
 def make_store(tmp_path):
@@ -237,7 +256,8 @@ def test_stalwart_rate_limit_retries_append_with_parsed_wait(tmp_path):
     assert result.status == "completed"
     assert store.ledger_items(job_id, "mail")[0]["status"] == db.DONE
     assert state.destination["INBOX"] == ["mid:a"]
-    assert control.throttle_delays == [23]
+    assert len(control.throttle_delays) == 1
+    assert 23 <= control.throttle_delays[0] <= 23 * 1.1
     assert control.throttle_waits == 1
 
 
@@ -260,7 +280,8 @@ def test_multi_folder_append_retry_skips_completed_folder(tmp_path):
     assert result.status == "completed"
     assert state.destination == {"INBOX": ["mid:multi"], "Work": ["mid:multi"]}
     assert store.ledger_items(job_id, "mail")[0]["dest_ref"] == "INBOX:1:1;Work:1:1"
-    assert control.throttle_delays == [13]
+    assert len(control.throttle_delays) == 1
+    assert 13 <= control.throttle_delays[0] <= 13 * 1.1
     assert control.throttle_waits == 1
 
 
@@ -285,7 +306,8 @@ def test_eof_after_throttle_wait_reconnects_and_retries_append(tmp_path, monkeyp
     assert result.status == "completed"
     assert store.ledger_items(job_id, "mail")[0]["status"] == db.DONE
     assert state.dest_reconnects == 1
-    assert control.throttle_delays == [9]
+    assert len(control.throttle_delays) == 1
+    assert 9 <= control.throttle_delays[0] <= 9 * 1.1
     assert control.throttle_waits == 1
 
 
@@ -382,6 +404,162 @@ def test_pause_and_cancel_return_without_creating_ledger_rows(tmp_path):
     cancelled = MailMigration(store, job_id, make_config(), control, source_factory, dest_factory).run()
     assert cancelled.status == "cancelled"
     assert store.ledger_counts(job_id, "mail") == {}
+
+
+def test_pause_during_copy_does_not_record_item_failure(tmp_path):
+    store, job_id = make_store(tmp_path)
+    state = FakeMailState({"INBOX": [FakeMail("mid:a", b"a", ["INBOX"])]})
+    state.append_errors = [ThrottledError("slow down", 30)]
+
+    result = run_migration(
+        store,
+        job_id,
+        state,
+        options=Options(verify=False, workers=1),
+        control=StopAfterThrottleControl(),
+    )
+
+    assert result.status == "paused"
+    assert store.get_tasks(job_id)[0]["failed"] == 0
+    row = store.ledger_items(job_id, "mail")[0]
+    assert row["status"] == db.UPLOADING
+    assert not any(event["level"] == "error" for event in store.get_events(job_id))
+
+
+def test_pause_during_scan_waits_for_inflight_upload(tmp_path, monkeypatch):
+    store, job_id = make_store(tmp_path)
+    state = FakeMailState(
+        {"INBOX": [FakeMail(f"mid:{number}", str(number).encode(), ["INBOX"]) for number in range(3)]}
+    )
+    control = RunControl()
+    upload_started = threading.Event()
+    release_upload = threading.Event()
+    upload_finished = threading.Event()
+    scan_paused = threading.Event()
+    run_returned = threading.Event()
+    order = []
+    order_lock = threading.Lock()
+    source_factory, base_dest_factory = factories(state)
+    monkeypatch.setattr("emailsync.mail.pipeline.MAX_BATCH_MESSAGES", 1)
+
+    def blocking_source_factory(endpoint, options):
+        source = source_factory(endpoint, options)
+        fetch_meta = source.fetch_meta
+
+        def fetch_meta_with_pause(scope, uids):
+            metas = fetch_meta(scope, uids)
+            pause_uid = state.messages["INBOX"][2].uid
+
+            class BlockingMetadata(dict):
+                def get(self, uid, default=None):
+                    if uid == pause_uid:
+                        if not upload_started.wait(timeout=5):
+                            raise AssertionError("worker upload did not start")
+                        with order_lock:
+                            order.append("scan_paused")
+                        control.stop("pause")
+                        scan_paused.set()
+                        raise RunStopped("Run stopped during scan")
+                    return super().get(uid, default)
+
+            return BlockingMetadata(metas)
+
+        source.fetch_meta = fetch_meta_with_pause
+        return source
+
+    def blocking_dest_factory(endpoint, options):
+        destination = base_dest_factory(endpoint, options)
+        upload = destination.upload
+
+        def upload_while_blocked(*args, **kwargs):
+            upload_started.set()
+            if not release_upload.wait(timeout=5):
+                raise AssertionError("upload was not released")
+            result = upload(*args, **kwargs)
+            upload_finished.set()
+            with order_lock:
+                order.append("upload_finished")
+            return result
+
+        destination.upload = upload_while_blocked
+        return destination
+
+    migration = MailMigration(
+        store,
+        job_id,
+        make_config(),
+        control,
+        source_factory=blocking_source_factory,
+        dest_factory=blocking_dest_factory,
+    )
+    results = []
+
+    def run():
+        results.append(migration.run())
+        with order_lock:
+            order.append("run_return")
+        run_returned.set()
+
+    def release_later():
+        if upload_started.wait(timeout=5):
+            time.sleep(1.25)
+            release_upload.set()
+
+    runner = threading.Thread(target=run, daemon=True)
+    releaser = threading.Thread(target=release_later, daemon=True)
+    runner.start()
+    releaser.start()
+    try:
+        assert scan_paused.wait(timeout=5)
+        assert run_returned.wait(timeout=5)
+        assert upload_finished.wait(timeout=5)
+    finally:
+        release_upload.set()
+        runner.join(timeout=5)
+        releaser.join(timeout=5)
+
+    assert results[0].status == "paused"
+    assert order.index("upload_finished") < order.index("run_return")
+
+
+def test_pause_during_state_reconcile_does_not_advance_baseline(tmp_path):
+    store, job_id = make_store(tmp_path)
+    message = FakeMail("mid:flags", b"body", ["INBOX"])
+    state = FakeMailState({"INBOX": [message]})
+    assert run_migration(store, job_id, state).status == "completed"
+    row = store.ledger_items(job_id, "mail")[0]
+    old_info = row["info"]
+    message.flags = ("\\Seen",)
+    source_factory, base_dest_factory = factories(state)
+
+    def dest_factory(endpoint, options):
+        destination = base_dest_factory(endpoint, options)
+
+        def apply_state(_changes, retry):
+            def fail():
+                raise ThrottledError("slow down", 30)
+
+            return retry(fail)
+
+        destination.apply_state = apply_state
+        return destination
+
+    control = StopAfterThrottleControl()
+    result = MailMigration(
+        store,
+        job_id,
+        make_config(),
+        control,
+        source_factory=source_factory,
+        dest_factory=dest_factory,
+    ).run()
+
+    assert result.status == "paused"
+    assert store.get_tasks(job_id)[0]["failed"] == 0
+    updated_row = store.ledger_items(job_id, "mail")[0]
+    assert updated_row["info"] == old_info
+    assert updated_row["status"] == row["status"]
+    assert not any(event["level"] == "error" for event in store.get_events(job_id))
 
 
 def test_settled_flags_sync_without_upload_and_updates_baseline(tmp_path):

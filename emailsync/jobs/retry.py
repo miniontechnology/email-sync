@@ -1,16 +1,19 @@
+import random
 from collections.abc import Callable
 
 from emailsync.errors import (
     AuthError,
     FatalError,
     PermanentError,
+    RunStopped,
     ThrottledError,
     TransientError,
     backoff,
+    throttle_backoff,
     wrap,
 )
 
-MAX_ATTEMPTS = 5
+MAX_ATTEMPTS = 7
 MAX_THROTTLES = 50
 
 
@@ -38,20 +41,30 @@ def retry_call(
 ):
     attempt = 0
     throttles = 0
+    no_hint_throttles = 0
     while not control.stopped and not control.aborted:
         if control.wait_throttle(on_wait):
-            break
+            raise RunStopped("Run stopped before the operation completed")
+        if control.stopped or control.aborted:
+            raise RunStopped("Run stopped before the operation completed")
         try:
             return operation()
         except BaseException as exc:
             error = wrap(exc)
+            if isinstance(error, RunStopped):
+                raise error from None
             if isinstance(error, (AuthError, FatalError)):
                 raise error from exc
             if isinstance(error, ThrottledError):
                 throttles += 1
                 if throttles > MAX_THROTTLES:
                     raise error from exc
-                control.throttle(error.retry_after)
+                if error.retry_after is None:
+                    no_hint_throttles += 1
+                    delay = throttle_backoff(no_hint_throttles)
+                else:
+                    delay = error.retry_after * random.uniform(1.0, 1.1)
+                control.throttle(delay)
                 continue
             if isinstance(error, TransientError):
                 attempt += 1
@@ -67,9 +80,9 @@ def retry_call(
                     if isinstance(reconnect_error, (AuthError, FatalError)):
                         raise reconnect_error from reconnect_exc
                 if control.sleep(backoff(attempt)):
-                    break
+                    raise RunStopped("Run stopped before the operation completed") from exc
                 continue
             if isinstance(error, PermanentError):
                 raise error from exc
             raise error from exc
-    return None
+    raise RunStopped("Run stopped before the operation completed")

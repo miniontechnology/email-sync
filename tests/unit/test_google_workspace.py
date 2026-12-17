@@ -15,7 +15,7 @@ from emailsync.config import Settings
 from emailsync.connectors.imap import ImapConnection
 from emailsync.crypto import SecretBox
 from emailsync.db import Store
-from emailsync.errors import AuthError, PermanentError, TransientError
+from emailsync.errors import AuthError, PermanentError, ThrottledError, TransientError
 from emailsync.jobs.manager import JobManager
 from emailsync.oauth import (
     GOOGLE_SERVICE_ACCOUNT_TOKEN_URL,
@@ -281,7 +281,7 @@ def test_service_account_http_503_is_transient(tmp_path, service_account_key):
         provider.token()
 
 
-def test_service_account_http_429_is_transient(tmp_path, service_account_key):
+def test_service_account_http_429_is_throttled_without_a_retry_hint(tmp_path, service_account_key):
     _, key_info = service_account_key
     store, secretbox, account_id = _store(tmp_path, key_info)
     provider = TokenManager(
@@ -290,8 +290,9 @@ def test_service_account_http_429_is_transient(tmp_path, service_account_key):
         transport=httpx.MockTransport(lambda _request: httpx.Response(429)),
     ).service_account_provider(account_id, "alice@example.com", GOOGLE_WORKSPACE_SCOPES["imap"])
 
-    with pytest.raises(TransientError, match="HTTP 429"):
+    with pytest.raises(ThrottledError, match="HTTP 429") as caught:
         provider.token()
+    assert caught.value.retry_after is None
 
 
 def test_service_account_transport_failure_is_transient(tmp_path, service_account_key):

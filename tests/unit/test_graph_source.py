@@ -420,6 +420,7 @@ def test_graph_client_rejects_next_link_to_another_host():
         (403, {}, {"error": {"code": "Denied", "message": "No permission"}}, PermanentError, None),
         (404, {}, {"error": {"message": "No resource"}}, PermanentError, None),
         (503, {"Retry-After": "11"}, {"error": {"message": "Unavailable"}}, ThrottledError, 11),
+        (503, {}, {"error": {"message": "Unavailable"}}, ThrottledError, None),
         (502, {}, {"error": {"message": "Server error"}}, TransientError, None),
     ],
 )
@@ -436,6 +437,8 @@ def test_graph_client_maps_http_errors(status, headers, payload, error, delay):
             client.get("/me")
         if delay is not None:
             assert caught.value.retry_after == delay
+        elif error is ThrottledError:
+            assert caught.value.retry_after is None
         if status == 403:
             assert "No permission" in str(caught.value)
         if status == 404:
@@ -466,7 +469,7 @@ def test_graph_client_retry_after_http_date():
         client.close()
 
 
-def test_graph_client_uses_default_retry_after_and_rejects_invalid_json():
+def test_graph_client_keeps_missing_retry_after_unknown_and_rejects_invalid_json():
     def throttled(request):
         return _response(request, {"error": {"message": "Busy"}}, status=429)
 
@@ -474,7 +477,7 @@ def test_graph_client_uses_default_retry_after_and_rejects_invalid_json():
     try:
         with pytest.raises(ThrottledError) as caught:
             client.get("/me")
-        assert caught.value.retry_after == 30
+        assert caught.value.retry_after is None
     finally:
         client.close()
 

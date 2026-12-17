@@ -18,7 +18,7 @@ from emailsync.config import Settings
 from emailsync.crypto import SecretBox
 from emailsync.dav.graph_source import GraphSource
 from emailsync.db import Store
-from emailsync.errors import AuthError, PermanentError, TransientError
+from emailsync.errors import AuthError, PermanentError, ThrottledError, TransientError
 from emailsync.jobs.manager import JobManager
 from emailsync.oauth import MICROSOFT_APP_TOKEN_URL, TokenManager, microsoft_client_assertion
 from emailsync.options import Endpoint
@@ -340,7 +340,7 @@ def test_changed_app_identity_invalidates_token_cache(tmp_path, changed_field, r
             "Application permission is missing",
         ),
         (400, {"error": "invalid_request"}, AuthError, "invalid_request"),
-        (429, {}, TransientError, "HTTP 429"),
+        (429, {}, ThrottledError, "HTTP 429"),
         (503, {}, TransientError, "HTTP 503"),
         (200, {"token_type": "Bearer"}, PermanentError, "did not include an access token"),
     ],
@@ -370,6 +370,23 @@ def test_app_token_transport_error_is_transient(tmp_path):
     manager = TokenManager(store, secretbox, transport=httpx.MockTransport(handler))
     with pytest.raises(TransientError, match="token request failed"):
         manager.app_token_provider(account_id, MICROSOFT_APP_SCOPES["imap"]).token()
+
+
+def test_app_token_429_honors_retry_after(tmp_path):
+    _settings, store, secretbox = _system(tmp_path)
+    account_id = _create_app_account(store, secretbox)
+    manager = TokenManager(
+        store,
+        secretbox,
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(429, headers={"Retry-After": "7"}, request=request)
+        ),
+    )
+
+    with pytest.raises(ThrottledError) as caught:
+        manager.app_token_provider(account_id, MICROSOFT_APP_SCOPES["imap"]).token()
+
+    assert caught.value.retry_after == 7
 
 
 def test_app_token_error_redacts_client_secret_from_error_description(tmp_path):

@@ -686,7 +686,7 @@ def test_graph_post_retries_only_throttling_with_retry_after(status):
         client.close()
 
 
-@pytest.mark.parametrize("failure", ("server", "timeout", "missing_retry_after"))
+@pytest.mark.parametrize("failure", ("server", "timeout", "missing_retry_after", "invalid_retry_after"))
 def test_graph_post_does_not_retry_uncertain_outcomes(failure):
     requests = []
 
@@ -694,8 +694,9 @@ def test_graph_post_does_not_retry_uncertain_outcomes(failure):
         requests.append(request)
         if failure == "timeout":
             raise httpx.ReadTimeout("response timed out", request=request)
-        status = 503 if failure == "missing_retry_after" else 500
-        return _response(request, {"error": {"message": "failed"}}, status=status)
+        status = 503 if failure.endswith("_retry_after") else 500
+        headers = {"Retry-After": "soon"} if failure == "invalid_retry_after" else None
+        return _response(request, {"error": {"message": "failed"}}, status=status, headers=headers)
 
     client = _client(httpx.MockTransport(handler))
     try:

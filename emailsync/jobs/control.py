@@ -1,6 +1,9 @@
+import random
 import threading
 import time
 from datetime import datetime
+
+THROTTLE_STAGGER_SECONDS = 5.0
 
 
 class RunControl:
@@ -53,27 +56,30 @@ class RunControl:
         with self._lock:
             return self._throttled_until
 
-    def sleep(self, seconds: float) -> bool:
-        """Wait until seconds elapse or the run stops; return True if stopped."""
+    def sleep(self, seconds: float, throttle_padding: float = 0.0) -> bool:
+        """Wait until seconds elapse or the run stops or aborts; return True if so."""
         deadline = time.monotonic() + max(0, seconds)
-        while not self.stopped:
-            remaining = deadline - time.monotonic()
+        while not self.stopped and not self.aborted:
+            now = time.monotonic()
+            remaining = deadline - now
             until = self.throttled_until
-            remaining = max(remaining, until - time.monotonic())
+            if until > 0:
+                remaining = max(remaining, until + throttle_padding - now)
             if remaining <= 0:
-                return self.stopped
+                return self.stopped or self.aborted
             if self._stop.wait(min(remaining, 0.25)):
                 return True
-        return True
+        return self.stopped or self.aborted
 
     def wait_throttle(self, on_wait=None) -> bool:
         until = self.throttled_until
         if until <= time.monotonic():
-            return self.stopped
+            return self.stopped or self.aborted
         if on_wait:
             when = datetime.fromtimestamp(time.time() + until - time.monotonic()).astimezone()
             on_wait(f"Throttled by server, waiting until {when:%H:%M}")
-        return self.sleep(until - time.monotonic())
+        stagger = random.uniform(0, THROTTLE_STAGGER_SECONDS)
+        return self.sleep(0, throttle_padding=stagger)
 
 
 class TaskResult:

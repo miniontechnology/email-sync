@@ -6,7 +6,7 @@ from collections import defaultdict
 
 from emailsync.connectors.imap import ImapConnection
 from emailsync.connectors.jmap import JmapClient, JmapError, flags_to_keywords, keywords_to_flags
-from emailsync.errors import AuthError, FatalError, PermanentError, wrap
+from emailsync.errors import AuthError, FatalError, PermanentError, RunStopped, wrap
 from emailsync.mail.cache import MailCache
 from emailsync.mail.fingerprint import key_from_jmap, summary_from_headers
 from emailsync.mail.folders import DEFAULT_ROLE_NAMES, Folder
@@ -332,6 +332,8 @@ class ImapDest:
 
             try:
                 retry(update_flags)
+            except RunStopped:
+                raise
             except (AuthError, FatalError):
                 raise
             except Exception as exc:
@@ -400,6 +402,8 @@ class ImapDest:
 
             try:
                 retry(remove_copies)
+            except RunStopped:
+                raise
             except (AuthError, FatalError):
                 raise
             except Exception as exc:
@@ -729,6 +733,8 @@ class JmapDest:
             batch_sources = {email_id: sources_by_id[email_id] for email_id in batch_ids}
             try:
                 not_updated = retry(lambda batch=batch: self.client.update_emails(batch))
+            except RunStopped:
+                raise
             except (AuthError, FatalError):
                 raise
             except Exception as exc:

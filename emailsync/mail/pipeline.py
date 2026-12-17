@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from emailsync import db
-from emailsync.errors import AuthError, FatalError, ReauthRequired, wrap
+from emailsync.errors import AuthError, FatalError, ReauthRequired, RunStopped, wrap
 from emailsync.jobs.control import RunControl, TaskResult
 from emailsync.jobs.retry import retry_call
 from emailsync.mail.cache import MailCache
@@ -158,6 +158,8 @@ class MailMigration:
         self.log(level, message)
 
     def _note_failure(self, scope_name, source_key, key, folders, error):
+        if isinstance(error, BaseException) and isinstance(wrap(error), RunStopped):
+            return
         text = str(error)[:1000]
         self.store.ledger_mark(
             self.job_id, "mail", source_key, db.FAILED, match_key=key, targets=folders, error=text
@@ -401,6 +403,7 @@ class MailMigration:
         if not pending or self.options.dry_run:
             return
         changes = [entry[1] for entry in pending]
+        run_stopped = False
         try:
             errors = dest.apply_state(changes, retry=lambda fn: self._retry(fn, dest)) or {}
         except (AuthError, FatalError):
@@ -409,11 +412,14 @@ class MailMigration:
             error = wrap(exc)
             if isinstance(error, (AuthError, FatalError)):
                 raise error from exc
+            run_stopped = isinstance(error, RunStopped)
             errors = {change.source_key: str(error) for change in changes}
 
         for row, change, baseline, targets in pending:
             error = errors.get(change.source_key)
             if error:
+                if run_stopped:
+                    continue
                 self.store.ledger_mark(
                     self.job_id, "mail", change.source_key, row["status"], error=str(error)
                 )
@@ -590,6 +596,8 @@ class MailMigration:
                     self._copy_batch(src, dest, batch)
                 except (AuthError, FatalError) as exc:
                     self.control.abort(exc)
+                except RunStopped:
+                    pass
                 except BaseException as exc:
                     error = wrap(exc)
                     if isinstance(error, (AuthError, FatalError)):
@@ -615,6 +623,8 @@ class MailMigration:
             bodies = self._retry(lambda: src.fetch_bodies(scope, uids), src) or {}
         except (AuthError, FatalError):
             raise
+        except RunStopped:
+            return
         except BaseException as exc:
             error = wrap(exc)
             for item in batch:
@@ -683,10 +693,18 @@ class MailMigration:
             except (AuthError, FatalError) as exc:
                 self.control.abort(exc)
                 return
+            except RunStopped:
+                return
             except BaseException as exc:
                 self._note_failure(item.scope.name, item.source_key, item.key, item.folders, wrap(exc))
 
-    def _note_two_way_failure(self, _message):
+    def _note_two_way_failure(self, error):
+        if (
+            self.control.stopped
+            or self.control.aborted
+            or (isinstance(error, BaseException) and isinstance(wrap(error), RunStopped))
+        ):
+            return
         with self._failure_lock:
             self._failed += 1
 
@@ -935,6 +953,25 @@ class MailMigration:
             self.store.update_task(self.job_id, "mail", status=status, message=error, finished_at=time.time())
             return TaskResult(status, error)
         except BaseException as exc:
+            if self.control.stopped or self.control.aborted or isinstance(wrap(exc), RunStopped):
+                for thread in workers:
+                    thread.join()
+                if self.control.aborted:
+                    error = str(self.control.error or "Task aborted")
+                    status = "paused" if isinstance(self.control.error, ReauthRequired) else "failed"
+                else:
+                    error = None
+                    status = "paused" if self.control.reason == "pause" else "cancelled"
+                self.progress.set_message(status.replace("_", " ").capitalize())
+                self.progress.flush(force=True)
+                self.store.update_task(
+                    self.job_id,
+                    "mail",
+                    status=status,
+                    message=error or self.progress.message,
+                    finished_at=time.time(),
+                )
+                return TaskResult(status, error)
             error = str(wrap(exc))
             self._say(error, "error")
             self.progress.flush(force=True)

@@ -4,7 +4,7 @@ from urllib.parse import quote, urlsplit, urlunsplit
 
 import httpx
 
-from emailsync.errors import AuthError, PermanentError, SyncError, TransientError, wrap
+from emailsync.errors import AuthError, PermanentError, SyncError, ThrottledError, TransientError, wrap
 from emailsync.mail.state import normalize_flags
 from emailsync.oauth import OAuthBearerAuth
 from emailsync.options import Endpoint
@@ -180,7 +180,9 @@ class JmapClient:
             if name == "error":
                 kind = args.get("type", "")
                 msg = f"JMAP {kind}: {args.get('description', '')}".strip()
-                if kind in ("serverUnavailable", "serverFail", "rateLimit", "tooManyRequests"):
+                if kind in ("rateLimit", "tooManyRequests"):
+                    raise ThrottledError(msg, None)
+                if kind in ("serverUnavailable", "serverFail"):
                     raise TransientError(msg)
                 raise JmapError(msg)
         return data["methodResponses"]

@@ -17,7 +17,14 @@ from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
-from emailsync.errors import AuthError, PermanentError, ReauthRequired, TransientError
+from emailsync.errors import (
+    AuthError,
+    PermanentError,
+    ReauthRequired,
+    ThrottledError,
+    TransientError,
+    retry_after_seconds,
+)
 from emailsync.providers import (
     GOOGLE_WORKSPACE_ADMIN_SCOPES,
     PROVIDER_PRESETS,
@@ -129,6 +136,15 @@ def _rebase(url, base):
 
 
 def _request_error(response, context):
+    if response.status_code == 429:
+        raise ThrottledError(
+            f"{context} returned HTTP {response.status_code}",
+            retry_after_seconds(response.headers.get("Retry-After")),
+        )
+    if response.status_code == 503:
+        retry_after = retry_after_seconds(response.headers.get("Retry-After"))
+        if retry_after is not None:
+            raise ThrottledError(f"{context} returned HTTP {response.status_code}", retry_after)
     if response.status_code >= 500:
         raise TransientError(f"{context} returned HTTP {response.status_code}")
     if response.status_code in (401, 403):
@@ -542,7 +558,19 @@ class TokenManager:
             except httpx.TransportError:
                 raise TransientError("Google service-account token request failed.") from None
 
-            if response.status_code == 429 or response.status_code >= 500:
+            if response.status_code == 429:
+                raise ThrottledError(
+                    f"Google service-account token request failed with HTTP {response.status_code}.",
+                    retry_after_seconds(response.headers.get("Retry-After")),
+                )
+            if response.status_code == 503:
+                retry_after = retry_after_seconds(response.headers.get("Retry-After"))
+                if retry_after is not None:
+                    raise ThrottledError(
+                        f"Google service-account token request failed with HTTP {response.status_code}.",
+                        retry_after,
+                    )
+            if response.status_code >= 500:
                 raise TransientError(
                     f"Google service-account token request failed with HTTP {response.status_code}."
                 )
@@ -661,7 +689,19 @@ class TokenManager:
             except httpx.TransportError:
                 raise TransientError("Microsoft app token request failed.") from None
 
-            if response.status_code == 429 or response.status_code >= 500:
+            if response.status_code == 429:
+                raise ThrottledError(
+                    f"Microsoft app token request failed with HTTP {response.status_code}.",
+                    retry_after_seconds(response.headers.get("Retry-After")),
+                )
+            if response.status_code == 503:
+                retry_after = retry_after_seconds(response.headers.get("Retry-After"))
+                if retry_after is not None:
+                    raise ThrottledError(
+                        f"Microsoft app token request failed with HTTP {response.status_code}.",
+                        retry_after,
+                    )
+            if response.status_code >= 500:
                 raise TransientError(f"Microsoft app token request failed with HTTP {response.status_code}.")
             try:
                 result = response.json()
