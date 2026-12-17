@@ -75,7 +75,27 @@ from emailsync.web.auth import SESSION_COOKIE, SESSION_MAX_AGE_SECONDS, WebAuth,
 
 PACKAGE_DIR = Path(__file__).parent
 templates = Jinja2Templates(directory=str(PACKAGE_DIR / "templates"))
+ACCOUNT_TYPE_LABELS = {
+    "jmap": "JMAP",
+    "imap": "IMAP",
+    "ews": "Exchange Web Services",
+    "carddav": "CardDAV",
+    "caldav": "CalDAV",
+    "google": "Google",
+    "google_workspace": "Google Workspace (service account)",
+    "microsoft": "Microsoft 365 / Outlook",
+    "microsoft_app": "Microsoft 365 (app-only)",
+}
+templates.env.globals["account_type_labels"] = ACCOUNT_TYPE_LABELS
 templates.env.globals["supports_act_as"] = supports_act_as
+
+
+def _localtime(value, iso=False):
+    value = datetime.fromtimestamp(float(value)).astimezone()
+    return value.isoformat(timespec="seconds") if iso else value.strftime("%Y-%m-%d %H:%M:%S")
+
+
+templates.env.filters["localtime"] = _localtime
 PENDING_EDIT_TTL_SECONDS = 30 * 60
 
 
@@ -93,12 +113,38 @@ def _format_job(job, store=None):
     options = config.get("options") or {}
     job_config = JobConfig.from_dict(config)
     two_way_kinds = job_config.two_way_kinds()
+    kind_labels = {
+        "mail": "Mail",
+        "contacts": "Contacts",
+        "calendars": "Calendars",
+        "settings": "Account settings",
+    }
+    endpoint_labels = {
+        "imap": "IMAP",
+        "gmail": "Gmail",
+        "jmap": "JMAP",
+        "ews": "Exchange (EWS)",
+        "mbox": "Google Takeout",
+        "carddav": "CardDAV",
+        "caldav": "CalDAV",
+        "file": "Takeout file",
+        "graph": "Microsoft 365",
+        "managesieve": "ManageSieve",
+        "gmail_api": "Gmail",
+        "graph_settings": "Microsoft 365",
+        "ews_settings": "Exchange (EWS)",
+    }
     summaries = []
     for kind, pair in config.get("endpoints", {}).items():
         source, dest = pair.get("source"), pair.get("dest")
         if source and dest:
-            label = "Account settings" if kind == "settings" else kind
-            summaries.append(f"{label}: {source.get('type', '?')} → {dest.get('type', '?')}")
+            source_type = source.get("type", "?")
+            dest_type = dest.get("type", "?")
+            summaries.append(
+                f"{kind_labels.get(kind, kind.title())}: "
+                f"{endpoint_labels.get(source_type, source_type)} → "
+                f"{endpoint_labels.get(dest_type, dest_type)}"
+            )
     return {
         **job,
         "summary": " · ".join(summaries) or "No configured migrations",
@@ -2042,9 +2088,7 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
         notification_settings = load_notification_settings(store, secretbox)
         recent = store.list_notifications(20)
         for item in recent:
-            item["created_at_display"] = (
-                datetime.fromtimestamp(item["created_at"]).astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
-            )
+            item["created_at_display"] = _localtime(item["created_at"])
         return templates.TemplateResponse(
             request=request,
             name="notifications.html",
