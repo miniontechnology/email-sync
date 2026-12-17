@@ -120,11 +120,55 @@ document.addEventListener("DOMContentLoaded", () => {
     const field = twoWayInput.closest(".check-field");
     if (field) field.hidden = !available;
   };
+  const updateMigrationVisibility = () => {
+    updateTwoWayAvailability();
+    const type = prefix =>
+      document.querySelector(`[name="${prefix}_type"]`)?.value || "none";
+    const mailSource = type("mail_source");
+    const mailOptions = document.querySelector("[data-mail-options]");
+    if (mailOptions) mailOptions.hidden = mailSource === "none";
+    for (const kind of ["contacts", "calendars"]) {
+      const picker = document.querySelector(`[data-collection-picker="${kind}"]`);
+      if (picker) picker.hidden = type(`${kind}_source`) === "none";
+    }
+    const settingsOptions = document.querySelector("[data-settings-options]");
+    if (settingsOptions) {
+      settingsOptions.hidden = type("settings_source") === "none"
+        && type("settings_dest") === "none";
+    }
+    const contactsCalendars = document.querySelector("[data-contacts-calendars-options]");
+    if (contactsCalendars) {
+      contactsCalendars.hidden = type("contacts_source") === "none"
+        && type("calendars_source") === "none";
+    }
+    const account = document.querySelector('[name="mail_source_account_id"]');
+    const accountType = account?.selectedOptions[0]?.dataset.accountType || "";
+    const gmailOptionsVisible = mailSource !== "none"
+      && (["gmail", "mbox"].includes(mailSource)
+        || ["google", "google_workspace"].includes(accountType));
+    for (const option of document.querySelectorAll("[data-gmail-option]")) {
+      option.hidden = !gmailOptionsVisible;
+    }
+    const syncFlags = document.querySelector('[name="sync_flags_labels"]');
+    const removeStale = document.querySelector("[data-remove-stale-labels]");
+    if (removeStale) {
+      removeStale.hidden = !gmailOptionsVisible || !syncFlags?.checked;
+    }
+    const deletionSafety = document.querySelector("[data-deletion-safety]");
+    if (deletionSafety) deletionSafety.hidden = !twoWayInput?.checked;
+    const twoWayOption = document.querySelector("[data-two-way-option]");
+    const twoWayHint = document.querySelector("[data-two-way-hint]");
+    const twoWayUnavailable = !twoWayInput || twoWayInput.disabled;
+    if (twoWayOption) twoWayOption.hidden = twoWayUnavailable;
+    if (twoWayHint) twoWayHint.hidden = twoWayUnavailable;
+    const dedupScope = document.querySelector("[data-mail-dedup-scope]");
+    if (dedupScope) dedupScope.hidden = mailSource === "none";
+  };
   const updateEndpoint = (prefix) => {
     const select = document.querySelector(`select[name="${prefix}_type"]`);
     const fields = document.querySelector(`[data-endpoint-fields="${prefix}"]`);
     if (!select || !fields) {
-      updateTwoWayAvailability();
+      updateMigrationVisibility();
       return;
     }
     const type = select.value;
@@ -136,9 +180,8 @@ document.addEventListener("DOMContentLoaded", () => {
       ?.querySelector("[data-graph-event-attachments]");
     if (eventAttachmentOption) eventAttachmentOption.hidden = !["graph", "ews"].includes(type);
     const account = document.querySelector(`[name="${prefix}_account_id"]`);
-    const accountField = account?.closest(".field");
-    if (type === "mbox" && account) account.value = "";
-    if (accountField) accountField.hidden = type === "mbox";
+    const accountField = account?.closest("[data-saved-account-field]");
+    if (accountField) accountField.hidden = ["none", "mbox"].includes(type);
     if (account) {
       const manualOption = account.querySelector('option[value=""]');
       if (manualOption) {
@@ -163,12 +206,12 @@ document.addEventListener("DOMContentLoaded", () => {
           && option.dataset.accountType !== "ews"
         );
       }
-      if (account.selectedOptions[0]?.hidden) account.value = "";
     }
     const saved = account?.value;
     const settingsAccount = settingsEndpoint
       && ["gmail_api", "graph_settings", "ews_settings"].includes(type);
-    fields.hidden = settingsAccount || (Boolean(saved) && !settingsEndpoint);
+    fields.hidden = type === "none" || settingsAccount
+      || (Boolean(saved) && !settingsEndpoint && !["file", "mbox"].includes(type));
     fields.querySelector(".imap-fields").hidden = !["imap", "gmail", "managesieve"].includes(type);
     fields.querySelector(".url-fields").hidden = !["jmap", "carddav", "caldav", "ews"].includes(type);
     const ewsAuth = fields.querySelector("[data-ews-auth]");
@@ -177,6 +220,18 @@ document.addEventListener("DOMContentLoaded", () => {
       ? Boolean(saved) || ["none", "file", "mbox", "graph"].includes(type)
       : ["none", "file", "mbox", "graph"].includes(type);
     fields.querySelector(".file-fields").hidden = type !== "file";
+    const tokenField = fields.querySelector("[data-endpoint-token-field]");
+    if (tokenField) tokenField.hidden = !["jmap", "carddav", "caldav"].includes(type);
+    const urlInput = fields.querySelector(`[name="${prefix}_url"]`);
+    if (urlInput) {
+      urlInput.placeholder = type === "carddav"
+        ? "https://dav.example.com/dav/card/"
+        : type === "caldav"
+          ? "https://dav.example.com/dav/cal/"
+          : ["jmap", "ews", "ews_settings"].includes(type)
+            ? type === "jmap" ? "https://mail.example.com" : "https://mail.example.com/EWS/Exchange.asmx"
+            : "https://mail.example.com";
+    }
     const actAsField = fields.closest("form")?.querySelector(`[name="${prefix}_act_as"]`)?.closest("[data-act-as-field]");
     const selectedAccount = account?.selectedOptions[0];
     const adminMode = selectedAccount?.dataset.adminMode || "";
@@ -199,17 +254,31 @@ document.addEventListener("DOMContentLoaded", () => {
           ? "Mailbox address (required)"
           : delegatedMicrosoft ? "Shared mailbox (optional)" : "Act as mailbox";
       input.placeholder = "user@example.com";
-      if (actAsField.hidden) input.value = "";
     }
     const mboxFields = fields.querySelector(".mbox-fields");
     if (mboxFields) mboxFields.hidden = type !== "mbox";
     const insecureTls = fields.querySelector(`[name="${prefix}_insecure_tls"]`)?.closest(".check-field");
     if (insecureTls) insecureTls.hidden = ["none", "file", "mbox", "graph"].includes(type);
     const testButton = fields.closest(".endpoint-card")?.querySelector(".test-endpoint");
-    if (testButton) testButton.hidden = type === "mbox";
-    const davPreset = fields.closest(".endpoint-card")?.querySelector('[data-preset="dav"]');
-    if (davPreset) davPreset.hidden = type === "graph";
-    updateTwoWayAvailability();
+    const endpointCard = fields.closest(".endpoint-card");
+    const presetRow = endpointCard?.querySelector("[data-preset-row]");
+    const presetButtons = endpointCard?.querySelectorAll("[data-preset]") || [];
+    for (const button of presetButtons) {
+      const preset = button.dataset.preset;
+      button.hidden = preset === "gmail"
+        ? prefix !== "mail_source" || type !== "gmail"
+        : preset === "jmap"
+          ? prefix !== "mail_dest" || type !== "jmap"
+          : !["carddav", "caldav"].includes(type);
+    }
+    if (testButton) testButton.hidden = ["none", "mbox"].includes(type);
+    if (presetRow) {
+      presetRow.hidden = ["none", "mbox"].includes(type)
+        || (!presetButtons.length && testButton?.hidden);
+    }
+    const testResult = endpointCard?.querySelector("[data-endpoint-test-result]");
+    if (testResult) testResult.hidden = ["none", "mbox"].includes(type);
+    updateMigrationVisibility();
   };
   document.querySelectorAll("[data-endpoint-type]").forEach(select => {
     select.addEventListener("change", () => updateEndpoint(select.name.replace(/_type$/, "")));
@@ -222,10 +291,13 @@ document.addEventListener("DOMContentLoaded", () => {
     });
     updateEndpoint(select.name.replace(/_account_id$/, ""));
   });
-  document.querySelectorAll('[name$="_source_type"], [name$="_dest_type"]').forEach(select => {
-    select.addEventListener("change", updateTwoWayAvailability);
+  twoWayInput?.addEventListener("change", updateMigrationVisibility);
+  document.querySelector('[name="sync_flags_labels"]')
+    ?.addEventListener("change", updateMigrationVisibility);
+  document.querySelectorAll("[data-endpoint-type], [data-saved-account]").forEach(select => {
+    select.addEventListener("change", updateMigrationVisibility);
   });
-  updateTwoWayAvailability();
+  updateMigrationVisibility();
 
   document.querySelectorAll("[data-import-files]").forEach(block => {
     const prefix = block.dataset.importFiles;
@@ -308,10 +380,14 @@ document.addEventListener("DOMContentLoaded", () => {
       } else if (preset === "jmap") {
         set("type", "jmap"); set("url", "https://mail.example.com");
       } else {
-        set("type", prefix.startsWith("contacts") ? "carddav" : "caldav");
-        set("url", "https://mail.example.com");
+        const type = prefix.startsWith("contacts") ? "carddav" : "caldav";
+        set("type", type);
+        set("url", type === "carddav"
+          ? "https://dav.example.com/dav/card/"
+          : "https://dav.example.com/dav/cal/");
       }
       updateEndpoint(prefix);
+      updateSyncInterval();
     });
   });
 

@@ -1299,7 +1299,10 @@ def test_web_dashboard_detail_validation_and_secret_redaction(tmp_path):
         assert "data-graph-event-attachments hidden" in form.text
         assert 'name="graph_event_attachments" checked' in form.text
         assert "downloads on event writes" in form.text
-        assert "CardDAV/CalDAV" in form.text
+        assert (
+            "Keeps eligible mail, contacts, and calendars synchronized; "
+            "large deletion changes pause for review."
+        ) in form.text
         mail_source = form.text.split('name="mail_source_type"', 1)[1].split("</select>", 1)[0]
         mail_dest = form.text.split('name="mail_dest_type"', 1)[1].split("</select>", 1)[0]
         assert '<option value="ews"' in mail_source
@@ -2690,7 +2693,9 @@ def test_new_and_edit_forms_render_folder_picker_and_saved_advanced_settings(tmp
     assert 'name="exclude_address_books"' in new_page.text
     assert 'name="calendar_map"' in new_page.text
     assert 'name="exclude_calendars"' in new_page.text
-    assert "Unticking an address book or calendar pauses its two-way sync." in new_page.text
+    assert (
+        "Keeps eligible mail, contacts, and calendars synchronized; large deletion changes pause for review."
+    ) in new_page.text
     assert edit_page.status_code == 200
     assert "INBOX =&gt; Primary" in edit_page.text
     assert "Missing =&gt; Archive" in edit_page.text
