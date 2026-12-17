@@ -143,16 +143,22 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     const account = document.querySelector('[name="mail_source_account_id"]');
     const accountType = account?.selectedOptions[0]?.dataset.accountType || "";
-    const gmailOptionsVisible = mailSource !== "none"
+    const mailGmailOptionsVisible = mailSource !== "none"
       && (["gmail", "mbox"].includes(mailSource)
         || ["google", "google_workspace"].includes(accountType));
-    for (const option of document.querySelectorAll("[data-gmail-option]")) {
-      option.hidden = !gmailOptionsVisible;
-    }
+    const settingsGmailOptionsVisible = ["settings_source", "settings_dest"]
+      .some(prefix => type(prefix) === "gmail_api");
+    const gmailOptionsVisible = mailGmailOptionsVisible || settingsGmailOptionsVisible;
+    const gmailLabelOptions = document.querySelector("[data-gmail-label-options]");
+    if (gmailLabelOptions) gmailLabelOptions.hidden = !gmailOptionsVisible;
+    const gmailFolderNote = document.querySelector("[data-mail-gmail-note]");
+    if (gmailFolderNote) gmailFolderNote.hidden = !mailGmailOptionsVisible;
+    const settingsGmailHint = document.querySelector("[data-settings-gmail-hint]");
+    if (settingsGmailHint) settingsGmailHint.hidden = !settingsGmailOptionsVisible;
     const syncFlags = document.querySelector('[name="sync_flags_labels"]');
     const removeStale = document.querySelector("[data-remove-stale-labels]");
     if (removeStale) {
-      removeStale.hidden = !gmailOptionsVisible || !syncFlags?.checked;
+      removeStale.hidden = !mailGmailOptionsVisible || !syncFlags?.checked;
     }
     const deletionSafety = document.querySelector("[data-deletion-safety]");
     if (deletionSafety) deletionSafety.hidden = !twoWayInput?.checked;
@@ -181,6 +187,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (eventAttachmentOption) eventAttachmentOption.hidden = !["graph", "ews"].includes(type);
     const account = document.querySelector(`[name="${prefix}_account_id"]`);
     const accountField = account?.closest("[data-saved-account-field]");
+    if (type === "mbox" && account) account.value = "";
     if (accountField) accountField.hidden = ["none", "mbox"].includes(type);
     if (account) {
       const manualOption = account.querySelector('option[value=""]');
@@ -206,6 +213,7 @@ document.addEventListener("DOMContentLoaded", () => {
           && option.dataset.accountType !== "ews"
         );
       }
+      if (account.selectedOptions[0]?.hidden) account.value = "";
     }
     const saved = account?.value;
     const settingsAccount = settingsEndpoint
@@ -254,6 +262,7 @@ document.addEventListener("DOMContentLoaded", () => {
           ? "Mailbox address (required)"
           : delegatedMicrosoft ? "Shared mailbox (optional)" : "Act as mailbox";
       input.placeholder = "user@example.com";
+      if (actAsField.hidden) input.value = "";
     }
     const mboxFields = fields.querySelector(".mbox-fields");
     if (mboxFields) mboxFields.hidden = type !== "mbox";
@@ -534,7 +543,6 @@ document.addEventListener("DOMContentLoaded", () => {
     const destStatus = picker.querySelector("#folder-picker-dest-status");
     const result = picker.querySelector("#folder-picker-result");
     const datalist = picker.querySelector("#dest-folder-options");
-    const gmailNote = picker.querySelector("#folder-picker-gmail-note");
     const folderMap = form.querySelector('[name="folder_map"]');
     const excludeFolders = form.querySelector('[name="exclude_folders"]');
     let sourceRows = null;
@@ -620,8 +628,6 @@ document.addEventListener("DOMContentLoaded", () => {
     };
 
     const renderRows = () => {
-      const gmailSource = ["gmail", "mbox"].includes(value("mail_source_type"));
-      gmailNote.hidden = !gmailSource;
       if (!sourceRows) return;
       const mapping = parseMap();
       const excluded = parseExcluded();
