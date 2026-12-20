@@ -1,5 +1,7 @@
 from dataclasses import dataclass, field
 
+import pytest
+
 from emailsync import db
 from emailsync.dav.ews_dest import EwsContactsDestination
 from emailsync.dav.jmap_dest import JmapDavDestination
@@ -206,6 +208,142 @@ def test_dav_destination_items_carry_href_and_etag():
     assert item.uid == "person-1"
     assert item.ref == href
     assert item.etag == etag
+
+
+def test_dav_calendar_destination_suppresses_scheduling_for_put_and_update():
+    class Client:
+        def __init__(self):
+            self.put_calls = []
+            self.update_calls = []
+
+        def put(self, collection, filename, data):
+            self.put_calls.append((collection, filename, data))
+            return "created"
+
+        def update(self, ref, data, etag):
+            self.update_calls.append((ref, data, etag))
+            return True
+
+        def get(self, _ref):
+            return None
+
+    client = Client()
+    destination = DavDestination(Endpoint("caldav", url="https://dav.example.test"), "calendars")
+    destination.client = client
+    collection = {"href": "https://dav.example.test/calendar/"}
+    data = b"BEGIN:VEVENT\r\nATTENDEE:mailto:person@example.com\r\nEND:VEVENT\r\n"
+    marked = b"BEGIN:VEVENT\r\nATTENDEE;SCHEDULE-AGENT=CLIENT:mailto:person@example.com\r\nEND:VEVENT\r\n"
+
+    assert destination.put(collection, "event.ics", data) == "created"
+    assert destination.update(collection, "event-ref", '"etag-1"', data) is True
+    assert client.put_calls == [(collection, "event.ics", marked)]
+    assert client.update_calls == [("event-ref", marked, '"etag-1"')]
+
+
+@pytest.mark.parametrize(
+    ("current_data", "preserve"),
+    [
+        ("ATTENDEE:mailto:person@example.com\n", True),
+        ("ATTENDEE;SCHEDULE-AGENT=SERVER:mailto:person@example.com\n", True),
+        ("ATTENDEE;SCHEDULE-AGENT=CLIENT:mailto:person@example.com\n", False),
+        ("ATTENDEE;SCHEDULE-AGENT=NONE:mailto:person@example.com\n", False),
+        ("BEGIN:VEVENT\nSUMMARY:Current\nEND:VEVENT\n", False),
+    ],
+)
+def test_dav_calendar_update_preserves_server_scheduled_properties(current_data, preserve):
+    class Client:
+        def __init__(self):
+            self.update_calls = []
+
+        def get(self, ref):
+            return '"etag-current"', current_data
+
+        def update(self, ref, data, etag):
+            self.update_calls.append((ref, data, etag))
+            return True
+
+    client = Client()
+    destination = DavDestination(Endpoint("caldav", url="https://dav.example.test"), "calendars")
+    destination.client = client
+    data = b"ATTENDEE:mailto:person@example.com\r\n"
+    marked = b"ATTENDEE;SCHEDULE-AGENT=CLIENT:mailto:person@example.com\r\n"
+
+    assert destination.update({}, "event-ref", '"etag-1"', data) is True
+    expected = data if preserve else marked
+    assert client.update_calls == [("event-ref", expected, '"etag-1"')]
+
+
+def test_dav_calendar_update_marks_new_attendees_only():
+    class Client:
+        def __init__(self):
+            self.update_calls = []
+
+        def get(self, ref):
+            return '"etag-current"', "ATTENDEE;SCHEDULE-AGENT=SERVER:mailto:bob@example.org\r\n"
+
+        def update(self, ref, data, etag):
+            self.update_calls.append((ref, data, etag))
+            return True
+
+    client = Client()
+    destination = DavDestination(Endpoint("caldav", url="https://dav.example.test"), "calendars")
+    destination.client = client
+    data = b"ATTENDEE;CN=Bob:MAILTO:Bob@example.org\r\nATTENDEE;CN=Carol:mailto:carol@example.org\r\n"
+    expected = (
+        b"ATTENDEE;CN=Bob:MAILTO:Bob@example.org\r\n"
+        b"ATTENDEE;CN=Carol;SCHEDULE-AGENT=CLIENT:mailto:carol@example.org\r\n"
+    )
+
+    assert destination.update({}, "event-ref", '"etag-1"', data) is True
+    assert client.update_calls == [("event-ref", expected, '"etag-1"')]
+
+
+def test_dav_calendar_update_preserves_percent_encoded_existing_address():
+    class Client:
+        def __init__(self):
+            self.update_calls = []
+
+        def get(self, ref):
+            return '"etag-current"', "ATTENDEE:mailto:Bob%40Example.org\r\n"
+
+        def update(self, ref, data, etag):
+            self.update_calls.append((ref, data, etag))
+            return True
+
+    client = Client()
+    destination = DavDestination(Endpoint("caldav", url="https://dav.example.test"), "calendars")
+    destination.client = client
+    data = b"ATTENDEE:mailto:bob@example.org\r\n"
+
+    assert destination.update({}, "event-ref", '"etag-1"', data) is True
+    assert client.update_calls == [("event-ref", data, '"etag-1"')]
+
+
+def test_dav_contact_destination_writes_data_unchanged():
+    class Client:
+        def __init__(self):
+            self.put_calls = []
+            self.update_calls = []
+
+        def put(self, collection, filename, data):
+            self.put_calls.append((collection, filename, data))
+            return "created"
+
+        def update(self, ref, data, etag):
+            self.update_calls.append((ref, data, etag))
+            return True
+
+    client = Client()
+    destination = DavDestination(Endpoint("carddav", url="https://dav.example.test"), "contacts")
+    destination.client = client
+    collection = {"href": "https://dav.example.test/addressbook/"}
+    data = b"BEGIN:VCARD\r\nATTENDEE:mailto:person@example.com\r\nEND:VCARD\r\n"
+
+    destination.put(collection, "contact.vcf", data)
+    destination.update(collection, "contact-ref", '"etag-1"', data)
+
+    assert client.put_calls == [(collection, "contact.vcf", data)]
+    assert client.update_calls == [("contact-ref", data, '"etag-1"')]
 
 
 def test_dav_destination_detects_a_direct_collection_url(monkeypatch):

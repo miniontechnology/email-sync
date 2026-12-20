@@ -1,6 +1,139 @@
 from icalendar import Calendar
 
-from emailsync.dav.vobjects import content_hash, ensure_vcard_uid, split_ics, split_vcards, vcard_info
+from emailsync.dav.vobjects import (
+    content_hash,
+    ensure_vcard_uid,
+    server_scheduled_properties,
+    split_ics,
+    split_vcards,
+    suppress_scheduling,
+    vcard_info,
+)
+
+
+def test_suppress_scheduling_adds_client_agent_to_attendee_and_organizer():
+    data = (
+        b"BEGIN:VEVENT\r\n"
+        b"ATTENDEE;CN=Example Person:mailto:person@example.com\r\n"
+        b"ORGANIZER:mailto:organizer@example.com\r\n"
+        b"END:VEVENT\r\n"
+    )
+
+    updated = suppress_scheduling(data)
+
+    assert updated == (
+        b"BEGIN:VEVENT\r\n"
+        b"ATTENDEE;CN=Example Person;SCHEDULE-AGENT=CLIENT:mailto:person@example.com\r\n"
+        b"ORGANIZER;SCHEDULE-AGENT=CLIENT:mailto:organizer@example.com\r\n"
+        b"END:VEVENT\r\n"
+    )
+
+
+def test_suppress_scheduling_replaces_agent_and_removes_force_send():
+    data = "ATTENDEE;SCHEDULE-AGENT=SERVER;SCHEDULE-FORCE-SEND=REQUEST:mailto:person@example.com\r\n"
+
+    assert suppress_scheduling(data) == "ATTENDEE;SCHEDULE-AGENT=CLIENT:mailto:person@example.com\r\n"
+
+
+def test_suppress_scheduling_preserves_quoted_colon_and_value():
+    data = 'ATTENDEE;CN="Doe: John":mailto:john:doe@example.com\r\n'
+
+    assert suppress_scheduling(data) == (
+        'ATTENDEE;CN="Doe: John";SCHEDULE-AGENT=CLIENT:mailto:john:doe@example.com\r\n'
+    )
+
+
+def test_suppress_scheduling_unfolds_parameters_before_updating():
+    data = 'ATTENDEE;CN="Doe:\r\n John":mailto:j@example.org\r\n'
+
+    assert suppress_scheduling(data) == (
+        'ATTENDEE;CN="Doe:John";SCHEDULE-AGENT=CLIENT:mailto:j@example.org\r\n'
+    )
+
+
+def test_suppress_scheduling_refolds_long_multibyte_line_by_octets():
+    data = f'ATTENDEE;CN="{"é" * 45}":mailto:person@example.com'
+
+    updated = suppress_scheduling(data)
+    physical_lines = updated.split("\r\n")
+
+    assert all(len(line.encode("utf-8")) <= 75 for line in physical_lines)
+    assert "".join(line[1:] if index else line for index, line in enumerate(physical_lines)) == (
+        f'ATTENDEE;CN="{"é" * 45}";SCHEDULE-AGENT=CLIENT:mailto:person@example.com'
+    )
+
+
+def test_suppress_scheduling_matches_lowercase_but_not_extended_property_names():
+    data = "attendee:mailto:lower@example.com\nX-ATTENDEE:mailto:other@example.com\n"
+
+    assert suppress_scheduling(data) == (
+        "attendee;SCHEDULE-AGENT=CLIENT:mailto:lower@example.com\nX-ATTENDEE:mailto:other@example.com\n"
+    )
+
+
+def test_suppress_scheduling_without_target_properties_returns_same_object():
+    raw = b"BEGIN:VCALENDAR\r\nX-ATTENDEE:mailto:other@example.com\r\nEND:VCALENDAR\r\n"
+    text = "BEGIN:VCALENDAR\nSUMMARY:No invite\nEND:VCALENDAR\n"
+
+    assert suppress_scheduling(raw) is raw
+    assert suppress_scheduling(text) is text
+
+
+def test_suppress_scheduling_preserves_input_type_and_lf_endings():
+    text = "ATTENDEE:mailto:person@example.com\n"
+    raw = b"ORGANIZER:mailto:organizer@example.com\n"
+
+    updated_text = suppress_scheduling(text)
+    updated_raw = suppress_scheduling(raw)
+
+    assert isinstance(updated_text, str)
+    assert isinstance(updated_raw, bytes)
+    assert updated_text == "ATTENDEE;SCHEDULE-AGENT=CLIENT:mailto:person@example.com\n"
+    assert updated_raw == b"ORGANIZER;SCHEDULE-AGENT=CLIENT:mailto:organizer@example.com\n"
+    assert "\r" not in updated_text
+    assert b"\r" not in updated_raw
+
+
+def test_server_scheduled_properties_normalizes_addresses_and_filters_agents():
+    data = (
+        "ATTENDEE:MAILTO: Bob@Example.org \r\n"
+        "ORGANIZER:mailto:Organizer@Example.org\r\n"
+        "ATTENDEE;SCHEDULE-AGENT=CLIENT:mailto:client@example.org\r\n"
+        "ORGANIZER;SCHEDULE-AGENT=none:mailto:none@example.org\r\n"
+        "X-ATTENDEE:mailto:ignored@example.org\r\n"
+    )
+
+    assert server_scheduled_properties(data) == frozenset(
+        {("ATTENDEE", "bob@example.org"), ("ORGANIZER", "organizer@example.org")}
+    )
+
+
+def test_server_scheduled_properties_unfolds_agent_parameters():
+    data = (
+        'ATTENDEE;CN="Doe: John";SCHEDULE-AGENT=\r\n SERVER:MAILTO:person@example.com\r\n'
+        "ORGANIZER;SCHEDULE-AGENT=CLIENT:mailto:organizer@example.com\r\n"
+    )
+
+    assert server_scheduled_properties(data) == frozenset({("ATTENDEE", "person@example.com")})
+
+
+def test_suppress_scheduling_keeps_selected_lines_byte_for_byte():
+    data = (
+        b'ATTENDEE;CN="Bob, Smith";SCHEDULE-AGENT=SERVER:\r\n'
+        b" mailto:Bob@Example.org\r\n"
+        b"ATTENDEE;CN=Carol:mailto:Carol@example.org\r\n"
+        b"ORGANIZER:mailto:organizer@example.org\r\n"
+    )
+    only_kept = b"ATTENDEE;SCHEDULE-AGENT=SERVER:mailto:Bob@Example.org\r\n"
+    keep = frozenset({("ATTENDEE", "bob@example.org")})
+
+    assert suppress_scheduling(only_kept, keep) is only_kept
+    assert suppress_scheduling(data, keep) == (
+        b'ATTENDEE;CN="Bob, Smith";SCHEDULE-AGENT=SERVER:\r\n'
+        b" mailto:Bob@Example.org\r\n"
+        b"ATTENDEE;CN=Carol;SCHEDULE-AGENT=CLIENT:mailto:Carol@example.org\r\n"
+        b"ORGANIZER;SCHEDULE-AGENT=CLIENT:mailto:organizer@example.org\r\n"
+    )
 
 
 def test_split_vcards_unfolds_and_parses_properties():
