@@ -99,6 +99,7 @@ class DavDestination:
         self.home = ""
         self.collections = []
         self.direct = False
+        self.convert_vcards = True
 
     def connect(self):
         self.client = DavClient(self.endpoint, "carddav" if self.kind == "contacts" else "caldav")
@@ -140,6 +141,7 @@ class DavDestination:
             data = suppress_scheduling(data)
         elif (
             self.kind == "contacts"
+            and getattr(self, "convert_vcards", True)
             and isinstance(collection, dict)
             and "vcard_versions" in collection
             and "4.0" not in collection["vcard_versions"]
@@ -154,6 +156,7 @@ class DavDestination:
             data = suppress_scheduling(data, keep)
         elif (
             self.kind == "contacts"
+            and getattr(self, "convert_vcards", True)
             and isinstance(collection, dict)
             and "vcard_versions" in collection
             and "4.0" not in collection["vcard_versions"]
@@ -685,6 +688,8 @@ class DavMigration:
             if self.dest_factory is not None
             else _make_dest(destination_endpoint, self.kind, self.options)
         )
+        if getattr(self.dest, "convert_vcards", None) is not None:
+            self.dest.convert_vcards = not self._two_way_active
         executor = None
         try:
             self.progress.set_message("Connecting to source and destination")

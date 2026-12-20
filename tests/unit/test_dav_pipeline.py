@@ -250,6 +250,56 @@ def test_dav_destination_converts_contacts_only_for_v3_collections(operation, ve
         assert destination.client.sent is data
 
 
+def test_two_way_migration_skips_vcard_conversion_for_v3_destination(tmp_path, monkeypatch):
+    data = b"BEGIN:VCARD\r\nVERSION:4.0\r\nUID:person-1\r\nFN:Person\r\nEND:VCARD\r\n"
+    collection = {"href": "addressbook", "displayname": "Work", "vcard_versions": ("3.0",)}
+    state = State(
+        {"Work": [DavItem("person-1", data, "person-fingerprint")]},
+        {},
+        collections=[collection],
+    )
+
+    class Client:
+        sent = None
+
+        def list_objects(self, _collection, strict=False):
+            return []
+
+        def put(self, _collection, _filename, content):
+            self.sent = content
+            return "addressbook/person-1.vcf"
+
+        def close(self):
+            pass
+
+    destination = DavDestination(Endpoint("carddav", url="https://dav.example.test"), "contacts")
+    destination.collections = [collection]
+    destination.client = Client()
+    destination.connect = lambda: destination
+    job_store = db.Store(tmp_path / "two-way-vcard.db")
+    job_id = job_store.create_job("Two-way contacts", {}, None)
+    migration = DavMigration(
+        job_store,
+        job_id,
+        "contacts",
+        config("contacts", Options(two_way=True, sync_interval_minutes=15)),
+        RunControl(),
+        source_factory=lambda endpoint, kind: Source(state, endpoint, kind),
+        dest_factory=lambda _endpoint, _kind: destination,
+    )
+
+    class Reconciler:
+        def reconcile(self, **_kwargs):
+            return False
+
+    monkeypatch.setattr(migration, "_two_way_reconciler", lambda _source: Reconciler())
+    result = migration.run()
+
+    assert result.status == "completed"
+    assert destination.convert_vcards is False
+    assert destination.client.sent is data
+
+
 def test_dav_calendar_destination_suppresses_scheduling_for_put_and_update():
     class Client:
         def __init__(self):
