@@ -131,6 +131,32 @@ def test_vcard4_to_vcard3_converts_parameters_and_adds_required_name():
     )
 
 
+def test_vcard4_to_vcard3_marks_only_lowest_pref_for_same_named_properties():
+    data = (
+        "BEGIN:VCARD\r\nVERSION:4.0\r\nN:;;;;\r\n"
+        "EMAIL;TYPE=work;PREF=1:first@example.com\r\n"
+        "EMAIL;TYPE=home;PREF=2:second@example.com\r\nEND:VCARD\r\n"
+    )
+
+    assert vcard4_to_vcard3(data) == (
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nN:;;;;\r\n"
+        "EMAIL;TYPE=work,pref:first@example.com\r\n"
+        "EMAIL;TYPE=home:second@example.com\r\nEND:VCARD\r\n"
+    )
+
+
+def test_vcard4_to_vcard3_breaks_pref_ties_by_first_property():
+    data = (
+        "BEGIN:VCARD\r\nVERSION:4.0\r\nN:;;;;\r\n"
+        "EMAIL;PREF=1:first@example.com\r\nEMAIL;PREF=1:second@example.com\r\nEND:VCARD\r\n"
+    )
+
+    assert vcard4_to_vcard3(data) == (
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nN:;;;;\r\n"
+        "EMAIL;TYPE=pref:first@example.com\r\nEMAIL:second@example.com\r\nEND:VCARD\r\n"
+    )
+
+
 def test_vcard4_to_vcard3_converts_embedded_and_uri_media_properties():
     data = (
         "BEGIN:VCARD\r\nVERSION:4.0\r\nN:;;;;\r\n"

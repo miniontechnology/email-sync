@@ -138,7 +138,7 @@ def _parameter_value(parameter: str) -> tuple[str, str | None]:
     return name.strip().upper(), value
 
 
-def _convert_vcard4_line(line: str) -> str | None:
+def _convert_vcard4_line(line: str, preferred: bool = False) -> str | None:
     parsed = _vcard_property(line)
     if parsed is None:
         return None
@@ -157,7 +157,6 @@ def _convert_vcard4_line(line: str) -> str | None:
     if name == "VERSION" and value.strip() == "4.0":
         return "VERSION:3.0"
 
-    has_preference = any(_parameter_value(parameter)[0] == "PREF" for parameter in parameters)
     cleaned_parameters = []
     has_type = False
     pref_type = False
@@ -172,13 +171,13 @@ def _convert_vcard4_line(line: str) -> str | None:
                 continue
             type_values = parameter_value.split(",")
             pref_type |= any(item.strip().casefold() == "pref" for item in type_values)
-            if has_preference and not pref_type:
+            if preferred and not pref_type:
                 type_values.append("pref")
                 pref_type = True
             cleaned_parameters.append("TYPE=" + ",".join(type_values))
         else:
             cleaned_parameters.append(parameter)
-    if has_preference and not has_type:
+    if preferred and not has_type:
         cleaned_parameters.append("TYPE=pref")
         pref_type = True
 
@@ -263,11 +262,32 @@ def vcard4_to_vcard3(data: bytes | str) -> bytes | str:
     ):
         return data
 
+    preferred_properties = {}
+    for index, line in enumerate(unfolded):
+        parsed = _vcard_property(line)
+        if parsed is None:
+            continue
+        property_name, _name, parameters, _separator, _value = parsed
+        name = property_name.rsplit(".", 1)[-1].upper()
+        for parameter in parameters:
+            parameter_name, parameter_value = _parameter_value(parameter)
+            if parameter_name != "PREF" or parameter_value is None:
+                continue
+            try:
+                preference = int(parameter_value)
+            except ValueError:
+                continue
+            current = preferred_properties.get(name)
+            if current is None or preference < current[0]:
+                preferred_properties[name] = (preference, index)
+            break
+    preferred_indexes = {index for _preference, index in preferred_properties.values()}
+
     has_name = any((parsed := _vcard_property(line)) is not None and parsed[1] == "N" for line in unfolded)
     output = []
     changed = False
     inserted_name = has_name
-    for group, line in zip(groups, unfolded, strict=True):
+    for index, (group, line) in enumerate(zip(groups, unfolded, strict=True)):
         parsed = _vcard_property(line)
         if not has_name and not inserted_name and parsed is not None and parsed[1] == "END":
             ending = group[0][1] or default_ending
@@ -275,7 +295,7 @@ def vcard4_to_vcard3(data: bytes | str) -> bytes | str:
             inserted_name = True
             changed = True
 
-        updated = _convert_vcard4_line(line)
+        updated = _convert_vcard4_line(line, preferred=index in preferred_indexes)
         if updated == "":
             changed = True
             continue
