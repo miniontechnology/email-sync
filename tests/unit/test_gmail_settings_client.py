@@ -90,6 +90,24 @@ def test_gmail_settings_client_uses_settings_api_paths_and_payloads():
     assert any(path.endswith(b"/settings/filters/filter%2F1") for _, path, _ in seen)
 
 
+def test_gmail_settings_client_reconnects_after_close():
+    calls = []
+
+    def handler(request):
+        calls.append(request.url.path)
+        return httpx.Response(200, json={"filter": []})
+
+    client = GmailSettingsClient(_endpoint(), transport=httpx.MockTransport(handler))
+    client.close()
+    try:
+        assert client.connect() is client
+        assert client.filters() == []
+    finally:
+        client.close()
+
+    assert calls == ["/gmail/v1/users/me/settings/filters"]
+
+
 def test_gmail_settings_client_refreshes_once_after_401():
     provider = TokenProvider()
     calls = []

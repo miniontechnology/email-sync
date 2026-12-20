@@ -60,17 +60,23 @@ class GmailConflictError(PermanentError):
 class GmailSettingsClient:
     def __init__(self, endpoint: Endpoint, transport=None):
         self.endpoint = endpoint
+        self.transport = transport
         self.base = f"{(endpoint.url or GMAIL_API_ROOT).rstrip('/')}/gmail/v1/users/me"
-        self.http = httpx.Client(
+        self.http = self._new_http()
+
+    def _new_http(self):
+        return httpx.Client(
             verify=True,
             timeout=httpx.Timeout(60, connect=30),
             follow_redirects=False,
-            transport=transport,
+            transport=self.transport,
         )
 
     def connect(self):
         if self.endpoint.token_provider is None and not self.endpoint.token:
             raise AuthError("Sign in to the Google account first.")
+        if self.http.is_closed:
+            self.http = self._new_http()
         return self
 
     def close(self):
