@@ -45,13 +45,41 @@ def _split_unquoted(text: str, character: str) -> list[str]:
     return parts
 
 
-def _suppress_scheduling_property(line: str) -> str | None:
+def _scheduling_property(line: str) -> tuple[tuple[str, str], list[str | None]] | None:
     separator = _find_unquoted(line, ":")
     if separator is None:
         return None
     parameters = _split_unquoted(line[:separator], ";")
-    if parameters[0].upper() not in {"ATTENDEE", "ORGANIZER"}:
+    name = parameters[0].upper()
+    if name not in {"ATTENDEE", "ORGANIZER"}:
         return None
+    address = line[separator + 1 :]
+    if address[:7].casefold() == "mailto:":
+        address = address[7:]
+    agents = []
+    for parameter in parameters[1:]:
+        parameter_name, equals, value = parameter.partition("=")
+        if parameter_name.strip().upper() != "SCHEDULE-AGENT":
+            continue
+        if not equals:
+            agents.append(None)
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] == '"':
+            value = value[1:-1]
+        agents.append(value.strip().casefold())
+    return (name, address.strip().casefold()), agents
+
+
+def _suppress_scheduling_property(line: str, keep: frozenset[tuple[str, str]]) -> str | None:
+    scheduling_property = _scheduling_property(line)
+    if scheduling_property is None:
+        return None
+    key, _agents = scheduling_property
+    if key in keep:
+        return line
+    separator = _find_unquoted(line, ":")
+    parameters = _split_unquoted(line[:separator], ";")
     kept = [parameters[0]]
     for parameter in parameters[1:]:
         name = parameter.split("=", 1)[0].strip().upper()
@@ -60,31 +88,17 @@ def _suppress_scheduling_property(line: str) -> str | None:
     return ";".join([*kept, "SCHEDULE-AGENT=CLIENT"]) + line[separator:]
 
 
-def has_server_scheduled_attendee(data: bytes | str) -> bool:
+def server_scheduled_properties(data: bytes | str) -> frozenset[tuple[str, str]]:
     text = data.decode("utf-8", "surrogateescape") if isinstance(data, bytes) else data
+    properties = set()
     for line in _unfold(text).splitlines():
-        separator = _find_unquoted(line, ":")
-        if separator is None:
+        scheduling_property = _scheduling_property(line)
+        if scheduling_property is None:
             continue
-        parameters = _split_unquoted(line[:separator], ";")
-        if parameters[0].upper() != "ATTENDEE":
-            continue
-        found_agent = False
-        for parameter in parameters[1:]:
-            name, equals, value = parameter.partition("=")
-            if name.strip().upper() != "SCHEDULE-AGENT":
-                continue
-            found_agent = True
-            if not equals:
-                return True
-            value = value.strip()
-            if len(value) >= 2 and value[0] == value[-1] == '"':
-                value = value[1:-1]
-            if value.strip().upper() not in {"CLIENT", "NONE"}:
-                return True
-        if not found_agent:
-            return True
-    return False
+        key, agents = scheduling_property
+        if not agents or any(agent not in {"client", "none"} for agent in agents):
+            properties.add(key)
+    return frozenset(properties)
 
 
 def _fold_content_line(line: str) -> list[str]:
@@ -103,7 +117,7 @@ def _fold_content_line(line: str) -> list[str]:
     return folded
 
 
-def suppress_scheduling(data: bytes | str) -> bytes | str:
+def suppress_scheduling(data: bytes | str, keep: frozenset[tuple[str, str]] = frozenset()) -> bytes | str:
     is_bytes = isinstance(data, bytes)
     text = data.decode("utf-8", "surrogateescape") if is_bytes else data
     parts = re.split(r"(\r\n|\n|\r)", text)
@@ -123,7 +137,7 @@ def suppress_scheduling(data: bytes | str) -> bytes | str:
     changed = False
     for group in groups:
         unfolded = group[0][0] + "".join(line[1:] for line, _ending in group[1:])
-        updated = _suppress_scheduling_property(unfolded)
+        updated = _suppress_scheduling_property(unfolded, keep)
         if updated is None or updated == unfolded:
             output.extend(line + ending for line, ending in group)
             continue

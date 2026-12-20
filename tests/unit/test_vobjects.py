@@ -3,7 +3,7 @@ from icalendar import Calendar
 from emailsync.dav.vobjects import (
     content_hash,
     ensure_vcard_uid,
-    has_server_scheduled_attendee,
+    server_scheduled_properties,
     split_ics,
     split_vcards,
     suppress_scheduling,
@@ -94,21 +94,46 @@ def test_suppress_scheduling_preserves_input_type_and_lf_endings():
     assert b"\r" not in updated_raw
 
 
-def test_has_server_scheduled_attendee_detects_absent_and_server_agent():
-    assert has_server_scheduled_attendee("ATTENDEE:mailto:person@example.com\n")
-    assert has_server_scheduled_attendee("ATTENDEE;SCHEDULE-AGENT=SERVER:mailto:person@example.com\n")
+def test_server_scheduled_properties_normalizes_addresses_and_filters_agents():
+    data = (
+        "ATTENDEE:MAILTO: Bob@Example.org \r\n"
+        "ORGANIZER:mailto:Organizer@Example.org\r\n"
+        "ATTENDEE;SCHEDULE-AGENT=CLIENT:mailto:client@example.org\r\n"
+        "ORGANIZER;SCHEDULE-AGENT=none:mailto:none@example.org\r\n"
+        "X-ATTENDEE:mailto:ignored@example.org\r\n"
+    )
+
+    assert server_scheduled_properties(data) == frozenset(
+        {("ATTENDEE", "bob@example.org"), ("ORGANIZER", "organizer@example.org")}
+    )
 
 
-def test_has_server_scheduled_attendee_accepts_client_and_none_agents():
-    assert not has_server_scheduled_attendee("ATTENDEE;SCHEDULE-AGENT=CLIENT:mailto:person@example.com\n")
-    assert not has_server_scheduled_attendee("ATTENDEE;SCHEDULE-AGENT=NONE:mailto:person@example.com\n")
+def test_server_scheduled_properties_unfolds_agent_parameters():
+    data = (
+        'ATTENDEE;CN="Doe: John";SCHEDULE-AGENT=\r\n SERVER:MAILTO:person@example.com\r\n'
+        "ORGANIZER;SCHEDULE-AGENT=CLIENT:mailto:organizer@example.com\r\n"
+    )
+
+    assert server_scheduled_properties(data) == frozenset({("ATTENDEE", "person@example.com")})
 
 
-def test_has_server_scheduled_attendee_unfolds_and_ignores_other_properties():
-    folded = 'ATTENDEE;CN="Doe: John";SCHEDULE-AGENT=\r\n SERVER:mailto:person@example.com\r\n'
+def test_suppress_scheduling_keeps_selected_lines_byte_for_byte():
+    data = (
+        b'ATTENDEE;CN="Bob, Smith";SCHEDULE-AGENT=SERVER:\r\n'
+        b" mailto:Bob@Example.org\r\n"
+        b"ATTENDEE;CN=Carol:mailto:Carol@example.org\r\n"
+        b"ORGANIZER:mailto:organizer@example.org\r\n"
+    )
+    only_kept = b"ATTENDEE;SCHEDULE-AGENT=SERVER:mailto:Bob@Example.org\r\n"
+    keep = frozenset({("ATTENDEE", "bob@example.org")})
 
-    assert has_server_scheduled_attendee(folded)
-    assert not has_server_scheduled_attendee("X-ATTENDEE:mailto:person@example.com\n")
+    assert suppress_scheduling(only_kept, keep) is only_kept
+    assert suppress_scheduling(data, keep) == (
+        b'ATTENDEE;CN="Bob, Smith";SCHEDULE-AGENT=SERVER:\r\n'
+        b" mailto:Bob@Example.org\r\n"
+        b"ATTENDEE;CN=Carol;SCHEDULE-AGENT=CLIENT:mailto:Carol@example.org\r\n"
+        b"ORGANIZER;SCHEDULE-AGENT=CLIENT:mailto:organizer@example.org\r\n"
+    )
 
 
 def test_split_vcards_unfolds_and_parses_properties():

@@ -243,14 +243,14 @@ def test_dav_calendar_destination_suppresses_scheduling_for_put_and_update():
 @pytest.mark.parametrize(
     ("current_data", "preserve"),
     [
-        ("ATTENDEE:mailto:current@example.com\n", True),
-        ("ATTENDEE;SCHEDULE-AGENT=SERVER:mailto:current@example.com\n", True),
-        ("ATTENDEE;SCHEDULE-AGENT=CLIENT:mailto:current@example.com\n", False),
-        ("ATTENDEE;SCHEDULE-AGENT=NONE:mailto:current@example.com\n", False),
+        ("ATTENDEE:mailto:person@example.com\n", True),
+        ("ATTENDEE;SCHEDULE-AGENT=SERVER:mailto:person@example.com\n", True),
+        ("ATTENDEE;SCHEDULE-AGENT=CLIENT:mailto:person@example.com\n", False),
+        ("ATTENDEE;SCHEDULE-AGENT=NONE:mailto:person@example.com\n", False),
         ("BEGIN:VEVENT\nSUMMARY:Current\nEND:VEVENT\n", False),
     ],
 )
-def test_dav_calendar_update_preserves_only_server_scheduled_objects(current_data, preserve):
+def test_dav_calendar_update_preserves_server_scheduled_properties(current_data, preserve):
     class Client:
         def __init__(self):
             self.update_calls = []
@@ -270,6 +270,31 @@ def test_dav_calendar_update_preserves_only_server_scheduled_objects(current_dat
 
     assert destination.update({}, "event-ref", '"etag-1"', data) is True
     expected = data if preserve else marked
+    assert client.update_calls == [("event-ref", expected, '"etag-1"')]
+
+
+def test_dav_calendar_update_marks_new_attendees_only():
+    class Client:
+        def __init__(self):
+            self.update_calls = []
+
+        def get(self, ref):
+            return '"etag-current"', "ATTENDEE;SCHEDULE-AGENT=SERVER:mailto:bob@example.org\r\n"
+
+        def update(self, ref, data, etag):
+            self.update_calls.append((ref, data, etag))
+            return True
+
+    client = Client()
+    destination = DavDestination(Endpoint("caldav", url="https://dav.example.test"), "calendars")
+    destination.client = client
+    data = b"ATTENDEE;CN=Bob:MAILTO:Bob@example.org\r\nATTENDEE;CN=Carol:mailto:carol@example.org\r\n"
+    expected = (
+        b"ATTENDEE;CN=Bob:MAILTO:Bob@example.org\r\n"
+        b"ATTENDEE;CN=Carol;SCHEDULE-AGENT=CLIENT:mailto:carol@example.org\r\n"
+    )
+
+    assert destination.update({}, "event-ref", '"etag-1"', data) is True
     assert client.update_calls == [("event-ref", expected, '"etag-1"')]
 
 
