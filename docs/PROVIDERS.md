@@ -2,6 +2,8 @@
 
 This guide describes provider-specific account setup, endpoint selection, permissions, and current
 limits. Create saved accounts in **Accounts**, then select them for compatible migration endpoints.
+The sections marked **Not tested against a real account** describe provider setup without a live
+account check; see [Testing](TESTING.md) for the live-test safety rules and case catalogue.
 
 ## CardDAV and CalDAV destination limits
 

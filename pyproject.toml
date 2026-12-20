@@ -36,9 +36,10 @@ testpaths = ["tests"]
 timeout = 120
 markers = [
     "integration: requires the docker-compose test servers (see tests/integration/README.md)",
+    "live: accesses a dedicated real provider account; configure tests/live/.env.live first",
     "anonymous_client: TestClient instances are not signed in automatically",
 ]
-addopts = "-m 'not integration'"
+addopts = "-m 'not integration and not live'"
 
 [tool.ruff]
 line-length = 110

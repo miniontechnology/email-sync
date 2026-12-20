@@ -43,3 +43,6 @@ uv run ruff format --check .
 Integration tests use local Docker Compose services. Read
 [`tests/integration/README.md`](../tests/integration/README.md) for required ports, setup, and
 commands before running them.
+
+For dedicated-account live-provider testing and the documented test-case catalogue, see
+[`TESTING.md`](TESTING.md).
