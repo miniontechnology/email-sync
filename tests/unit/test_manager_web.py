@@ -105,6 +105,8 @@ def edit_form_data(**overrides):
 def test_options_default_state_sync_enabled_and_stale_removal_disabled():
     options = Options.from_dict({})
 
+    assert options.proton_bridge_layout is False
+    assert Options.from_dict({"proton_bridge_layout": True}).proton_bridge_layout is True
     assert options.graph_contact_photos is True
     assert options.graph_event_attachments is True
     assert options.sync_flags_labels is True
@@ -2278,6 +2280,43 @@ def test_api_folders_returns_rows_and_destination_names(tmp_path, monkeypatch):
     assert body["dest_detail"] == ""
 
 
+def test_api_folders_applies_proton_bridge_layout_option(tmp_path, monkeypatch):
+    class FakeSource:
+        def __init__(self, _endpoint, options):
+            assert options.proton_bridge_layout is True
+
+        def connect(self):
+            return self
+
+        def folders(self):
+            return [
+                Folder("All Mail"),
+                Folder("Starred"),
+                Folder("Labels/Travel"),
+            ]
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("emailsync.web.app.make_source", FakeSource)
+    settings, store, manager = make_manager(tmp_path)
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        response = client.post(
+            "/api/folders",
+            json={
+                "source": {"type": "imap", "host": "source.example", "username": "alice"},
+                "dest": None,
+                "options": {"proton_bridge_layout": True},
+            },
+        )
+
+    body = response.json()
+    assert response.status_code == 200
+    assert {row["name"] for row in body["rows"]} == {"Labels/Travel"}
+    assert body["rows"][0]["default_target"] == "Travel"
+
+
 def test_api_folders_omits_unselectable_imap_destination_folders(tmp_path, monkeypatch):
     class FakeSource:
         def __init__(self, _endpoint, _options):
@@ -2764,6 +2803,128 @@ def test_new_and_edit_forms_render_folder_picker_and_saved_advanced_settings(tmp
     assert ">Old book</textarea>" in edit_page.text
     assert "Team =&gt; Shared calendar" in edit_page.text
     assert ">Old calendar</textarea>" in edit_page.text
+
+
+def test_provider_preset_json_and_picker_render_on_job_and_account_forms(tmp_path):
+    settings, store, manager = make_manager(tmp_path)
+    account_id = store.create_account(
+        "IMAP account",
+        {"type": "imap", "host": "imap.example.test", "username": "alice"},
+        manager.secretbox.encrypt({}),
+    )
+    saved_account_config = mail_config()
+    saved_account_config.endpoints["mail"]["source"].type = "imap"
+    saved_account_config.endpoints["mail"]["source"].account_id = account_id
+    saved_account_job_id = completed_job(manager, store, saved_account_config)
+    manager._schedule_once = lambda: None
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        job_page = client.get("/jobs/new")
+        saved_account_job_page = client.get(f"/jobs/{saved_account_job_id}/edit")
+        new_account_page = client.get("/accounts/new")
+        saved_account_page = client.get(f"/accounts/{account_id}")
+
+    for page in (job_page, saved_account_job_page, new_account_page, saved_account_page):
+        assert page.status_code == 200
+        assert page.text.count('id="provider-presets"') == 1
+        encoded_presets = page.text.split('id="provider-presets">', 1)[1].split("</script>", 1)[0]
+        presets = json.loads(encoded_presets)
+        assert set(presets) == {"imap", "jmap", "carddav", "caldav"}
+        assert "data-provider-preset" in page.text
+        assert "data-provider-preset-hint" in page.text
+        assert "Fill in settings for…" in page.text
+        assert "Use Gmail settings" not in page.text
+        assert "Use Stalwart JMAP" not in page.text
+
+    assert 'data-target="mail_source"' in job_page.text
+    assert 'class="provider-preset-field" data-provider-preset-field hidden' in saved_account_job_page.text
+    assert ">Test connection</button>" in saved_account_job_page.text
+    assert 'data-target="account"' in new_account_page.text
+    assert 'data-target="account"' in saved_account_page.text
+    assert "Tenant ID, domain, or OAuth tenant (Microsoft only)" in new_account_page.text
+    assert 'placeholder="common, consumers, or a tenant ID/domain"' in new_account_page.text
+    job_presets = json.loads(job_page.text.split('id="provider-presets">', 1)[1].split("</script>", 1)[0])
+    assert next(preset for preset in job_presets["imap"] if preset["id"] == "gmail")["fields"] == {
+        "host": "imap.gmail.com",
+        "port": 993,
+        "security": "ssl",
+        "insecure_tls": False,
+    }
+
+
+def test_proton_bridge_layout_roundtrips_through_edit_and_clone(tmp_path):
+    settings, store, manager = make_manager(tmp_path)
+    config = mail_config()
+    config.options.proton_bridge_layout = True
+    job_id = completed_job(manager, store, config)
+    imap_config = mail_config()
+    imap_config.endpoints["mail"]["source"].type = "imap"
+    imap_config.options.proton_bridge_layout = True
+    imap_job_id = completed_job(manager, store, imap_config)
+    manager._schedule_once = lambda: None
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        edit_page = client.get(f"/jobs/{job_id}/edit")
+        imap_edit_page = client.get(f"/jobs/{imap_job_id}/edit")
+        response = client.post(
+            f"/jobs/{job_id}/edit",
+            data=edit_form_data(proton_bridge_layout="on"),
+            follow_redirects=False,
+        )
+        imap_response = client.post(
+            f"/jobs/{imap_job_id}/edit",
+            data=edit_form_data(mail_source_type="imap", proton_bridge_layout="on"),
+            follow_redirects=False,
+        )
+
+    assert edit_page.status_code == 200
+    assert "data-proton-bridge-layout hidden" in edit_page.text
+    assert 'name="proton_bridge_layout" checked' in edit_page.text
+    assert imap_edit_page.status_code == 200
+    assert "data-proton-bridge-layout hidden" not in imap_edit_page.text
+    assert response.status_code == 303
+    assert imap_response.status_code == 303
+    gmail_saved = manager._load_config(store.get_job(job_id), resolve=False)
+    assert gmail_saved.options.proton_bridge_layout is False
+    imap_saved_job = store.get_job(imap_job_id)
+    imap_saved = manager._load_config(imap_saved_job, resolve=False)
+    assert imap_saved.options.proton_bridge_layout is True
+    assert _config_to_values(imap_saved_job["config"])["proton_bridge_layout"] == "on"
+
+    clone_id = manager.clone(imap_job_id)
+    clone = manager._load_config(store.get_job(clone_id), resolve=False)
+    assert clone.options.proton_bridge_layout is True
+
+
+def test_two_way_contacts_only_ignores_stale_proton_layout_checkbox(tmp_path):
+    settings, store, manager = make_manager(tmp_path)
+    job_id = completed_job(manager, store, config_with_contacts())
+    manager._schedule_once = lambda: None
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        response = client.post(
+            f"/jobs/{job_id}/edit",
+            data=edit_form_data(
+                mail_source_type="none",
+                mail_dest_type="none",
+                contacts_source_type="carddav",
+                contacts_source_url="https://contacts.source",
+                contacts_source_username="alice",
+                contacts_dest_type="carddav",
+                contacts_dest_url="https://contacts.dest",
+                contacts_dest_username="alice",
+                sync_interval_minutes="15",
+                two_way="on",
+                proton_bridge_layout="on",
+            ),
+            follow_redirects=False,
+        )
+
+    assert response.status_code == 303
+    saved = manager._load_config(store.get_job(job_id), resolve=False)
+    assert saved.options.two_way is True
+    assert saved.endpoints["mail"]["source"] is None
+    assert saved.options.proton_bridge_layout is False
 
 
 def test_edit_page_prefills_settings_and_never_renders_secrets(tmp_path):

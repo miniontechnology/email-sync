@@ -97,6 +97,10 @@ def map_source_folder(folder: Folder, options: Options) -> str | None:
         mapped = options.folder_map[folder.name].strip()
         return mapped or None
     role = folder.role
+    if options.proton_bridge_layout and (
+        role in ("all", "flagged") or folder.name.casefold() in ("all mail", "starred")
+    ):
+        return None
     if role == "junk" and not options.include_spam:
         return None
     if role == "trash" and not options.include_trash:
@@ -108,6 +112,8 @@ def map_source_folder(folder: Folder, options: Options) -> str | None:
     parts = folder.parts()
     if parts and parts[0].upper() == "INBOX" and len(parts) > 1:
         # Courier/Cyrus style "INBOX.Work" -> "Work"; keeps hierarchy portable between servers.
+        parts = parts[1:]
+    if options.proton_bridge_layout and len(parts) > 1 and parts[0].casefold() in ("folders", "labels"):
         parts = parts[1:]
     return "/".join(parts)
 
@@ -161,6 +167,10 @@ def folder_rows(folders: list[Folder], options: Options, gmail: bool) -> list[di
                 else:
                     included = True
         else:
+            if options.proton_bridge_layout and (
+                role in ("all", "flagged") or folder.name.casefold() in ("all mail", "starred")
+            ):
+                continue
             if role in ("all", "flagged", "important"):
                 continue
             key = folder.name

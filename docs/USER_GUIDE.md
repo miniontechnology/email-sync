@@ -61,9 +61,11 @@ certificate private key are stored encrypted.
 1. Create and sign in to the source and destination saved accounts, if applicable.
 2. Choose **New migration**, select the source and destination types for each kind you want to
    migrate, then name the job.
-3. Select saved accounts or enter endpoint connection details. For Microsoft shared mailboxes or
-   app-only access, fill in **Act as mailbox** with the target mailbox identifier required by that
-   provider.
+3. Select saved accounts or enter endpoint connection details. Use **Fill in settings for…** to
+   populate a provider's host, URL, port, and security defaults; the hint below the picker shows
+   provider-specific setup guidance. The same picker is available when creating or editing a saved
+   account. For Microsoft shared mailboxes or app-only access, fill in **Act as mailbox** with the
+   target mailbox identifier required by that provider.
 4. Use **Test connection** for each configured endpoint. For contacts and calendars, use **Load
    address books** or **Load calendars** to inspect the source collections. For mail, choose **Load
    folders** and review the source folder list.
@@ -112,6 +114,7 @@ The Mail group is shown when a mail source is configured.
 | **Advanced: exclude list and folder mapping** | **Folder mapping (one source => destination per line)** renames a source folder; a blank destination skips it. **Exclude source folders (one per line)** omits listed source folders. |
 | **Include spam** | Off. Includes the source Spam/Junk folder when supported. |
 | **Include trash** | Off. Includes the source Trash folder when supported. |
+| **Proton Mail Bridge source: skip All Mail and Starred, and copy Folders/X and Labels/X as X** | Off. Shown for IMAP sources. Skips Bridge's duplicate views and flattens its folder/label prefixes. One-way mail only. |
 | **Skip deleted mail** | On. Skips messages marked deleted at the source. |
 | **Verify copied mail** | On. Requests verification after copying. |
 | **Update flags and labels on copied mail** | On. Updates supported mail state on already-copied messages without downloading or uploading message bodies. Destination-only flag edits are preserved unless that same flag changed at the source. |

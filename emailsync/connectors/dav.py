@@ -22,6 +22,7 @@ CARDDAV = "urn:ietf:params:xml:ns:carddav"
 CALDAV = "urn:ietf:params:xml:ns:caldav"
 _NS = {"d": DAV, "card": CARDDAV, "cal": CALDAV}
 _REDIRECTS = {301, 302, 303, 307, 308}
+_SHARED_AUTH_DOMAINS = ("icloud.com",)
 
 
 def _local(tag: str) -> str:
@@ -50,7 +51,15 @@ def _auth_for(url: str, base: str, auth):
     same_host = (target.hostname or "").lower() == (original.hostname or "").lower()
     same_origin = _origin(url) == _origin(base)
     secure_upgrade = original.scheme.lower() == "http" and target.scheme.lower() == "https"
-    return auth if same_host and (same_origin or secure_upgrade) else None
+    base_host = (original.hostname or "").lower()
+    target_host = (target.hostname or "").lower()
+    shared_domain = any(
+        (base_host == domain or base_host.endswith(f".{domain}"))
+        and (target_host == domain or target_host.endswith(f".{domain}"))
+        for domain in _SHARED_AUTH_DOMAINS
+    )
+    shared_https_host = target.scheme.lower() == "https" and shared_domain
+    return auth if same_host and (same_origin or secure_upgrade) or shared_https_host else None
 
 
 def _xml(tag: str, *children: ET.Element) -> ET.Element:

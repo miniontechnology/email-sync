@@ -41,6 +41,59 @@ def test_folder_rows_for_generic_imap_roles_exclusions_and_mappings():
     assert [row["name"] for row in rows[-2:]] == ["Gone", "Missing"]
 
 
+def test_proton_bridge_folder_mapping_and_option_off_behavior():
+    options = Options(proton_bridge_layout=True)
+
+    assert map_source_folder(Folder("Folders/Work"), options) == "Work"
+    assert map_source_folder(Folder("Labels/Travel"), options) == "Travel"
+    assert map_source_folder(Folder("all MAIL"), options) is None
+    assert map_source_folder(Folder("sTaRrEd"), options) is None
+    assert map_source_folder(Folder("All Mail view", flags=("\\All",)), options) is None
+    assert map_source_folder(Folder("Starred view", flags=("\\Flagged",)), options) is None
+    assert map_source_folder(Folder("INBOX"), options) == "@inbox"
+    assert map_source_folder(Folder("Sent Items", flags=("\\Sent",)), options) == "@sent"
+    assert map_source_folder(Folder("Projects"), options) == "Projects"
+
+    assert map_source_folder(Folder("Folders/Work"), Options()) == "Folders/Work"
+    assert map_source_folder(Folder("Labels/Travel"), Options()) == "Labels/Travel"
+
+
+def test_proton_bridge_folder_exclusions_and_mappings_keep_precedence():
+    options = Options(
+        proton_bridge_layout=True,
+        exclude_folders=["Folders/Work"],
+        folder_map={"All Mail": "Archive", "Labels/Travel": "Trips"},
+    )
+
+    assert map_source_folder(Folder("Folders/Work"), options) is None
+    assert map_source_folder(Folder("All Mail"), options) == "Archive"
+    assert map_source_folder(Folder("Labels/Travel"), options) == "Trips"
+    assert (
+        map_source_folder(
+            Folder("All Mail view", flags=("\\All",)),
+            Options(proton_bridge_layout=True, folder_map={"All Mail view": "Archive"}),
+        )
+        == "Archive"
+    )
+
+
+def test_folder_rows_for_proton_bridge_layout_skip_duplicate_views():
+    folders = [
+        Folder("All Mail"),
+        Folder("Starred"),
+        Folder("Folders/Work"),
+        Folder("Labels/Travel"),
+        Folder("INBOX"),
+    ]
+
+    rows = folder_rows(folders, Options(proton_bridge_layout=True), gmail=False)
+    by_name = {row["name"]: row for row in rows}
+
+    assert set(by_name) == {"Folders/Work", "Labels/Travel", "INBOX"}
+    assert by_name["Folders/Work"]["default_target"] == "Work"
+    assert by_name["Labels/Travel"]["default_target"] == "Travel"
+
+
 def test_folder_rows_generic_imap_special_folder_exclusion_overrides_include_flag():
     rows = folder_rows(
         [Folder("Spam", flags=("\\Junk",))],

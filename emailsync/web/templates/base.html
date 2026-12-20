@@ -6,6 +6,7 @@
   <title>{% block title %}Email Sync{% endblock %} · Email Sync</title>
   {% if request.state.csrf_token %}<meta name="csrf-token" content="{{ request.state.csrf_token }}">{% endif %}
   <link rel="stylesheet" href="/static/style.css">
+  <script type="application/json" id="provider-presets">{{ endpoint_presets|tojson }}</script>
   <script defer src="/static/app.js"></script>
 </head>
 <body>

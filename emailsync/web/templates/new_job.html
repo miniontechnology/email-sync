@@ -72,10 +72,13 @@
         {% if not bulk %}
         <label class="field" data-act-as-field hidden><span>Act as mailbox</span><input name="{{ kind }}_{{ side }}_act_as" value="{{ values.get(kind ~ '_' ~ side ~ '_act_as','') }}" placeholder="user@example.com"></label>
         {% endif %}
-        <div class="preset-row" data-preset-row {% if selected_type in ("none", "mbox") %}hidden{% endif %}>
-          {% if kind == "mail" and side == "source" %}<button type="button" class="text-button" data-preset="gmail" data-target="{{ kind }}_{{ side }}" {% if selected_type != "gmail" %}hidden{% endif %}>Use Gmail settings</button>{% endif %}
-          {% if kind == "mail" and side == "dest" %}<button type="button" class="text-button" data-preset="jmap" data-target="{{ kind }}_{{ side }}" {% if selected_type != "jmap" %}hidden{% endif %}>Use Stalwart JMAP</button>{% endif %}
-          {% if kind in ("contacts", "calendars") %}<button type="button" class="text-button" data-preset="dav" data-target="{{ kind }}_{{ side }}" {% if selected_type not in ("carddav", "caldav") %}hidden{% endif %}>Use Stalwart DAV</button>{% endif %}
+        <div class="preset-row" data-preset-row hidden>
+          <label class="provider-preset-field" data-provider-preset-field {% if values.get(kind ~ '_' ~ side ~ '_account_id') %}hidden{% endif %}>
+            <select aria-label="Provider preset" data-provider-preset data-target="{{ kind }}_{{ side }}">
+              <option value="">Fill in settings for…</option>
+            </select>
+            <small class="hint" data-provider-preset-hint hidden></small>
+          </label>
           <button type="button" class="text-button test-endpoint" data-kind="{{ kind }}" data-side="{{ side }}" {% if selected_type in ("none", "mbox") %}hidden{% endif %}>Test connection</button>
         </div>
         <div class="endpoint-fields" data-endpoint-fields="{{ kind }}_{{ side }}" {% if selected_type == "none" or (kind == "settings" and selected_type in ("gmail_api", "graph_settings", "ews_settings")) %}hidden{% endif %}>
@@ -210,6 +213,7 @@
       <div class="checks-row">
         <label class="check-field"><input type="checkbox" name="include_spam" {% if values.get('include_spam') %}checked{% endif %}><span>Include spam</span></label>
         <label class="check-field"><input type="checkbox" name="include_trash" {% if values.get('include_trash') %}checked{% endif %}><span>Include trash</span></label>
+        <label class="check-field" data-proton-bridge-layout {% if values.get('mail_source_type', 'none') != 'imap' %}hidden{% endif %}><input type="checkbox" name="proton_bridge_layout" {% if values.get('proton_bridge_layout') %}checked{% endif %}><span>Proton Mail Bridge source: skip All Mail and Starred, and copy Folders/X and Labels/X as X</span></label>
         <label class="check-field"><input type="checkbox" name="skip_deleted" {% if not values or values.get('skip_deleted') %}checked{% endif %}><span>Skip deleted mail</span></label>
         <label class="check-field"><input type="checkbox" name="verify" {% if not values or values.get('verify') %}checked{% endif %}><span>Verify copied mail</span></label>
         <label class="check-field"><input type="checkbox" name="sync_flags_labels" {% if not values or values.get('sync_flags_labels') %}checked{% endif %}><span>Update flags and labels on copied mail</span></label>

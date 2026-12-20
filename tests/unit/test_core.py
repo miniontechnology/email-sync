@@ -221,6 +221,23 @@ def test_options_split_secret_roundtrip_and_validation(tmp_path):
     assert restored.validate() == []
 
 
+def test_proton_bridge_layout_is_rejected_for_two_way_mail():
+    config = JobConfig(
+        "Migration",
+        {
+            "mail": {
+                "source": Endpoint("imap", host="source", username="alice"),
+                "dest": Endpoint("jmap", url="https://destination", username="bob"),
+            },
+            "contacts": {"source": None, "dest": None},
+            "calendars": {"source": None, "dest": None},
+        },
+        Options(two_way=True, sync_interval_minutes=15, proton_bridge_layout=True),
+    )
+
+    assert "The Proton Bridge folder layout is supported for one-way mail only." in config.validate()
+
+
 def test_settings_endpoints_validate_without_participating_in_two_way():
     config = JobConfig(
         "Account settings",

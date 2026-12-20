@@ -22,6 +22,24 @@ def test_redirects_strip_userinfo_and_auth_only_on_same_host_secure_upgrade():
     assert _auth_for("https://other.example.test/dav/", base, ("alice", "secret")) is None
 
 
+def test_icloud_shared_auth_is_limited_to_https_icloud_hosts():
+    auth = ("alice", "secret")
+    base = "https://contacts.icloud.com/"
+
+    assert _auth_for("https://p42-contacts.icloud.com/x", base, auth) == auth
+    assert _auth_for("http://p42-contacts.icloud.com/", base, auth) is None
+    assert _auth_for("https://icloud.com.evil.com/", base, auth) is None
+    assert _auth_for("https://evil.com/", base, auth) is None
+    assert (
+        _auth_for(
+            "https://p42-contacts.icloud.com/x",
+            "https://dav.example.test/",
+            auth,
+        )
+        is None
+    )
+
+
 def test_dav_client_accepts_endpoint_base_with_user_credentials():
     client = DavClient(
         Endpoint("carddav", url="https://dav.example.test", username="alice", password="secret")
