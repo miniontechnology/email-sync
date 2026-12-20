@@ -298,6 +298,27 @@ def test_dav_calendar_update_marks_new_attendees_only():
     assert client.update_calls == [("event-ref", expected, '"etag-1"')]
 
 
+def test_dav_calendar_update_preserves_percent_encoded_existing_address():
+    class Client:
+        def __init__(self):
+            self.update_calls = []
+
+        def get(self, ref):
+            return '"etag-current"', "ATTENDEE:mailto:Bob%40Example.org\r\n"
+
+        def update(self, ref, data, etag):
+            self.update_calls.append((ref, data, etag))
+            return True
+
+    client = Client()
+    destination = DavDestination(Endpoint("caldav", url="https://dav.example.test"), "calendars")
+    destination.client = client
+    data = b"ATTENDEE:mailto:bob@example.org\r\n"
+
+    assert destination.update({}, "event-ref", '"etag-1"', data) is True
+    assert client.update_calls == [("event-ref", data, '"etag-1"')]
+
+
 def test_dav_contact_destination_writes_data_unchanged():
     class Client:
         def __init__(self):

@@ -3,6 +3,7 @@
 import hashlib
 import re
 from collections import defaultdict
+from urllib.parse import unquote
 
 from icalendar import Calendar
 
@@ -56,6 +57,7 @@ def _scheduling_property(line: str) -> tuple[tuple[str, str], list[str | None]] 
     address = line[separator + 1 :]
     if address[:7].casefold() == "mailto:":
         address = address[7:]
+    address = unquote(address)
     agents = []
     for parameter in parameters[1:]:
         parameter_name, equals, value = parameter.partition("=")
