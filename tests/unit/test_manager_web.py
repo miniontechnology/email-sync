@@ -2850,6 +2850,58 @@ def test_proton_bridge_layout_roundtrips_through_edit_and_clone(tmp_path):
     assert clone.options.proton_bridge_layout is True
 
 
+def test_proton_bridge_layout_is_not_saved_for_ews_source(tmp_path):
+    settings, store, manager = make_manager(tmp_path)
+    job_id = completed_job(manager, store, mail_config())
+    manager._schedule_once = lambda: None
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        response = client.post(
+            f"/jobs/{job_id}/edit",
+            data=edit_form_data(
+                mail_source_type="ews",
+                mail_source_url="https://mail.example.test/EWS/Exchange.asmx",
+                proton_bridge_layout="on",
+            ),
+            follow_redirects=False,
+        )
+
+    assert response.status_code == 303
+    saved = manager._load_config(store.get_job(job_id), resolve=False)
+    assert saved.endpoints["mail"]["source"].type == "ews"
+    assert saved.options.proton_bridge_layout is False
+
+
+def test_two_way_contacts_only_ignores_stale_proton_layout_checkbox(tmp_path):
+    settings, store, manager = make_manager(tmp_path)
+    job_id = completed_job(manager, store, config_with_contacts())
+    manager._schedule_once = lambda: None
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        response = client.post(
+            f"/jobs/{job_id}/edit",
+            data=edit_form_data(
+                mail_source_type="none",
+                mail_dest_type="none",
+                contacts_source_type="carddav",
+                contacts_source_url="https://contacts.source",
+                contacts_source_username="alice",
+                contacts_dest_type="carddav",
+                contacts_dest_url="https://contacts.dest",
+                contacts_dest_username="alice",
+                sync_interval_minutes="15",
+                two_way="on",
+                proton_bridge_layout="on",
+            ),
+            follow_redirects=False,
+        )
+
+    assert response.status_code == 303
+    saved = manager._load_config(store.get_job(job_id), resolve=False)
+    assert saved.options.two_way is True
+    assert saved.options.proton_bridge_layout is False
+
+
 def test_edit_page_prefills_settings_and_never_renders_secrets(tmp_path):
     settings, store, manager = make_manager(tmp_path)
     config = mail_config()

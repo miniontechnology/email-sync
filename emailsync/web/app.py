@@ -837,7 +837,8 @@ async def _build_config(
         dedup_scope=str(form.get("dedup_scope") or "folder"),
         include_spam=bool(form.get("include_spam")),
         include_trash=bool(form.get("include_trash")),
-        proton_bridge_layout=bool(form.get("proton_bridge_layout")),
+        proton_bridge_layout=bool(form.get("proton_bridge_layout"))
+        and str(form.get("mail_source_type") or "").strip().lower() == "imap",
         skip_deleted=bool(form.get("skip_deleted")),
         gmail_important_as_folder=bool(form.get("gmail_important_as_folder")),
         archive_target=str(form.get("archive_target") or ""),
