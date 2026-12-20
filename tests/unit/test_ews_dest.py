@@ -6,6 +6,7 @@ from exchangelib import EWSDateTime, EWSTimeZone
 from starlette.datastructures import FormData
 
 from emailsync.accounts import resolve_endpoint
+from emailsync.errors import PermanentError
 from emailsync.mail import ews_dest
 from emailsync.mail.dest import make_dest
 from emailsync.mail.ews_dest import EwsDest
@@ -339,6 +340,35 @@ def test_upload_maps_flags_delivery_time_and_honors_done(monkeypatch):
     assert created[0].kwargs["ews_delivery_time"].hour == 8
     assert created[0].kwargs["ews_delivery_time"].utcoffset() == dt.timedelta(0)
     assert "ews_delivery_time" not in created[2].kwargs
+
+
+def test_upload_maps_ews_message_size_exceeded_to_permanent_error(monkeypatch):
+    destination = _dest(FakeAccount([_folder("work", "Work")]))
+
+    class ErrorMessageSizeExceeded(Exception):
+        pass
+
+    class FakeMessage:
+        id = None
+
+        def __init__(self, **_kwargs):
+            pass
+
+        def save(self):
+            pass
+
+    def reject_size(_function, *_args, **_kwargs):
+        raise ErrorMessageSizeExceeded("Exchange message size exceeded")
+
+    monkeypatch.setattr(ews_dest, "Message", FakeMessage)
+    monkeypatch.setattr(ews_dest, "call_ews", reject_size)
+    raw = b"x" * (2 * 1024 * 1024)
+
+    with pytest.raises(PermanentError) as error:
+        destination.upload(raw, ["Work"], [], None, "key", DestIndex())
+
+    assert "2.0 MB" in str(error.value)
+    assert "Exchange message size exceeded" in str(error.value)
 
 
 def test_utc_delivery_time_accepts_ews_datetime():

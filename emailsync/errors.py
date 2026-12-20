@@ -56,6 +56,10 @@ class ThrottledError(TransientError):
         self.retry_after = retry_after
 
 
+class DailyLimitError(ThrottledError):
+    """The server's daily command or usage limit has been reached."""
+
+
 def retry_after_seconds(value: str | None) -> float | None:
     if value is None:
         return None
@@ -90,6 +94,19 @@ THROTTLE_MARKERS = (
     "try again later",
     "[unavailable]",
 )
+DAILY_LIMIT_MARKERS = (
+    "command or bandwidth limits",
+    "daily limit",
+    "dailylimitexceeded",
+)
+SIZE_MARKERS = (
+    "[toobig]",
+    "errormessagesizeexceeded",
+    "message too large",
+    "message too big",
+    "message size exceeds",
+    "exceeds the maximum message size",
+)
 THROTTLE_RETRY_AFTER_RE = re.compile(r"(?:retry|try\s+again)\s+in\s+(\d+)\s+seconds?", re.I)
 AUTH_MARKERS = (
     "[authenticationfailed]",
@@ -101,9 +118,38 @@ AUTH_MARKERS = (
 FATAL_MARKERS = ("[overquota]", "quota exceeded", "over quota", "mailbox full")
 
 
+def _exception_text(exc: BaseException) -> str:
+    text = str(exc)
+    if isinstance(exc, httpx.HTTPStatusError):
+        try:
+            text += "\n" + exc.response.text
+        except Exception:
+            pass
+    return text.lower()
+
+
+def _retry_after_from_text(text: str) -> float | None:
+    match = THROTTLE_RETRY_AFTER_RE.search(text)
+    return max(1, min(600, int(match.group(1)))) if match else None
+
+
+def is_size_limit_error(exc: BaseException) -> bool:
+    text = _exception_text(exc)
+    return any(marker in text for marker in SIZE_MARKERS)
+
+
+def format_message_size(size_bytes: int) -> str:
+    return f"{size_bytes / (1024 * 1024):.1f} MB"
+
+
 def classify(exc: BaseException) -> type[SyncError]:
     if isinstance(exc, SyncError):
         return type(exc)
+    text = _exception_text(exc)
+    if any(marker in text for marker in DAILY_LIMIT_MARKERS):
+        return DailyLimitError
+    if any(marker in text for marker in SIZE_MARKERS):
+        return PermanentError
     if isinstance(exc, httpx.HTTPStatusError):
         status = exc.response.status_code
         if status == 429:
@@ -114,7 +160,6 @@ def classify(exc: BaseException) -> type[SyncError]:
                 if retry_after_seconds(exc.response.headers.get("Retry-After")) is not None
                 else TransientError
             )
-    text = str(exc).lower()
     if any(m in text for m in THROTTLE_MARKERS):
         return ThrottledError
     if any(m in text for m in AUTH_MARKERS):
@@ -152,6 +197,13 @@ def wrap(exc: BaseException) -> SyncError:
     if isinstance(exc, httpx.HTTPStatusError):
         status = exc.response.status_code
         retry_after = retry_after_seconds(exc.response.headers.get("Retry-After"))
+        if classify(exc) is DailyLimitError:
+            retry_after = (
+                retry_after if retry_after is not None else _retry_after_from_text(_exception_text(exc))
+            )
+            return DailyLimitError(msg, retry_after)
+        if is_size_limit_error(exc):
+            return PermanentError(msg)
         if status == 429:
             return ThrottledError(msg, retry_after)
         if status == 503:
@@ -159,9 +211,10 @@ def wrap(exc: BaseException) -> SyncError:
                 return ThrottledError(msg, retry_after)
             return TransientError(msg)
     cls = classify(exc)
+    if cls is DailyLimitError:
+        return DailyLimitError(msg, _retry_after_from_text(_exception_text(exc)))
     if cls is ThrottledError:
-        match = THROTTLE_RETRY_AFTER_RE.search(str(exc))
-        retry_after = max(1, min(600, int(match.group(1)))) if match else None
+        retry_after = _retry_after_from_text(_exception_text(exc))
         if isinstance(exc, httpx.HTTPStatusError):
             header_delay = retry_after_seconds(exc.response.headers.get("Retry-After"))
             if header_delay is not None:

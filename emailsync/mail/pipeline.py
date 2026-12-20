@@ -18,7 +18,7 @@ from emailsync.errors import (
     wrap,
 )
 from emailsync.jobs.control import RunControl, TaskResult
-from emailsync.jobs.retry import retry_call
+from emailsync.jobs.retry import daily_limit_warning, retry_call
 from emailsync.mail.cache import MailCache
 from emailsync.mail.dest import make_dest
 from emailsync.mail.index import DestIndex
@@ -195,6 +195,7 @@ class MailMigration:
             on_retry=lambda attempt, exc: self._say(
                 f"Temporary server error; retry {attempt}: {exc}", "warning"
             ),
+            on_throttle=lambda delay, _error: self._say(daily_limit_warning("Mail", delay), "warning"),
         )
 
     @staticmethod

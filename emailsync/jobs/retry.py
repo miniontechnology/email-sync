@@ -1,8 +1,10 @@
 import random
 from collections.abc import Callable
+from datetime import datetime, timedelta
 
 from emailsync.errors import (
     AuthError,
+    DailyLimitError,
     FatalError,
     PermanentError,
     RunStopped,
@@ -15,6 +17,15 @@ from emailsync.errors import (
 
 MAX_ATTEMPTS = 7
 MAX_THROTTLES = 50
+DAILY_LIMIT_WAIT_SECONDS = 3600.0
+DAILY_LIMIT_MAX_SECONDS = 48 * 3600
+DAILY_LIMIT_FALLBACK_WAITS = 48
+DAILY_LIMIT_REASON = "Daily limit reached on the server"
+
+
+def daily_limit_warning(part: str, delay: float) -> str:
+    when = datetime.now().astimezone() + timedelta(seconds=delay)
+    return f"{part}: daily limit reached on the server; resuming automatically at {when:%H:%M}"
 
 
 def reconnect(connection) -> None:
@@ -38,23 +49,53 @@ def retry_call(
     on_wait=None,
     attempts: int = MAX_ATTEMPTS,
     on_retry: Callable[[int, BaseException], None] | None = None,
+    on_throttle: Callable[[float, BaseException], None] | None = None,
 ):
     attempt = 0
     throttles = 0
     no_hint_throttles = 0
+    fallback_daily_waits = 0
+    reconnect_pending = False
+    key = id(connection) if connection is not None else None
     while not control.stopped and not control.aborted:
         if control.wait_throttle(on_wait):
             raise RunStopped("Run stopped before the operation completed")
         if control.stopped or control.aborted:
             raise RunStopped("Run stopped before the operation completed")
+        if reconnect_pending:
+            reconnect_pending = False
+            try:
+                if connection is not None:
+                    reconnect(connection)
+            except BaseException as reconnect_exc:
+                reconnect_error = wrap(reconnect_exc)
+                if isinstance(reconnect_error, (AuthError, FatalError)):
+                    raise reconnect_error from reconnect_exc
         try:
-            return operation()
+            result = operation()
         except BaseException as exc:
             error = wrap(exc)
             if isinstance(error, RunStopped):
                 raise error from None
             if isinstance(error, (AuthError, FatalError)):
                 raise error from exc
+            if isinstance(error, DailyLimitError):
+                note_daily_limit = getattr(control, "note_daily_limit", None)
+                if note_daily_limit is not None:
+                    if note_daily_limit(key) > DAILY_LIMIT_MAX_SECONDS:
+                        raise error from exc
+                else:
+                    fallback_daily_waits += 1
+                    if fallback_daily_waits > DAILY_LIMIT_FALLBACK_WAITS:
+                        raise error from exc
+                attempt = 0
+                reconnect_pending = True
+                delay = max(error.retry_after or 0, DAILY_LIMIT_WAIT_SECONDS) * random.uniform(1.0, 1.1)
+                control.throttle(delay, reason=DAILY_LIMIT_REASON)
+                claim_start = getattr(control, "claim_throttle_start", None)
+                if on_throttle and (claim_start is None or claim_start(DAILY_LIMIT_REASON)):
+                    on_throttle(delay, error)
+                continue
             if isinstance(error, ThrottledError):
                 throttles += 1
                 if throttles > MAX_THROTTLES:
@@ -85,4 +126,9 @@ def retry_call(
             if isinstance(error, PermanentError):
                 raise error from exc
             raise error from exc
+        else:
+            clear_daily_limit = getattr(control, "clear_daily_limit", None)
+            if clear_daily_limit is not None:
+                clear_daily_limit(key)
+            return result
     raise RunStopped("Run stopped before the operation completed")

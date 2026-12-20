@@ -6,6 +6,7 @@ import httpx
 
 from emailsync.errors import (
     AuthError,
+    DailyLimitError,
     PermanentError,
     ThrottledError,
     TransientError,
@@ -59,17 +60,23 @@ class GmailConflictError(PermanentError):
 class GmailSettingsClient:
     def __init__(self, endpoint: Endpoint, transport=None):
         self.endpoint = endpoint
+        self.transport = transport
         self.base = f"{(endpoint.url or GMAIL_API_ROOT).rstrip('/')}/gmail/v1/users/me"
-        self.http = httpx.Client(
+        self.http = self._new_http()
+
+    def _new_http(self):
+        return httpx.Client(
             verify=True,
             timeout=httpx.Timeout(60, connect=30),
             follow_redirects=False,
-            transport=transport,
+            transport=self.transport,
         )
 
     def connect(self):
         if self.endpoint.token_provider is None and not self.endpoint.token:
             raise AuthError("Sign in to the Google account first.")
+        if self.http.is_closed:
+            self.http = self._new_http()
         return self
 
     def close(self):
@@ -116,7 +123,14 @@ class GmailSettingsClient:
         message = _response_message(response, payload)
         if status == 401:
             raise AuthError("Gmail rejected the sign-in; sign in again on the account page.")
-        if status == 403 and _error_reasons(payload) & {
+        error_reasons = _error_reasons(payload)
+        retry_after = retry_after_seconds(response.headers.get("Retry-After"))
+        api_error = f"Gmail API returned HTTP {status}: {message}"
+        if error_reasons & {"dailyLimitExceeded", "quotaExceeded"}:
+            raise DailyLimitError(api_error, retry_after)
+        if error_reasons & {"rateLimitExceeded", "userRateLimitExceeded"}:
+            raise ThrottledError(api_error, retry_after)
+        if status == 403 and error_reasons & {
             "insufficientPermissions",
             "ACCESS_TOKEN_SCOPE_INSUFFICIENT",
         }:
@@ -126,22 +140,15 @@ class GmailSettingsClient:
                 "Sign in again on the account page to grant Gmail settings access (gmail.settings.basic)."
             )
         if status == 429:
-            raise ThrottledError(
-                f"Gmail API returned HTTP {status}: {message}",
-                retry_after_seconds(response.headers.get("Retry-After")),
-            )
+            raise ThrottledError(api_error, retry_after)
         if status >= 500:
-            retry_after = retry_after_seconds(response.headers.get("Retry-After"))
             if retry_after is not None:
-                raise ThrottledError(
-                    f"Gmail API returned HTTP {status}: {message}",
-                    retry_after,
-                )
-            raise TransientError(f"Gmail API returned HTTP {status}: {message}")
+                raise ThrottledError(api_error, retry_after)
+            raise TransientError(api_error)
         if status == 409:
-            raise GmailConflictError(f"Gmail API returned HTTP 409: {message}")
+            raise GmailConflictError(api_error)
         if status >= 400:
-            raise PermanentError(f"Gmail API returned HTTP {status}: {message}")
+            raise PermanentError(api_error)
         if status == 204 or not response.content:
             return {}
         if not isinstance(payload, dict):

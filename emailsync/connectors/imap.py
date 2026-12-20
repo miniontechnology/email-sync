@@ -8,7 +8,15 @@ from imapclient import IMAPClient
 from imapclient.imap_utf7 import decode as utf7_decode
 from imapclient.util import to_unicode
 
-from emailsync.errors import AuthError, ReauthRequired, TransientError, wrap
+from emailsync.errors import (
+    AuthError,
+    PermanentError,
+    ReauthRequired,
+    TransientError,
+    format_message_size,
+    is_size_limit_error,
+    wrap,
+)
 from emailsync.mail.fingerprint import HEADER_FIELDS
 from emailsync.mail.folders import Folder
 from emailsync.oauth import refresh_after_rejection
@@ -16,6 +24,7 @@ from emailsync.options import Endpoint
 
 HEADER_ITEM = ("BODY.PEEK[HEADER.FIELDS (" + " ".join(HEADER_FIELDS) + ")]").encode()
 APPENDUID_RE = re.compile(rb"APPENDUID (\d+) (\d+)", re.I)
+APPENDLIMIT_RE = re.compile(r"APPENDLIMIT=(\d+)", re.I)
 UNSETTABLE_FLAGS = {"\\recent", "\\deleted"}
 UID_BATCH = 500
 
@@ -30,6 +39,14 @@ def ssl_context(insecure: bool) -> ssl.SSLContext:
 
 def _str(value) -> str:
     return to_unicode(value) if isinstance(value, bytes) else str(value)
+
+
+def _append_limit(capabilities) -> int | None:
+    for capability in capabilities:
+        match = APPENDLIMIT_RE.fullmatch(str(capability))
+        if match:
+            return int(match.group(1))
+    return None
 
 
 def decode_label(label) -> str:
@@ -50,6 +67,7 @@ class ImapConnection:
         self.selected_readonly: bool | None = None
         self.selected_info: dict = {}
         self.capabilities: set[str] = set()
+        self.append_limit: int | None = None
         self.condstore = False
 
     # -- lifecycle ---------------------------------------------------------------------------
@@ -118,6 +136,7 @@ class ImapConnection:
             raise AuthError(message) from exc
         self.client = client
         self.capabilities = {_str(c).upper() for c in client.capabilities()}
+        self.append_limit = _append_limit(self.capabilities)
         self.condstore = False
         if {"ENABLE", "CONDSTORE"} <= self.capabilities:
             try:
@@ -330,7 +349,20 @@ class ImapConnection:
             self.c.expunge(batch)
 
     def append(self, folder: str, raw: bytes, flags, internaldate) -> str | None:
+        size = len(raw)
+        if self.append_limit is not None and size > self.append_limit:
+            raise PermanentError(
+                f"Message is {format_message_size(size)}; the destination accepts at most "
+                f"{format_message_size(self.append_limit)}"
+            )
         clean = [f for f in flags if f.lower() not in UNSETTABLE_FLAGS]
-        resp = self.c.append(folder, raw, flags=clean, msg_time=internaldate)
+        try:
+            resp = self.c.append(folder, raw, flags=clean, msg_time=internaldate)
+        except Exception as exc:
+            if is_size_limit_error(exc):
+                raise PermanentError(
+                    f"Destination rejected the message as too large ({format_message_size(size)}): {exc}"
+                ) from exc
+            raise
         m = APPENDUID_RE.search(resp if isinstance(resp, bytes) else str(resp).encode())
         return f"{m.group(1).decode()}:{m.group(2).decode()}" if m else None

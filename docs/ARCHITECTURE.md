@@ -106,6 +106,9 @@ When a throttle has no usable wait hint, backoff escalates through 60, 120, 240,
 seconds, with jitter. A run part stops after 50 throttles. After a throttle wait, workers may resume
 with a stagger of up to five seconds. Ordinary transient errors such as dropped connections and
 timeouts get seven attempts total with exponential backoff and jitter.
+Daily-limit errors use a per-connection window within each part: each connection waits at least an
+hour, honoring longer server hints, for up to 48 hours without progress; exhausted items are failed
+and picked up when the job runs again.
 
 `RunStopped` means the operation did not complete normally because of pause, cancel, or abort. An
 interrupted write is not recorded as done; resume reconciles destination state before retrying.

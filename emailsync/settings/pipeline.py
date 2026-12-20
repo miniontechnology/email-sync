@@ -17,7 +17,7 @@ from emailsync.connectors.jmap import SIEVE, VACATIONRESPONSE, JmapClient
 from emailsync.dav.graph_convert import tz_for
 from emailsync.errors import AuthError, FatalError, PermanentError, ReauthRequired, RunStopped, wrap
 from emailsync.jobs.control import TaskResult
-from emailsync.jobs.retry import retry_call
+from emailsync.jobs.retry import daily_limit_warning, retry_call
 from emailsync.options import OUTLOOK_SETTINGS_TYPES, JobConfig
 from emailsync.settings.ews import EWS_ONLY_CONDITION_KEYS, EwsSettingsClient
 from emailsync.settings.gmail import GmailSettingsClient
@@ -171,6 +171,9 @@ class SettingsMigration:
             on_wait=self.progress.set_message,
             on_retry=lambda attempt, error: self.log(
                 "warning", f"Temporary server error; retry {attempt}: {error}"
+            ),
+            on_throttle=lambda delay, _error: self.log(
+                "warning", daily_limit_warning("Account settings", delay)
             ),
         )
 

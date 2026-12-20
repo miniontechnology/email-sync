@@ -57,7 +57,7 @@ class NoWaitControl:
     def wait_throttle(self, _on_wait=None):
         return False
 
-    def throttle(self, seconds):
+    def throttle(self, seconds, reason=None):
         self.throttles.append(seconds)
 
     def sleep(self, _seconds):
