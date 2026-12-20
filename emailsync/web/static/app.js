@@ -618,6 +618,7 @@ document.addEventListener("DOMContentLoaded", () => {
       exclude_folders: excluded.split(/\r?\n/).map(line => line.trim()).filter(Boolean),
       include_spam: checked("include_spam"),
       include_trash: checked("include_trash"),
+      proton_bridge_layout: checked("proton_bridge_layout"),
       gmail_important_as_folder: checked("gmail_important_as_folder"),
       archive_target: value("archive_target") || "@archive"
     };

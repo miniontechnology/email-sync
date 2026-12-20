@@ -106,6 +106,7 @@ def test_options_default_state_sync_enabled_and_stale_removal_disabled():
     options = Options.from_dict({})
 
     assert options.proton_bridge_layout is False
+    assert Options.from_dict({"proton_bridge_layout": True}).proton_bridge_layout is True
     assert options.graph_contact_photos is True
     assert options.graph_event_attachments is True
     assert options.sync_flags_labels is True
@@ -2277,6 +2278,43 @@ def test_api_folders_returns_rows_and_destination_names(tmp_path, monkeypatch):
     assert body["rows"][1]["dest"] == "Projects"
     assert body["dest_folders"] == ["INBOX", "Work/Projects"]
     assert body["dest_detail"] == ""
+
+
+def test_api_folders_applies_proton_bridge_layout_option(tmp_path, monkeypatch):
+    class FakeSource:
+        def __init__(self, _endpoint, options):
+            assert options.proton_bridge_layout is True
+
+        def connect(self):
+            return self
+
+        def folders(self):
+            return [
+                Folder("All Mail"),
+                Folder("Starred"),
+                Folder("Labels/Travel"),
+            ]
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("emailsync.web.app.make_source", FakeSource)
+    settings, store, manager = make_manager(tmp_path)
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        response = client.post(
+            "/api/folders",
+            json={
+                "source": {"type": "imap", "host": "source.example", "username": "alice"},
+                "dest": None,
+                "options": {"proton_bridge_layout": True},
+            },
+        )
+
+    body = response.json()
+    assert response.status_code == 200
+    assert {row["name"] for row in body["rows"]} == {"Labels/Travel"}
+    assert body["rows"][0]["default_target"] == "Travel"
 
 
 def test_api_folders_omits_unselectable_imap_destination_folders(tmp_path, monkeypatch):
