@@ -1,5 +1,61 @@
 document.addEventListener("DOMContentLoaded", () => {
   const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content || "";
+  const providerPresets = JSON.parse(document.querySelector("#provider-presets")?.textContent || "{}");
+  const presetsForType = type => providerPresets[type === "gmail" ? "imap" : type] || [];
+  const refreshProviderPreset = (picker, type) => {
+    if (!picker) return 0;
+    const previous = picker.dataset.presetType === type ? picker.value : "";
+    const presets = presetsForType(type);
+    picker.dataset.presetType = type;
+    picker.replaceChildren();
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = "Fill in settings for…";
+    picker.append(placeholder);
+    let groupName = null;
+    let group = null;
+    for (const preset of presets) {
+      if (preset.group !== groupName) {
+        groupName = preset.group;
+        group = document.createElement("optgroup");
+        group.label = groupName;
+        picker.append(group);
+      }
+      const option = document.createElement("option");
+      option.value = preset.id;
+      option.textContent = preset.label;
+      group.append(option);
+    }
+    const field = picker.closest("[data-provider-preset-field]");
+    picker.hidden = !presets.length;
+    if (field) field.hidden = !presets.length;
+    picker.value = presets.some(preset => preset.id === previous) ? previous : "";
+    const hint = field?.querySelector("[data-provider-preset-hint]");
+    const selected = presets.find(preset => preset.id === picker.value);
+    if (hint) {
+      hint.textContent = selected?.hint || "";
+      hint.hidden = !selected?.hint;
+    }
+    return presets.length;
+  };
+  const applyProviderPreset = (picker, form, prefix = "") => {
+    const accountType = form.querySelector('[name="type"]');
+    const endpointType = form.querySelector(`[name="${prefix}_type"]`);
+    const type = accountType ? accountType.value : endpointType?.value;
+    const preset = presetsForType(type).find(item => item.id === picker.value);
+    if (!preset) return;
+    for (const [suffix, value] of Object.entries(preset.fields)) {
+      const name = prefix ? `${prefix}_${suffix}` : suffix;
+      const field = form.querySelector(`[name="${name}"]`);
+      if (!field) continue;
+      if (field.type === "checkbox") field.checked = Boolean(value);
+      else field.value = value;
+    }
+    for (const [name, value] of Object.entries(preset.options || {})) {
+      const field = form.querySelector(`[name="${name}"]`);
+      if (field?.type === "checkbox") field.checked = Boolean(value);
+    }
+  };
   const refresh = async (element) => {
     try {
       const response = await fetch(element.dataset.pollUrl, {headers: {"X-Requested-With": "fetch"}});
@@ -37,8 +93,10 @@ document.addEventListener("DOMContentLoaded", () => {
     const certificateAction = form.querySelector('[name="app_certificate_action"]');
     const authMethodSelect = form.querySelector('[name="auth_method"]');
     const adminSelect = form.querySelector('[name="admin_mode"]');
+    const providerPreset = form.querySelector("[data-provider-preset]");
     const updateAccountForm = () => {
       const type = accountType.value;
+      refreshProviderPreset(providerPreset, type);
       const isWorkspace = type === "google_workspace";
       const isMicrosoftApp = type === "microsoft_app";
       const isGoogle = type === "google";
@@ -149,6 +207,11 @@ document.addEventListener("DOMContentLoaded", () => {
     adminSelect?.addEventListener("change", updateAccountForm);
     appCredential?.addEventListener("change", updateAccountForm);
     certificateAction?.addEventListener("change", updateAccountForm);
+    providerPreset?.addEventListener("change", () => {
+      applyProviderPreset(providerPreset, form);
+      updateAccountForm();
+      updateSyncInterval();
+    });
     updateAccountForm();
   }
 
@@ -249,6 +312,8 @@ document.addEventListener("DOMContentLoaded", () => {
     if (twoWayHint) twoWayHint.hidden = twoWayUnavailable;
     const dedupScope = document.querySelector("[data-mail-dedup-scope]");
     if (dedupScope) dedupScope.hidden = mailSource === "none";
+    const protonBridgeLayout = document.querySelector("[data-proton-bridge-layout]");
+    if (protonBridgeLayout) protonBridgeLayout.hidden = mailSource !== "imap";
   };
   const updateEndpoint = (prefix) => {
     const select = document.querySelector(`select[name="${prefix}_type"]`);
@@ -348,22 +413,14 @@ document.addEventListener("DOMContentLoaded", () => {
     if (mboxFields) mboxFields.hidden = type !== "mbox";
     const insecureTls = fields.querySelector(`[name="${prefix}_insecure_tls"]`)?.closest(".check-field");
     if (insecureTls) insecureTls.hidden = ["none", "file", "mbox", "graph"].includes(type);
-    const testButton = fields.closest(".endpoint-card")?.querySelector(".test-endpoint");
     const endpointCard = fields.closest(".endpoint-card");
+    const testButton = endpointCard?.querySelector(".test-endpoint");
     const presetRow = endpointCard?.querySelector("[data-preset-row]");
-    const presetButtons = endpointCard?.querySelectorAll("[data-preset]") || [];
-    for (const button of presetButtons) {
-      const preset = button.dataset.preset;
-      button.hidden = preset === "gmail"
-        ? prefix !== "mail_source" || type !== "gmail"
-        : preset === "jmap"
-          ? prefix !== "mail_dest" || type !== "jmap"
-          : !["carddav", "caldav"].includes(type);
-    }
+    const presetPicker = endpointCard?.querySelector("[data-provider-preset]");
+    const presetCount = refreshProviderPreset(presetPicker, type);
     if (testButton) testButton.hidden = ["none", "mbox"].includes(type);
     if (presetRow) {
-      presetRow.hidden = ["none", "mbox"].includes(type)
-        || (!presetButtons.length && testButton?.hidden);
+      presetRow.hidden = !presetCount && (!testButton || testButton.hidden);
     }
     const testResult = endpointCard?.querySelector("[data-endpoint-test-result]");
     if (testResult) testResult.hidden = ["none", "mbox"].includes(type);
@@ -456,25 +513,10 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   updateSyncInterval();
 
-  document.querySelectorAll("[data-preset]").forEach(button => {
-    button.addEventListener("click", () => {
-      const prefix = button.dataset.target;
-      const preset = button.dataset.preset;
-      const set = (name, value) => {
-        const field = document.querySelector(`[name="${prefix}_${name}"]`);
-        if (field) field.value = value;
-      };
-      if (preset === "gmail") {
-        set("type", "gmail"); set("host", "imap.gmail.com"); set("port", "993"); set("security", "ssl");
-      } else if (preset === "jmap") {
-        set("type", "jmap"); set("url", "https://mail.example.com");
-      } else {
-        const type = prefix.startsWith("contacts") ? "carddav" : "caldav";
-        set("type", type);
-        set("url", type === "carddav"
-          ? "https://dav.example.com/dav/card/"
-          : "https://dav.example.com/dav/cal/");
-      }
+  document.querySelectorAll("[data-provider-preset][data-target]:not([data-target='account'])").forEach(picker => {
+    picker.addEventListener("change", () => {
+      const prefix = picker.dataset.target;
+      applyProviderPreset(picker, picker.closest("form"), prefix);
       updateEndpoint(prefix);
       updateSyncInterval();
     });

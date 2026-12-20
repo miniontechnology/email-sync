@@ -17,9 +17,18 @@ listed in the cell and requires a recurring interval for mail.
 | Generic IMAP, JMAP, CardDAV, CalDAV, and ManageSieve servers | IMAP source/destination; JMAP destination. One-way by default. Two-way: IMAP or Gmail source → IMAP or JMAP destination. | CardDAV source/destination; JMAP destination. One-way by default. Two-way only CardDAV ↔ CardDAV. | CalDAV source/destination; JMAP destination. One-way by default. Two-way only CalDAV ↔ CalDAV. | ManageSieve and JMAP source/destination; one-way. |
 | Google OAuth | Gmail IMAP source; no Gmail mail destination. One-way. | CardDAV source/destination; two-way only CardDAV ↔ CardDAV. | CalDAV source/destination; two-way only CalDAV ↔ CalDAV. | Gmail API source/destination; one-way. |
 | Google Workspace domain-wide delegation | Gmail IMAP source; no Gmail mail destination. One-way. | CardDAV source/destination; two-way only CardDAV ↔ CardDAV. | CalDAV source/destination; two-way only CalDAV ↔ CalDAV. | Gmail API source/destination; one-way. |
-| Microsoft 365 / Outlook (delegated OAuth or app-only) | IMAP source/destination; one-way by default. Two-way only with an IMAP source and an IMAP or JMAP destination. | Microsoft Graph source/destination; one-way. | Microsoft Graph source/destination; one-way. | Microsoft Graph source/destination; one-way. |
+| Microsoft 365 / Outlook (delegated OAuth or app-only; personal accounts via delegated OAuth) | IMAP source/destination; one-way by default. Two-way only with an IMAP source and an IMAP or JMAP destination. | Microsoft Graph source/destination; one-way. | Microsoft Graph source/destination; one-way. | Microsoft Graph source/destination; one-way. |
 | Exchange Web Services (EWS) | EWS source/destination; one-way. | EWS source/destination; one-way. | EWS source/destination; one-way. | EWS source/destination; one-way. |
+| iCloud | IMAP source/destination. | CardDAV source/destination; one-way contacts fallback uses the single existing address book. | CalDAV source/destination; calendars must exist. | Not supported. |
+| Yahoo / AOL | IMAP source/destination. | Yahoo CardDAV is unreliable; prefer a `.vcf` export. | CalDAV source/destination; AOL uses Yahoo's CalDAV service. | Not supported. |
+| Fastmail | IMAP source/destination or JMAP; app password or API token as appropriate. | CardDAV source/destination; app password. | CalDAV source/destination; app password. | Not supported. |
+| Zoho | IMAP source/destination. | CardDAV source/destination. | CalDAV source/destination. | Not supported. |
+| GMX / WEB.DE | IMAP source/destination. | CardDAV source/destination; contact groups unsupported. | CalDAV source/destination. | Not supported. |
+| Proton Mail Bridge | IMAP source/destination; Bridge layout option is one-way only. | `.vcf` export source. | `.ics` export source. | Not supported. |
+| Nextcloud, mailbox.org, Posteo, Dovecot, Cyrus | Generic IMAP endpoints. | Generic CardDAV endpoints. | Generic CalDAV endpoints. | Depends on the server protocols configured. |
 | Google Takeout files | Mbox source; IMAP or JMAP destination; one-way. | vCard file source; one-way. | iCalendar file source; one-way. | Not supported. |
+
+Google CardDAV and CalDAV have not been tested. See [Provider setup](docs/PROVIDERS.md) for details.
 
 Google Workspace domain-wide delegation and Microsoft app-only access are administrative access modes.
 Two-way mail is limited to IMAP or Gmail sources with IMAP or JMAP destinations; two-way contacts

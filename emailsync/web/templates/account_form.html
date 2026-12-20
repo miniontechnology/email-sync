@@ -18,7 +18,14 @@
         <option value="{{ value }}" {% if account_type == value %}selected{% endif %}>{{ label }}</option>
         {% endfor %}
       </select></label>
-      <label class="field" {% if account_type not in ('microsoft', 'microsoft_app') %}hidden{% endif %}><span>Tenant ID or domain (Microsoft only)</span><input name="tenant" value="{{ config.get('tenant','') }}" placeholder="common (OAuth only)"></label>
+      <label class="field full provider-preset-field" data-provider-preset-field hidden>
+        <span>Provider preset</span>
+        <select aria-label="Provider preset" data-provider-preset data-target="account">
+          <option value="">Fill in settings for…</option>
+        </select>
+        <small class="hint" data-provider-preset-hint hidden></small>
+      </label>
+      <label class="field" {% if account_type not in ('microsoft', 'microsoft_app') %}hidden{% endif %}><span>Tenant ID, domain, or OAuth tenant (Microsoft only)</span><input name="tenant" value="{{ config.get('tenant','') }}" placeholder="common, consumers, or a tenant ID/domain"></label>
       <label class="field" {% if account_type not in ('jmap', 'imap', 'carddav', 'caldav', 'ews') %}hidden{% endif %}><span>Server URL<small class="muted" data-optional-suffix {% if account_type != 'imap' %}hidden{% endif %}> (optional — for JMAP/CardDAV/CalDAV)</small></span><input name="url" value="{{ config.get('url','') }}" placeholder="{% if account_type == 'ews' %}https://mail.example.com/EWS/Exchange.asmx{% elif account_type == 'carddav' %}https://mail.example.com/dav/card/{% elif account_type == 'caldav' %}https://mail.example.com/dav/cal/{% else %}https://mail.example.com{% endif %}"></label>
       <label class="field" {% if account_type not in ('jmap', 'imap', 'carddav', 'caldav') %}hidden{% endif %}><span>Host<small class="muted" data-optional-suffix {% if account_type not in ('jmap', 'carddav', 'caldav') %}hidden{% endif %}> (optional — for IMAP/ManageSieve)</small></span><input name="host" value="{{ config.get('host','') }}" placeholder="imap.example.com"></label>
       <label class="field" {% if account_type not in ('jmap', 'imap', 'carddav', 'caldav') %}hidden{% endif %}><span>Port</span><input name="port" type="number" value="{{ config.get('port','') }}"></label>

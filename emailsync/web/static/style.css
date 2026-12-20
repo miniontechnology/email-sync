@@ -75,7 +75,9 @@ h2 { margin-bottom: 6px; font-size: 18px; letter-spacing: -.02em; }
 .endpoint-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: start; }
 .endpoint-card { min-width: 0; padding: 18px; border: 1px solid #e5ecee; border-radius: 10px; }
 .endpoint-card legend { padding: 0 7px; color: var(--ink); font-size: 13px; font-weight: 750; }
-.preset-row { display: flex; flex-wrap: wrap; gap: 13px; margin: 4px 0 14px; }
+.preset-row { display: flex; flex-wrap: wrap; align-items: center; gap: 13px; margin: 4px 0 14px; }
+.provider-preset-field { display: flex; flex: 1 1 240px; flex-direction: column; gap: 6px; min-width: 0; margin: 0; }
+.provider-preset-field small { display: block; margin-top: 5px; }
 .text-button { padding: 0; border: 0; background: none; color: var(--teal); font: inherit; font-size: 12px; font-weight: 700; cursor: pointer; }
 .text-button:hover { color: var(--teal-dark); text-decoration: underline; }
 .field { display: flex; flex-direction: column; gap: 6px; min-width: 0; margin-bottom: 13px; }

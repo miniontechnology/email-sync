@@ -86,6 +86,218 @@ PROVIDER_PRESETS = {
     },
 }
 
+
+def _imap_preset(
+    preset_id, label, group, host, hint, *, port=993, security="ssl", insecure_tls=False, options=None
+):
+    fields = {"host": host, "port": port, "security": security}
+    if insecure_tls:
+        fields["insecure_tls"] = True
+    preset = {"id": preset_id, "label": label, "group": group, "fields": fields, "hint": hint}
+    if options:
+        preset["options"] = options
+    return preset
+
+
+def _url_preset(preset_id, label, group, url, hint):
+    return {
+        "id": preset_id,
+        "label": label,
+        "group": group,
+        "fields": {"url": url},
+        "hint": hint,
+    }
+
+
+ENDPOINT_PRESETS: dict[str, list[dict]] = {
+    "imap": [
+        _imap_preset(
+            "gmail",
+            "Gmail",
+            "Google",
+            "imap.gmail.com",
+            "Use the Gmail source type or a saved Google account for labels and OAuth",
+        ),
+        _imap_preset(
+            "outlook",
+            "Outlook.com / Microsoft 365",
+            "Microsoft",
+            "outlook.office365.com",
+            "Needs a saved Microsoft account; passwords are not accepted",
+        ),
+        _imap_preset(
+            "icloud",
+            "iCloud",
+            "Apple",
+            "imap.mail.me.com",
+            "Use an app-specific password from account.apple.com",
+        ),
+        _imap_preset("yahoo", "Yahoo", "Yahoo", "imap.mail.yahoo.com", "Use an app password"),
+        _imap_preset("aol", "AOL", "AOL", "imap.aol.com", "Use an app password"),
+        _imap_preset("fastmail", "Fastmail", "Fastmail", "imap.fastmail.com", "Use an app password"),
+        _imap_preset(
+            "zoho-personal",
+            "Zoho Mail (personal)",
+            "Zoho",
+            "imap.zoho.<tld>",
+            "Turn on IMAP in Zoho Mail settings; use the server Zoho shows if it differs",
+        ),
+        _imap_preset(
+            "zoho-custom-domain",
+            "Zoho Mail (custom domain)",
+            "Zoho",
+            "imappro.zoho.<tld>",
+            "Turn on IMAP in Zoho Mail settings; use the server Zoho shows if it differs",
+        ),
+        _imap_preset(
+            "gmx-net",
+            "GMX (.net, .de, .at, .ch)",
+            "GMX",
+            "imap.gmx.net",
+            "Turn on IMAP in GMX settings",
+        ),
+        _imap_preset(
+            "gmx-com",
+            "GMX (.com, .co.uk, .fr, .es)",
+            "GMX",
+            "imap.gmx.com",
+            "Turn on IMAP in GMX settings",
+        ),
+        _imap_preset("webde", "WEB.DE", "WEB.DE", "imap.web.de", "Turn on IMAP in WEB.DE settings"),
+        _imap_preset(
+            "proton-bridge",
+            "Proton Mail Bridge",
+            "Proton",
+            "127.0.0.1",
+            "Use the Bridge password; in Docker, the container must be able to reach Bridge (see Providers guide)",
+            port=1143,
+            security="starttls",
+            insecure_tls=True,
+            options={"proton_bridge_layout": True},
+        ),
+    ],
+    "jmap": [
+        _url_preset(
+            "stalwart",
+            "Stalwart",
+            "Stalwart",
+            "https://mail.example.com",
+            "Replace the host with your server",
+        ),
+        _url_preset(
+            "fastmail",
+            "Fastmail",
+            "Fastmail",
+            "https://api.fastmail.com",
+            "Put an API token in Access token",
+        ),
+    ],
+    "carddav": [
+        _url_preset(
+            "stalwart",
+            "Stalwart",
+            "Stalwart",
+            "https://dav.example.com/dav/card/",
+            "Replace the host with your server",
+        ),
+        _url_preset(
+            "icloud",
+            "iCloud",
+            "Apple",
+            "https://contacts.icloud.com/",
+            "Use an app-specific password",
+        ),
+        _url_preset(
+            "fastmail",
+            "Fastmail",
+            "Fastmail",
+            "https://carddav.fastmail.com/",
+            "Use an app password",
+        ),
+        _url_preset(
+            "yahoo",
+            "Yahoo",
+            "Yahoo",
+            "https://carddav.address.yahoo.com/",
+            "Yahoo contacts sync is unreliable",
+        ),
+        _url_preset(
+            "zoho",
+            "Zoho",
+            "Zoho",
+            "https://contacts.zoho.<tld>/",
+            "Replace <tld> with your Zoho data centre",
+        ),
+        _url_preset(
+            "gmx-net",
+            "GMX (.net)",
+            "GMX",
+            "https://carddav.gmx.net/",
+            "Use the host for your GMX account domain",
+        ),
+        _url_preset(
+            "gmx-com",
+            "GMX (.com)",
+            "GMX",
+            "https://carddav.gmx.com/",
+            "Use the host for your GMX account domain",
+        ),
+        _url_preset("webde", "WEB.DE", "WEB.DE", "https://carddav.web.de/", "Use your WEB.DE credentials"),
+    ],
+    "caldav": [
+        _url_preset(
+            "stalwart",
+            "Stalwart",
+            "Stalwart",
+            "https://dav.example.com/dav/cal/",
+            "Replace the host with your server",
+        ),
+        _url_preset(
+            "icloud",
+            "iCloud",
+            "Apple",
+            "https://caldav.icloud.com/",
+            "Use an app-specific password",
+        ),
+        _url_preset(
+            "fastmail",
+            "Fastmail",
+            "Fastmail",
+            "https://caldav.fastmail.com/",
+            "Use an app password",
+        ),
+        _url_preset(
+            "yahoo-aol",
+            "Yahoo / AOL",
+            "Yahoo / AOL",
+            "https://caldav.calendar.yahoo.com/",
+            "AOL uses Yahoo's CalDAV service",
+        ),
+        _url_preset(
+            "zoho",
+            "Zoho",
+            "Zoho",
+            "https://calendar.zoho.<tld>/",
+            "Replace <tld> with your Zoho data centre",
+        ),
+        _url_preset(
+            "gmx-net",
+            "GMX (.net)",
+            "GMX",
+            "https://caldav.gmx.net/",
+            "Use the host for your GMX account domain",
+        ),
+        _url_preset(
+            "gmx-com",
+            "GMX (.com)",
+            "GMX",
+            "https://caldav.gmx.com/",
+            "Use the host for your GMX account domain",
+        ),
+        _url_preset("webde", "WEB.DE", "WEB.DE", "https://caldav.web.de/", "Use your WEB.DE credentials"),
+    ],
+}
+
 GOOGLE_WORKSPACE_ENDPOINTS = {
     endpoint_type: dict(endpoint)
     for endpoint_type, endpoint in PROVIDER_PRESETS["google"]["endpoints"].items()

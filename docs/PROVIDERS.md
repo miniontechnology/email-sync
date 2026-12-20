@@ -15,6 +15,8 @@ vCard 3.0, Email Sync converts vCard 4.0 contacts to vCard 3.0 before writing th
 
 ## Google OAuth
 
+Not tested against a real account.
+
 1. In Google Cloud Console, create a project and enable the **CalDAV API** and **Google Contacts
    CardDAV API**.
 2. Configure the OAuth consent screen as **External**. Add your account as a test user and configure
@@ -54,6 +56,8 @@ vCard 3.0, Email Sync converts vCard 4.0 contacts to vCard 3.0 before writing th
 
 ## Google Workspace service account (domain-wide delegation)
 
+Not tested against a real account.
+
 1. In Google Cloud Console, create a service account and enable domain-wide delegation.
 2. Create a JSON key for the service account and keep the downloaded file private.
 3. In Google Admin console, open **Security → Access and data control → API controls → Manage
@@ -88,9 +92,13 @@ vCard 3.0, Email Sync converts vCard 4.0 contacts to vCard 3.0 before writing th
 
 ## Microsoft 365 / Outlook delegated OAuth
 
+Not tested against a real account.
+
 1. In Microsoft Entra, create an app registration. For accounts in one organization, choose
    **Accounts in this organizational directory only** and enter the tenant ID or verified domain
-   in Email Sync. For broader sign-in, choose the organization and personal-account option.
+   in Email Sync. For Outlook.com personal accounts, choose **Accounts in any organizational
+   directory and personal Microsoft accounts**, or **Personal Microsoft accounts** only. Use
+   `common` or `consumers` in the account form's **Tenant ID, domain, or OAuth tenant** field.
 2. Under **Authentication → Add a platform → Mobile and desktop applications**, add the loopback
    redirect URI `http://127.0.0.1/oauth/callback`. Microsoft ignores the port for loopback
    redirect URIs, so this URI matches any local port. Email Sync's callback defaults to
@@ -158,6 +166,8 @@ Existing accounts may need to sign in again to grant new consent.
 
 ## Microsoft 365 app-only access
 
+Not tested against a real account.
+
 1. Register a **single-tenant** app in Microsoft Entra and copy its client ID and tenant ID or
    verified domain. The `common`, `organizations`, and `consumers` tenant values are not accepted.
 2. Add **IMAP.AccessAsApp** as an application permission under **Office 365 Exchange Online** for
@@ -208,6 +218,8 @@ Existing accounts may need to sign in again to grant new consent.
   downloaded credentials private.
 
 ## Exchange Web Services (EWS)
+
+Not tested against a real account.
 
 1. Confirm that EWS is enabled on the on-premises Exchange server or Stalwart Exchange mode.
 2. In Email Sync, add an **Exchange Web Services** account. Enter the full service URL, including
@@ -264,6 +276,8 @@ Existing accounts may need to sign in again to grant new consent.
 
 ## Stalwart
 
+Not tested against a real account.
+
 1. Create a Stalwart mailbox account and, if using admin access, grant the administrator the
    `impersonate` permission.
 2. For mail, enable IMAP or JMAP in Stalwart and note the corresponding host or base URL. For
@@ -308,6 +322,8 @@ Existing accounts may need to sign in again to grant new consent.
 
 ## Dovecot and Cyrus administrator modes
 
+Not tested against a real account.
+
 1. Configure the IMAP server for one of these administrator login modes and grant the admin account
    the server-side permissions required to act as other users.
 2. In Email Sync, save the administrator's own IMAP host, port, security, username, and password.
@@ -331,6 +347,122 @@ Existing accounts may need to sign in again to grant new consent.
 - SASL authorization identity depends on server configuration; Dovecot or Cyrus must permit the
   authorization identity for that user.
 - Google and Microsoft OAuth accounts do not support these server-admin login modes.
+
+## iCloud
+
+Not tested against a real account.
+
+Create an app-specific password at [account.apple.com](https://account.apple.com/). Use the **iCloud**
+entry in the **IMAP**, **CardDAV**, or **CalDAV** provider picker. For IMAP, the username may be the
+address name rather than the full email address.
+
+iCloud will not let Email Sync create address books or calendars. Contacts can use the single
+existing destination address book; calendars must already exist on the destination.
+
+## Yahoo
+
+Not tested against a real account.
+
+Create an app password, then choose the **Yahoo** entry in the **IMAP** or **CardDAV** picker. For
+calendar migrations, choose **Yahoo / AOL** in the **CalDAV** picker. Yahoo contacts sync is
+unreliable, so a `.vcf` export is preferred when practical.
+
+## AOL
+
+Not tested against a real account.
+
+Create an app password and choose **AOL** in the **IMAP** picker. AOL uses Yahoo's CalDAV service;
+choose **Yahoo / AOL** in the **CalDAV** picker. For contacts, prefer a `.vcf` export because Yahoo
+CardDAV sync is unreliable.
+
+## Fastmail
+
+Not tested against a real account.
+
+For JMAP mail, create an API token under **Settings → Privacy & Security → Manage API tokens**, then
+choose **Fastmail** in the **JMAP** picker and enter the token in **Access token**. For IMAP, use an
+app password and choose **Fastmail** in the **IMAP** picker. Contacts and calendars use CardDAV and
+CalDAV with an app password; choose **Fastmail** in the corresponding picker.
+
+Fastmail Basic plans do not include IMAP or DAV access.
+
+## Zoho
+
+Not tested against a real account.
+
+Choose the data centre for the account (`zoho.com`, `zoho.eu`, `zoho.in`, or `zoho.com.au`). Enable
+IMAP in Zoho Mail settings. The **Zoho Mail (personal)** picker entry uses `imap.zoho.<tld>`; the
+**Zoho Mail (custom domain)** entry uses `imappro.zoho.<tld>`. Replace `<tld>` with the account's
+data-centre suffix, and use the server Zoho displays if it differs. With two-factor authentication,
+use an app password.
+
+For contacts and calendars, choose **Zoho** in the CardDAV or CalDAV picker and replace `<tld>` in
+the URL with the data-centre suffix.
+
+## GMX
+
+Not tested against a real account.
+
+Enable IMAP in GMX settings. Choose **GMX (.net, .de, .at, .ch)** for IMAP addresses in those
+domains, or **GMX (.com, .co.uk, .fr, .es)** for those domains. The corresponding CardDAV and CalDAV
+picker entries are **GMX (.net)** and **GMX (.com)**. Contact groups are not supported.
+
+## WEB.DE
+
+Not tested against a real account.
+
+Enable IMAP in WEB.DE settings. Choose **WEB.DE** in the IMAP, CardDAV, or CalDAV picker. Contact
+groups are not supported.
+
+## Proton Mail Bridge
+
+Not tested against a real account.
+
+Proton Mail Bridge requires a paid plan. Run Bridge and choose **Proton Mail Bridge** in the IMAP
+picker; it fills in `127.0.0.1:1143`, STARTTLS, and the self-signed-certificate option. Use the Bridge
+password, not the Proton account password. Enable **Proton Mail Bridge source: skip All Mail and
+Starred, and copy Folders/X and Labels/X as X** for one-way mail migration.
+
+In Docker, run Email Sync with `network_mode: host`, or run Bridge in a container on the same network
+and point the preset host at that container. Contacts and calendars are available only through
+`.vcf` and `.ics` exports.
+
+## Nextcloud
+
+Not tested against a real account.
+
+Use the IMAP, CardDAV, or CalDAV server URLs and credentials shown by the Nextcloud installation.
+Choose the corresponding generic connection type; no provider preset is needed.
+
+## mailbox.org
+
+Not tested against a real account.
+
+Use the IMAP, CardDAV, or CalDAV server settings and credentials shown in the mailbox.org account.
+Choose the corresponding generic connection type; no provider preset is needed.
+
+## Posteo
+
+Not tested against a real account.
+
+Use the IMAP, CardDAV, or CalDAV server settings shown by Posteo and choose the corresponding generic
+connection type. No provider preset is needed.
+
+## Dovecot
+
+Not tested against a real account.
+
+Use the server's IMAP, CardDAV, or CalDAV connection details with the generic endpoint types; no
+provider preset is needed. For master-user or SASL authorization-identity setup, see
+[Dovecot and Cyrus administrator modes](#dovecot-and-cyrus-administrator-modes).
+
+## Cyrus
+
+Not tested against a real account.
+
+Use the server's IMAP, CardDAV, or CalDAV connection details with the generic endpoint types; no
+provider preset is needed. For SASL authorization-identity setup, see
+[Dovecot and Cyrus administrator modes](#dovecot-and-cyrus-administrator-modes).
 
 ## Google Takeout
 

@@ -116,6 +116,7 @@ class Options:
     dedup_scope: str = "folder"  # folder | account
     include_spam: bool = False
     include_trash: bool = False
+    proton_bridge_layout: bool = False
     skip_deleted: bool = True  # skip messages flagged \Deleted on the source
     archive_target: str = "@archive"  # Gmail messages without a user label
     gmail_important_as_folder: bool = False
@@ -256,6 +257,8 @@ class JobConfig:
                 "Configure a source and a destination for at least one of mail, contacts, calendars "
                 "or account settings."
             )
+        if self.options.two_way and self.options.proton_bridge_layout:
+            errors.append("The Proton Bridge folder layout is supported for one-way mail only.")
         if self.options.two_way:
             mail = self.endpoints["mail"]
             if self.options.sync_interval_minutes <= 0:
