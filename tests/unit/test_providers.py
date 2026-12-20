@@ -9,6 +9,18 @@ def test_endpoint_preset_ids_are_unique_with_required_data():
         assert all(isinstance(preset.get("fields"), dict) for preset in presets)
 
 
+def test_all_endpoint_presets_set_insecure_tls_explicitly():
+    insecure_presets = []
+    for endpoint_type, presets in ENDPOINT_PRESETS.items():
+        for preset in presets:
+            insecure_tls = preset["fields"]["insecure_tls"]
+            assert isinstance(insecure_tls, bool)
+            if insecure_tls:
+                insecure_presets.append((endpoint_type, preset["id"]))
+
+    assert insecure_presets == [("imap", "proton-bridge")]
+
+
 def test_imap_presets_have_required_fields_and_verified_hosts():
     for preset in ENDPOINT_PRESETS["imap"]:
         assert {"host", "port", "security"} <= preset["fields"].keys()

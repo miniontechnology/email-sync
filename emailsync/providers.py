@@ -90,9 +90,7 @@ PROVIDER_PRESETS = {
 def _imap_preset(
     preset_id, label, group, host, hint, *, port=993, security="ssl", insecure_tls=False, options=None
 ):
-    fields = {"host": host, "port": port, "security": security}
-    if insecure_tls:
-        fields["insecure_tls"] = True
+    fields = {"host": host, "port": port, "security": security, "insecure_tls": insecure_tls}
     preset = {"id": preset_id, "label": label, "group": group, "fields": fields, "hint": hint}
     if options:
         preset["options"] = options
@@ -104,7 +102,7 @@ def _url_preset(preset_id, label, group, url, hint):
         "id": preset_id,
         "label": label,
         "group": group,
-        "fields": {"url": url},
+        "fields": {"url": url, "insecure_tls": False},
         "hint": hint,
     }
 
