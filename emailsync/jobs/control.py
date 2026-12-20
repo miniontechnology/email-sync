@@ -20,7 +20,7 @@ class RunControl:
         self._shared = _shared if _shared is not None else _SharedRunState()
         self._throttle_lock = threading.Lock()
         self._daily_limit_lock = threading.Lock()
-        self._daily_limit_since: float | None = None
+        self._daily_limit_since: dict[object, float] = {}
         self._throttled_until = 0.0
         self._throttle_reason: str | None = None
         self._throttle_generation = 0
@@ -61,16 +61,17 @@ class RunControl:
                 self._shared.error = error
         self._abort.set()
 
-    def note_daily_limit(self) -> float:
+    def note_daily_limit(self, key: object | None = None) -> float:
+        """Return elapsed seconds since this key's daily-limit window began."""
         with self._daily_limit_lock:
             now = time.monotonic()
-            if self._daily_limit_since is None:
-                self._daily_limit_since = now
-            return now - self._daily_limit_since
+            since = self._daily_limit_since.setdefault(key, now)
+            return now - since
 
-    def clear_daily_limit(self) -> None:
+    def clear_daily_limit(self, key: object | None = None) -> None:
+        """Reset this key's daily-limit window."""
         with self._daily_limit_lock:
-            self._daily_limit_since = None
+            self._daily_limit_since.pop(key, None)
 
     def throttle(self, seconds: float, reason: str | None = None) -> float:
         with self._throttle_lock:

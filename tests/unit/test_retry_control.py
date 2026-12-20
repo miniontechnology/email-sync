@@ -262,6 +262,8 @@ def test_daily_limit_window_resets_after_success(monkeypatch):
     monkeypatch.setattr("emailsync.jobs.retry.random.uniform", lambda low, _high: low)
     control = NoWaitRunControl()
 
+    connection = object()
+
     def daily_once_then_succeed():
         attempts = 0
 
@@ -272,12 +274,55 @@ def test_daily_limit_window_resets_after_success(monkeypatch):
                 raise DailyLimitError("daily limit")
             return "ok"
 
-        return retry_call(operation, control)
+        return retry_call(operation, control, connection=connection)
 
     assert daily_once_then_succeed() == "ok"
     now[0] += DAILY_LIMIT_MAX_SECONDS + 1
     assert daily_once_then_succeed() == "ok"
     assert control.throttles == [DAILY_LIMIT_WAIT_SECONDS] * 2
+
+
+def test_daily_limit_window_is_not_cleared_by_success_on_another_connection(monkeypatch):
+    class NoWaitRunControl(RunControl):
+        def __init__(self):
+            super().__init__()
+            self.throttles = []
+
+        def wait_throttle(self, _on_wait=None):
+            return self.stopped or self.aborted
+
+        def throttle(self, seconds, reason=None):
+            self.throttles.append(seconds)
+            return super().throttle(seconds, reason)
+
+    now = [100.0]
+    monkeypatch.setattr("emailsync.jobs.control.time.monotonic", lambda: now[0])
+    monkeypatch.setattr("emailsync.jobs.retry.random.uniform", lambda low, _high: low)
+    control = NoWaitRunControl()
+    limited_connection = object()
+    other_connection = object()
+    calls = 0
+
+    def daily_then_fail():
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise DailyLimitError("daily limit")
+        raise PermanentError("stop after one wait")
+
+    with pytest.raises(PermanentError):
+        retry_call(daily_then_fail, control, connection=limited_connection)
+
+    assert retry_call(lambda: "ok", control, connection=other_connection) == "ok"
+    now[0] += DAILY_LIMIT_MAX_SECONDS + 1
+
+    def limited_again():
+        raise DailyLimitError("daily limit")
+
+    with pytest.raises(DailyLimitError):
+        retry_call(limited_again, control, connection=limited_connection)
+
+    assert control.throttles == [DAILY_LIMIT_WAIT_SECONDS]
 
 
 def test_daily_limit_windows_are_independent_across_child_controls(monkeypatch):

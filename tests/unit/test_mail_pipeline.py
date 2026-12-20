@@ -175,7 +175,7 @@ def test_daily_limit_failure_is_retried_on_a_later_run(tmp_path, monkeypatch):
     state = FakeMailState({"INBOX": [FakeMail("mid:daily", b"message", ["INBOX"])]})
     state.append_errors = [DailyLimitError("daily limit reached")]
     control = ImmediateThrottleControl()
-    monkeypatch.setattr(control, "note_daily_limit", lambda: DAILY_LIMIT_MAX_SECONDS + 1)
+    monkeypatch.setattr(control, "note_daily_limit", lambda _key=None: DAILY_LIMIT_MAX_SECONDS + 1)
 
     first_run = run_migration(store, job_id, state, Options(verify=False, workers=1), control=control)
 

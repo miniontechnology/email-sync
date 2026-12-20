@@ -56,6 +56,7 @@ def retry_call(
     no_hint_throttles = 0
     fallback_daily_waits = 0
     reconnect_pending = False
+    key = id(connection) if connection is not None else None
     while not control.stopped and not control.aborted:
         if control.wait_throttle(on_wait):
             raise RunStopped("Run stopped before the operation completed")
@@ -81,7 +82,7 @@ def retry_call(
             if isinstance(error, DailyLimitError):
                 note_daily_limit = getattr(control, "note_daily_limit", None)
                 if note_daily_limit is not None:
-                    if note_daily_limit() > DAILY_LIMIT_MAX_SECONDS:
+                    if note_daily_limit(key) > DAILY_LIMIT_MAX_SECONDS:
                         raise error from exc
                 else:
                     fallback_daily_waits += 1
@@ -128,6 +129,6 @@ def retry_call(
         else:
             clear_daily_limit = getattr(control, "clear_daily_limit", None)
             if clear_daily_limit is not None:
-                clear_daily_limit()
+                clear_daily_limit(key)
             return result
     raise RunStopped("Run stopped before the operation completed")
