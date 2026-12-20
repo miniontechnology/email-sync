@@ -3,7 +3,7 @@ import re
 import httpx
 import pytest
 
-from emailsync.errors import AuthError, PermanentError, ThrottledError, TransientError
+from emailsync.errors import AuthError, DailyLimitError, PermanentError, ThrottledError, TransientError
 from emailsync.options import Endpoint
 from emailsync.settings.gmail import GmailSettingsClient
 
@@ -162,6 +162,33 @@ def test_gmail_settings_client_reports_google_error_message():
             client.create_filter({}, {})
     finally:
         client.close()
+
+
+@pytest.mark.parametrize(
+    ("reason", "error_type"),
+    [
+        ("dailyLimitExceeded", DailyLimitError),
+        ("quotaExceeded", DailyLimitError),
+        ("rateLimitExceeded", ThrottledError),
+        ("userRateLimitExceeded", ThrottledError),
+    ],
+)
+def test_gmail_settings_client_classifies_google_403_limits(reason, error_type):
+    def handler(_request):
+        return httpx.Response(
+            403,
+            headers={"Retry-After": "3600"},
+            json={"error": {"message": "quota reached", "errors": [{"reason": reason}]}},
+        )
+
+    client = GmailSettingsClient(_endpoint(), transport=httpx.MockTransport(handler))
+    try:
+        with pytest.raises(error_type) as caught:
+            client.filters()
+    finally:
+        client.close()
+
+    assert caught.value.retry_after == 3600
 
 
 @pytest.mark.parametrize(("status", "retry_after"), [(429, 17), (503, 23)])

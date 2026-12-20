@@ -6,6 +6,7 @@ import httpx
 
 from emailsync.errors import (
     AuthError,
+    DailyLimitError,
     PermanentError,
     ThrottledError,
     TransientError,
@@ -116,7 +117,14 @@ class GmailSettingsClient:
         message = _response_message(response, payload)
         if status == 401:
             raise AuthError("Gmail rejected the sign-in; sign in again on the account page.")
-        if status == 403 and _error_reasons(payload) & {
+        error_reasons = _error_reasons(payload)
+        retry_after = retry_after_seconds(response.headers.get("Retry-After"))
+        api_error = f"Gmail API returned HTTP {status}: {message}"
+        if error_reasons & {"dailyLimitExceeded", "quotaExceeded"}:
+            raise DailyLimitError(api_error, retry_after)
+        if error_reasons & {"rateLimitExceeded", "userRateLimitExceeded"}:
+            raise ThrottledError(api_error, retry_after)
+        if status == 403 and error_reasons & {
             "insufficientPermissions",
             "ACCESS_TOKEN_SCOPE_INSUFFICIENT",
         }:
@@ -126,22 +134,15 @@ class GmailSettingsClient:
                 "Sign in again on the account page to grant Gmail settings access (gmail.settings.basic)."
             )
         if status == 429:
-            raise ThrottledError(
-                f"Gmail API returned HTTP {status}: {message}",
-                retry_after_seconds(response.headers.get("Retry-After")),
-            )
+            raise ThrottledError(api_error, retry_after)
         if status >= 500:
-            retry_after = retry_after_seconds(response.headers.get("Retry-After"))
             if retry_after is not None:
-                raise ThrottledError(
-                    f"Gmail API returned HTTP {status}: {message}",
-                    retry_after,
-                )
-            raise TransientError(f"Gmail API returned HTTP {status}: {message}")
+                raise ThrottledError(api_error, retry_after)
+            raise TransientError(api_error)
         if status == 409:
-            raise GmailConflictError(f"Gmail API returned HTTP 409: {message}")
+            raise GmailConflictError(api_error)
         if status >= 400:
-            raise PermanentError(f"Gmail API returned HTTP {status}: {message}")
+            raise PermanentError(api_error)
         if status == 204 or not response.content:
             return {}
         if not isinstance(payload, dict):
