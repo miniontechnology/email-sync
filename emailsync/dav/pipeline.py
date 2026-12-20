@@ -17,9 +17,15 @@ from emailsync.dav.graph_source import GraphSource
 from emailsync.dav.jmap_dest import JmapDavDestination
 from emailsync.dav.source import DavSource, hash_for_uid
 from emailsync.dav.twoway import DavTwoWayReconciler
-from emailsync.dav.vobjects import content_hash, server_scheduled_properties, suppress_scheduling
+from emailsync.dav.vobjects import (
+    content_hash,
+    server_scheduled_properties,
+    suppress_scheduling,
+    vcard4_to_vcard3,
+)
 from emailsync.errors import (
     AuthError,
+    CollectionCreateRefused,
     FatalError,
     ReauthRequired,
     RunStopped,
@@ -132,6 +138,13 @@ class DavDestination:
     def put(self, collection, filename, data):
         if self.kind == "calendars":
             data = suppress_scheduling(data)
+        elif (
+            self.kind == "contacts"
+            and isinstance(collection, dict)
+            and "vcard_versions" in collection
+            and "4.0" not in collection["vcard_versions"]
+        ):
+            data = vcard4_to_vcard3(data)
         return self.client.put(collection, filename, data)
 
     def update(self, collection, ref, etag, data):
@@ -139,6 +152,13 @@ class DavDestination:
             current = self.client.get(ref)
             keep = server_scheduled_properties(current[1]) if current else frozenset()
             data = suppress_scheduling(data, keep)
+        elif (
+            self.kind == "contacts"
+            and isinstance(collection, dict)
+            and "vcard_versions" in collection
+            and "4.0" not in collection["vcard_versions"]
+        ):
+            data = vcard4_to_vcard3(data)
         return self.client.update(ref, data, etag)
 
     def delete(self, ref, etag):
@@ -249,6 +269,8 @@ class DavMigration:
         self._two_way_pair_keys = set()
         self._two_way_ambiguous_keys = set()
         self._two_way_pair_lock = threading.Lock()
+        self._collection_fallbacks = {}
+        self._collection_fallback_warnings = set()
 
     def _retry(self, operation, connection=None):
         return retry_call(
@@ -411,12 +433,34 @@ class DavMigration:
             ),
             None,
         )
-        if target is None and not self.options.dry_run:
-            target = self._retry(lambda: dest.create_collection(target_name), dest)
+        target_key = target_name.casefold()
+        if target is None and target_key in self._collection_fallbacks:
+            target = self._collection_fallbacks[target_key]
+            self._log_collection_fallback(scope, target_name, target)
+        elif target is None and not self.options.dry_run:
+            try:
+                target = self._retry(lambda: dest.create_collection(target_name), dest)
+            except CollectionCreateRefused:
+                if self.kind != "contacts" or self._two_way_active or len(collections) != 1:
+                    raise
+                target = collections[0]
+                self._collection_fallbacks[target_key] = target
+                self._log_collection_fallback(scope, target_name, target)
         if target:
             return target
         href = f"{dest.home}#dry-run:{target_name.casefold()}" if self.options.dry_run else dest.home
         return {"href": href, "displayname": target_name}
+
+    def _log_collection_fallback(self, scope, target_name, existing):
+        key = (scope.name, target_name.casefold())
+        if key in self._collection_fallback_warnings:
+            return
+        self._collection_fallback_warnings.add(key)
+        self.log(
+            "warning",
+            f"Destination can't create address book '{target_name}'; copying '{scope.name}' "
+            f"contacts into '{existing['displayname']}' instead",
+        )
 
     def _record_failure(self, scope, key, uid, target, error):
         wrapped_error = wrap(error)
@@ -684,7 +728,24 @@ class DavMigration:
                 self._two_way_ambiguous_keys.update(
                     f"{scope.name}|{item.uid}" for item in items if item.ambiguous or counts[item.uid] > 1
                 )
-                target = self._target_for(self.dest, scope)
+                try:
+                    target = self._target_for(self.dest, scope)
+                except CollectionCreateRefused:
+                    target_name = collection_target(self.kind, scope.name, self.options) or scope.name
+                    collection_type = "address book" if self.kind == "contacts" else "calendar"
+                    message = (
+                        f"Destination refused to create {collection_type} '{target_name}'. "
+                        f"Create it on the destination, or map '{scope.name}' to an existing one "
+                        "in the job's collection options."
+                    )
+                    error = CollectionCreateRefused(message)
+                    self.log("error", message)
+                    self.progress.status(scope.name, "failed")
+                    failed_target = {"displayname": target_name}
+                    for item in items:
+                        source_key = f"{scope.name}|{item.uid}"
+                        self._record_failure(scope.name, source_key, item.uid, failed_target, error)
+                    continue
                 indexed = next(
                     (index for index in indexed_collections if index["collection"]["href"] == target["href"]),
                     None,

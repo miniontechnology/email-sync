@@ -7,7 +7,7 @@ from emailsync import db
 from emailsync.dav.pipeline import DavMigration
 from emailsync.dav.source import DavItem, DavScope, DavSource, _decode_objects
 from emailsync.dav.twoway import DavTwoWayReconciler
-from emailsync.dav.vobjects import content_hash, suppress_scheduling
+from emailsync.dav.vobjects import content_hash, suppress_scheduling, vcard4_to_vcard3
 from emailsync.errors import PermanentError
 from emailsync.jobs.control import RunControl
 from emailsync.options import Endpoint, JobConfig, Options
@@ -64,6 +64,61 @@ def _event(uid, summary, last_modified="20240101T000000Z", second_modified=None)
 
 def _with_ref(item, ref, etag):
     return DavItem(item.uid, item.data, item.fingerprint, ref, etag, item.ambiguous)
+
+
+@pytest.mark.parametrize("operation", ["put", "update"])
+@pytest.mark.parametrize(
+    ("versions", "convert"),
+    [(("3.0",), True), (("3.0", "4.0"), False), (None, False)],
+)
+def test_dav_source_converts_contacts_only_for_v3_collections(operation, versions, convert):
+    data = b"BEGIN:VCARD\r\nVERSION:4.0\r\nUID:person-1\r\nFN:Person\r\nEND:VCARD\r\n"
+    collection = {"href": "addressbook"}
+    if versions is not None:
+        collection["vcard_versions"] = versions
+
+    class Client:
+        sent = None
+
+        def put(self, _collection, _filename, content):
+            self.sent = content
+            return "created"
+
+        def update(self, _ref, content, _etag):
+            self.sent = content
+            return True
+
+    source = DavSource(Endpoint("carddav", url="https://dav.example.test"), "contacts")
+    source.client = Client()
+
+    if operation == "put":
+        source.put(collection, "person-1.vcf", data)
+    else:
+        source.update(collection, "person-1.vcf", '"etag"', data)
+
+    expected = vcard4_to_vcard3(data) if convert else data
+    assert source.client.sent == expected
+    if not convert:
+        assert source.client.sent is data
+
+
+def test_dav_source_scopes_keep_discovered_collection_metadata():
+    collection = {
+        "href": "addressbook",
+        "displayname": "Contacts",
+        "vcard_versions": ("3.0",),
+    }
+
+    class Client:
+        def discover(self):
+            return "home", [collection]
+
+    source = DavSource(Endpoint("carddav", url="https://dav.example.test"), "contacts")
+    source.client = Client()
+
+    [scope] = source.scopes()
+
+    assert scope.collection is collection
 
 
 class _FakeSource:

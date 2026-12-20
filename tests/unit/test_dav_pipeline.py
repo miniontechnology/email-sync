@@ -7,7 +7,8 @@ from emailsync.dav.ews_dest import EwsContactsDestination
 from emailsync.dav.jmap_dest import JmapDavDestination
 from emailsync.dav.pipeline import DavDestination, DavMigration
 from emailsync.dav.source import DavItem, DavScope, DavSource
-from emailsync.errors import ThrottledError, TransientError
+from emailsync.dav.vobjects import vcard4_to_vcard3
+from emailsync.errors import CollectionCreateRefused, ThrottledError, TransientError
 from emailsync.jobs.control import RunControl
 from emailsync.jobs.retry import MAX_ATTEMPTS
 from emailsync.options import Endpoint, JobConfig, Options
@@ -27,6 +28,7 @@ class State:
     direct: bool = False
     home: str = "home"
     put_errors: list = field(default_factory=list)
+    create_errors: list = field(default_factory=list)
 
 
 class Source:
@@ -85,6 +87,8 @@ class Destination:
 
     def create_collection(self, name):
         self.state.create_calls += 1
+        if self.state.create_errors:
+            raise self.state.create_errors.pop(0)
         collection = {"href": name.lower(), "displayname": name}
         self.collections.append(collection)
         return collection
@@ -208,6 +212,42 @@ def test_dav_destination_items_carry_href_and_etag():
     assert item.uid == "person-1"
     assert item.ref == href
     assert item.etag == etag
+
+
+@pytest.mark.parametrize("operation", ["put", "update"])
+@pytest.mark.parametrize(
+    ("versions", "convert"),
+    [(("3.0",), True), (("3.0", "4.0"), False), (None, False)],
+)
+def test_dav_destination_converts_contacts_only_for_v3_collections(operation, versions, convert):
+    data = b"BEGIN:VCARD\r\nVERSION:4.0\r\nUID:person-1\r\nFN:Person\r\nEND:VCARD\r\n"
+    collection = {"href": "addressbook"}
+    if versions is not None:
+        collection["vcard_versions"] = versions
+
+    class Client:
+        sent = None
+
+        def put(self, _collection, _filename, content):
+            self.sent = content
+            return "created"
+
+        def update(self, _ref, content, _etag):
+            self.sent = content
+            return True
+
+    destination = DavDestination(Endpoint("carddav", url="https://dav.example.test"), "contacts")
+    destination.client = Client()
+
+    if operation == "put":
+        destination.put(collection, "person-1.vcf", data)
+    else:
+        destination.update(collection, "person-1.vcf", '"etag"', data)
+
+    expected = vcard4_to_vcard3(data) if convert else data
+    assert destination.client.sent == expected
+    if not convert:
+        assert destination.client.sent is data
 
 
 def test_dav_calendar_destination_suppresses_scheduling_for_put_and_update():
@@ -908,6 +948,175 @@ def test_contacts_create_a_same_name_destination_for_each_source_book(tmp_path):
         "Work",
         "Personal",
     }
+
+
+def test_refused_contact_collection_uses_single_existing_book_once_per_target(tmp_path):
+    store = db.Store(tmp_path / "refused-single-address-book.db")
+    job_id = store.create_job("contacts", {}, None)
+    state = State(
+        {
+            "Work": [DavItem("work-person", b"work contact", "work-fingerprint")],
+            "Personal": [DavItem("personal-person", b"personal contact", "personal-fingerprint")],
+        },
+        {},
+        collections=[{"href": "existing", "displayname": "Existing Book"}],
+        create_errors=[CollectionCreateRefused("refused")],
+    )
+    logs = []
+
+    result = migrate(
+        store,
+        job_id,
+        "contacts",
+        state,
+        Options(address_book_map={"Work": "Imported", "Personal": "Imported"}),
+        log=lambda level, message: logs.append((level, message)),
+    )
+
+    assert result.status == "completed"
+    assert state.create_calls == 1
+    assert [item.uid for item in state.destination["existing"]] == ["work-person", "personal-person"]
+    assert (
+        logs.count(
+            (
+                "warning",
+                "Destination can't create address book 'Imported'; copying 'Work' contacts into "
+                "'Existing Book' instead",
+            )
+        )
+        == 1
+    )
+    assert (
+        logs.count(
+            (
+                "warning",
+                "Destination can't create address book 'Imported'; copying 'Personal' contacts into "
+                "'Existing Book' instead",
+            )
+        )
+        == 1
+    )
+
+
+def test_refused_contact_collection_with_multiple_books_fails_only_its_scope(tmp_path):
+    store = db.Store(tmp_path / "refused-multiple-address-books.db")
+    job_id = store.create_job("contacts", {}, None)
+    state = State(
+        {
+            "Unmapped": [DavItem("failed-person", b"failed contact", "failed-fingerprint")],
+            "Existing One": [DavItem("copied-person", b"copied contact", "copied-fingerprint")],
+        },
+        {},
+        collections=[
+            {"href": "existing-one", "displayname": "Existing One"},
+            {"href": "existing-two", "displayname": "Existing Two"},
+        ],
+        create_errors=[CollectionCreateRefused("raw refusal")],
+    )
+    logs = []
+
+    result = migrate(
+        store,
+        job_id,
+        "contacts",
+        state,
+        log=lambda level, message: logs.append((level, message)),
+    )
+
+    message = (
+        "Destination refused to create address book 'Unmapped'. Create it on the destination, or "
+        "map 'Unmapped' to an existing one in the job's collection options."
+    )
+    rows = {row["match_key"]: row for row in store.ledger_items(job_id, "contacts", limit=None)}
+    failed = rows["failed-person"]
+    copied = rows["copied-person"]
+    assert result.status == "completed_with_errors"
+    assert result.retryable == 0
+    assert state.create_calls == 1
+    assert state.destination["existing-one"][0].uid == "copied-person"
+    assert failed["status"] == db.FAILED
+    assert failed["error"] == message
+    assert copied["status"] == db.DONE
+    assert ("error", message) in logs
+    assert store.get_tasks(job_id)[0]["failed"] == 1
+    assert store.get_tasks(job_id)[0]["status"] == "completed_with_errors"
+
+
+def test_refused_contact_collection_with_no_books_fails_scope(tmp_path):
+    store = db.Store(tmp_path / "refused-no-address-books.db")
+    job_id = store.create_job("contacts", {}, None)
+    state = State(
+        {"Work": [DavItem("person-1", b"contact", "contact-fingerprint")]},
+        {},
+        collections=[],
+        create_errors=[CollectionCreateRefused("raw refusal")],
+    )
+
+    result = migrate(store, job_id, "contacts", state)
+
+    [failed] = store.ledger_items(job_id, "contacts", limit=None)
+    assert result.status == "completed_with_errors"
+    assert result.retryable == 0
+    assert state.create_calls == 1
+    assert failed["status"] == db.FAILED
+    assert failed["error"] == (
+        "Destination refused to create address book 'Work'. Create it on the destination, or map "
+        "'Work' to an existing one in the job's collection options."
+    )
+
+
+def test_refused_calendar_collection_fails_with_collection_guidance(tmp_path):
+    store = db.Store(tmp_path / "refused-calendar.db")
+    job_id = store.create_job("calendars", {}, None)
+    state = State(
+        {"Team": [DavItem("event-1", b"calendar event", "event-fingerprint")]},
+        {},
+        collections=[],
+        create_errors=[CollectionCreateRefused("raw refusal")],
+    )
+
+    result = migrate(store, job_id, "calendars", state)
+
+    message = (
+        "Destination refused to create calendar 'Team'. Create it on the destination, or map 'Team' "
+        "to an existing one in the job's collection options."
+    )
+    [failed] = store.ledger_items(job_id, "calendars", limit=None)
+    assert result.status == "completed_with_errors"
+    assert result.retryable == 0
+    assert state.create_calls == 1
+    assert failed["status"] == db.FAILED
+    assert failed["error"] == message
+
+
+def test_two_way_contact_collection_refusal_does_not_use_single_book_fallback(tmp_path):
+    store = db.Store(tmp_path / "refused-two-way-address-book.db")
+    job_id = store.create_job("contacts", {}, None)
+    state = State(
+        {"Work": [DavItem("person-1", b"contact", "contact-fingerprint")]},
+        {},
+        collections=[{"href": "existing", "displayname": "Existing Book"}],
+        create_errors=[CollectionCreateRefused("raw refusal")],
+    )
+
+    result = migrate(
+        store,
+        job_id,
+        "contacts",
+        state,
+        Options(two_way=True, sync_interval_minutes=15),
+    )
+
+    [failed] = store.ledger_items(job_id, "contacts", limit=None)
+    assert result.status == "completed_with_errors"
+    assert result.retryable == 0
+    assert state.create_calls == 1
+    assert state.destination == {}
+    assert failed["status"] == db.FAILED
+    assert failed["error"] == (
+        "Destination refused to create address book 'Work'. Create it on the destination, or map "
+        "'Work' to an existing one in the job's collection options."
+    )
 
 
 def test_fingerprint_match_can_skip_dav_object(tmp_path):

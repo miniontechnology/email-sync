@@ -14,6 +14,7 @@ from emailsync.dav.vobjects import (
     split_ics,
     split_vcards,
     suppress_scheduling,
+    vcard4_to_vcard3,
     vcard_info,
 )
 
@@ -86,15 +87,29 @@ class DavSource:
             raise RuntimeError("DAV source is not connected")
         if self.kind == "calendars":
             data = suppress_scheduling(data)
+        elif (
+            self.kind == "contacts"
+            and isinstance(collection, dict)
+            and "vcard_versions" in collection
+            and "4.0" not in collection["vcard_versions"]
+        ):
+            data = vcard4_to_vcard3(data)
         return self.client.put(collection, filename, data)
 
-    def update(self, _collection, ref, etag, data):
+    def update(self, collection, ref, etag, data):
         if self.client is None:
             raise RuntimeError("DAV source is not connected")
         if self.kind == "calendars":
             current = self.client.get(ref)
             keep = server_scheduled_properties(current[1]) if current else frozenset()
             data = suppress_scheduling(data, keep)
+        elif (
+            self.kind == "contacts"
+            and isinstance(collection, dict)
+            and "vcard_versions" in collection
+            and "4.0" not in collection["vcard_versions"]
+        ):
+            data = vcard4_to_vcard3(data)
         return self.client.update(ref, data, etag)
 
     def delete(self, ref, etag):
