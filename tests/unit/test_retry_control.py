@@ -7,6 +7,7 @@ import pytest
 from emailsync.errors import (
     AuthError,
     DailyLimitError,
+    PermanentError,
     RunStopped,
     ThrottledError,
     TransientError,
@@ -15,10 +16,11 @@ from emailsync.errors import (
 )
 from emailsync.jobs.control import RunControl, TaskResult
 from emailsync.jobs.retry import (
+    DAILY_LIMIT_FALLBACK_WAITS,
+    DAILY_LIMIT_MAX_SECONDS,
     DAILY_LIMIT_REASON,
     DAILY_LIMIT_WAIT_SECONDS,
     MAX_ATTEMPTS,
-    MAX_DAILY_LIMIT_WAITS,
     MAX_THROTTLES,
     daily_limit_warning,
     retry_call,
@@ -166,8 +168,104 @@ def test_daily_limit_raises_after_48_waits(monkeypatch):
     with pytest.raises(DailyLimitError):
         retry_call(operation, control)
 
-    assert MAX_DAILY_LIMIT_WAITS == 48
-    assert control.throttles == [DAILY_LIMIT_WAIT_SECONDS] * MAX_DAILY_LIMIT_WAITS
+    assert DAILY_LIMIT_FALLBACK_WAITS == 48
+    assert control.throttles == [DAILY_LIMIT_WAIT_SECONDS] * DAILY_LIMIT_FALLBACK_WAITS
+
+
+def test_daily_limit_window_expires_across_calls(monkeypatch):
+    class NoWaitRunControl(RunControl):
+        def __init__(self):
+            super().__init__()
+            self.throttles = []
+
+        def wait_throttle(self, _on_wait=None):
+            return self.stopped or self.aborted
+
+        def throttle(self, seconds, reason=None):
+            self.throttles.append(seconds)
+            return super().throttle(seconds, reason)
+
+    now = [100.0]
+    monkeypatch.setattr("emailsync.jobs.control.time.monotonic", lambda: now[0])
+    monkeypatch.setattr("emailsync.jobs.retry.random.uniform", lambda low, _high: low)
+    monkeypatch.setattr("emailsync.jobs.retry.backoff", lambda _attempt: 0)
+    control = NoWaitRunControl()
+    calls = 0
+
+    def first_call():
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise DailyLimitError("daily limit")
+        raise PermanentError("stop after one wait")
+
+    with pytest.raises(PermanentError):
+        retry_call(first_call, control)
+
+    assert control.throttles == [DAILY_LIMIT_WAIT_SECONDS]
+    now[0] += DAILY_LIMIT_MAX_SECONDS + 1
+    calls = 0
+
+    def second_call():
+        nonlocal calls
+        calls += 1
+        raise DailyLimitError("daily limit")
+
+    with pytest.raises(DailyLimitError):
+        retry_call(second_call, control)
+
+    assert calls == 1
+    assert control.throttles == [DAILY_LIMIT_WAIT_SECONDS]
+
+
+def test_daily_limit_window_resets_after_success(monkeypatch):
+    class NoWaitRunControl(RunControl):
+        def __init__(self):
+            super().__init__()
+            self.throttles = []
+
+        def wait_throttle(self, _on_wait=None):
+            return self.stopped or self.aborted
+
+        def throttle(self, seconds, reason=None):
+            self.throttles.append(seconds)
+            return super().throttle(seconds, reason)
+
+    now = [100.0]
+    monkeypatch.setattr("emailsync.jobs.control.time.monotonic", lambda: now[0])
+    monkeypatch.setattr("emailsync.jobs.retry.random.uniform", lambda low, _high: low)
+    control = NoWaitRunControl()
+
+    def daily_once_then_succeed():
+        attempts = 0
+
+        def operation():
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise DailyLimitError("daily limit")
+            return "ok"
+
+        return retry_call(operation, control)
+
+    assert daily_once_then_succeed() == "ok"
+    now[0] += DAILY_LIMIT_MAX_SECONDS + 1
+    assert daily_once_then_succeed() == "ok"
+    assert control.throttles == [DAILY_LIMIT_WAIT_SECONDS] * 2
+
+
+def test_daily_limit_windows_are_independent_across_child_controls(monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr("emailsync.jobs.control.time.monotonic", lambda: now[0])
+    parent = RunControl()
+    limited = parent.child()
+    sibling = parent.child()
+
+    assert limited.note_daily_limit() == 0
+    now[0] += DAILY_LIMIT_MAX_SECONDS + 1
+
+    assert limited.note_daily_limit() > DAILY_LIMIT_MAX_SECONDS
+    assert sibling.note_daily_limit() == 0
 
 
 @pytest.mark.parametrize(("attempt", "delay"), [(1, 2), (2, 4), (7, 120), (10, 120)])

@@ -8,7 +8,7 @@ import pytest
 from emailsync import db
 from emailsync.errors import DailyLimitError, PermanentError, RunStopped, ThrottledError, TransientError
 from emailsync.jobs.control import RunControl
-from emailsync.jobs.retry import MAX_ATTEMPTS, MAX_THROTTLES
+from emailsync.jobs.retry import DAILY_LIMIT_MAX_SECONDS, MAX_ATTEMPTS, MAX_THROTTLES
 from emailsync.mail.pipeline import MailMigration
 from emailsync.options import Endpoint, JobConfig, Options
 from tests.unit.fakes import FakeMail, FakeMailState, factories
@@ -174,11 +174,10 @@ def test_daily_limit_failure_is_retried_on_a_later_run(tmp_path, monkeypatch):
     store, job_id = make_store(tmp_path)
     state = FakeMailState({"INBOX": [FakeMail("mid:daily", b"message", ["INBOX"])]})
     state.append_errors = [DailyLimitError("daily limit reached")]
-    monkeypatch.setattr("emailsync.jobs.retry.MAX_DAILY_LIMIT_WAITS", 0)
+    control = ImmediateThrottleControl()
+    monkeypatch.setattr(control, "note_daily_limit", lambda: DAILY_LIMIT_MAX_SECONDS + 1)
 
-    first_run = run_migration(
-        store, job_id, state, Options(verify=False, workers=1), control=ImmediateThrottleControl()
-    )
+    first_run = run_migration(store, job_id, state, Options(verify=False, workers=1), control=control)
 
     assert first_run.status == "completed_with_errors"
     assert first_run.retryable == 0
@@ -186,9 +185,7 @@ def test_daily_limit_failure_is_retried_on_a_later_run(tmp_path, monkeypatch):
     assert state.destination.get("INBOX", []) == []
     assert store.ledger_items(job_id, "mail")[0]["status"] == db.FAILED
 
-    second_run = run_migration(
-        store, job_id, state, Options(verify=False, workers=1), control=ImmediateThrottleControl()
-    )
+    second_run = run_migration(store, job_id, state, Options(verify=False, workers=1), control=control)
 
     assert second_run.status == "completed"
     assert state.destination["INBOX"] == ["mid:daily"]

@@ -18,7 +18,8 @@ from emailsync.errors import (
 MAX_ATTEMPTS = 7
 MAX_THROTTLES = 50
 DAILY_LIMIT_WAIT_SECONDS = 3600.0
-MAX_DAILY_LIMIT_WAITS = 48
+DAILY_LIMIT_MAX_SECONDS = 48 * 3600
+DAILY_LIMIT_FALLBACK_WAITS = 48
 DAILY_LIMIT_REASON = "Daily limit reached on the server"
 
 
@@ -53,14 +54,14 @@ def retry_call(
     attempt = 0
     throttles = 0
     no_hint_throttles = 0
-    daily_waits = 0
+    fallback_daily_waits = 0
     while not control.stopped and not control.aborted:
         if control.wait_throttle(on_wait):
             raise RunStopped("Run stopped before the operation completed")
         if control.stopped or control.aborted:
             raise RunStopped("Run stopped before the operation completed")
         try:
-            return operation()
+            result = operation()
         except BaseException as exc:
             error = wrap(exc)
             if isinstance(error, RunStopped):
@@ -68,9 +69,14 @@ def retry_call(
             if isinstance(error, (AuthError, FatalError)):
                 raise error from exc
             if isinstance(error, DailyLimitError):
-                daily_waits += 1
-                if daily_waits > MAX_DAILY_LIMIT_WAITS:
-                    raise error from exc
+                note_daily_limit = getattr(control, "note_daily_limit", None)
+                if note_daily_limit is not None:
+                    if note_daily_limit() > DAILY_LIMIT_MAX_SECONDS:
+                        raise error from exc
+                else:
+                    fallback_daily_waits += 1
+                    if fallback_daily_waits > DAILY_LIMIT_FALLBACK_WAITS:
+                        raise error from exc
                 delay = max(error.retry_after or 0, DAILY_LIMIT_WAIT_SECONDS) * random.uniform(1.0, 1.1)
                 control.throttle(delay, reason=DAILY_LIMIT_REASON)
                 claim_start = getattr(control, "claim_throttle_start", None)
@@ -107,4 +113,9 @@ def retry_call(
             if isinstance(error, PermanentError):
                 raise error from exc
             raise error from exc
+        else:
+            clear_daily_limit = getattr(control, "clear_daily_limit", None)
+            if clear_daily_limit is not None:
+                clear_daily_limit()
+            return result
     raise RunStopped("Run stopped before the operation completed")

@@ -356,9 +356,9 @@ non-settings parts receive one fresh retry pass 60 seconds after the run. Settin
 excluded from that pass. Pause, cancel, or fatal abort stops all parts; a write interrupted before
 completion is reconciled on the next run before another import.
 
-Daily-limit responses show the next resume time and wait at least an hour per retry, for up to 48
-waits. Jitter and longer server retry hints can extend the elapsed time. If the limit persists,
-remaining items are failed and can be retried by resuming the job later.
+Daily-limit responses show the next resume time and wait at least an hour per retry, up to 48 hours
+without progress (longer server retry hints are honored). If the limit persists, remaining items are
+failed and can be retried by resuming the job later.
 
 For retry and backoff details, see [Architecture](ARCHITECTURE.md).
 

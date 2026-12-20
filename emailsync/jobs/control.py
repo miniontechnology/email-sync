@@ -19,6 +19,8 @@ class RunControl:
         self._abort = _abort if _abort is not None else threading.Event()
         self._shared = _shared if _shared is not None else _SharedRunState()
         self._throttle_lock = threading.Lock()
+        self._daily_limit_lock = threading.Lock()
+        self._daily_limit_since: float | None = None
         self._throttled_until = 0.0
         self._throttle_reason: str | None = None
         self._throttle_generation = 0
@@ -58,6 +60,17 @@ class RunControl:
             if self._shared.error is None:
                 self._shared.error = error
         self._abort.set()
+
+    def note_daily_limit(self) -> float:
+        with self._daily_limit_lock:
+            now = time.monotonic()
+            if self._daily_limit_since is None:
+                self._daily_limit_since = now
+            return now - self._daily_limit_since
+
+    def clear_daily_limit(self) -> None:
+        with self._daily_limit_lock:
+            self._daily_limit_since = None
 
     def throttle(self, seconds: float, reason: str | None = None) -> float:
         with self._throttle_lock:
