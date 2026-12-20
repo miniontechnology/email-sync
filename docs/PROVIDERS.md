@@ -3,6 +3,16 @@
 This guide describes provider-specific account setup, endpoint selection, permissions, and current
 limits. Create saved accounts in **Accounts**, then select them for compatible migration endpoints.
 
+## CardDAV and CalDAV destination limits
+
+iCloud and Google do not allow Email Sync to create address books or calendars. For a one-way
+contacts migration, if the destination has exactly one existing address book, contacts are copied
+there. Otherwise, create an address book or map each source collection to one in the job's collection
+options. Calendars must be created on the destination or mapped to an existing calendar.
+
+Google CardDAV and CalDAV support has not been tested. When a CardDAV destination advertises only
+vCard 3.0, Email Sync converts vCard 4.0 contacts to vCard 3.0 before writing them.
+
 ## Google OAuth
 
 1. In Google Cloud Console, create a project and enable the **CalDAV API** and **Google Contacts

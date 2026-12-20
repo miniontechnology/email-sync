@@ -88,7 +88,7 @@ class DavSource:
             data = suppress_scheduling(data)
         return self.client.put(collection, filename, data)
 
-    def update(self, _collection, ref, etag, data):
+    def update(self, collection, ref, etag, data):
         if self.client is None:
             raise RuntimeError("DAV source is not connected")
         if self.kind == "calendars":

@@ -119,6 +119,206 @@ def _fold_content_line(line: str) -> list[str]:
     return folded
 
 
+def _vcard_property(line: str):
+    separator = _find_unquoted(line, ":")
+    if separator is None:
+        return None
+    parameters = _split_unquoted(line[:separator], ";")
+    raw_name = parameters[0]
+    return raw_name, raw_name.rsplit(".", 1)[-1].upper(), parameters[1:], separator, line[separator + 1 :]
+
+
+def _parameter_value(parameter: str) -> tuple[str, str | None]:
+    name, equals, value = parameter.partition("=")
+    if not equals:
+        return name.strip().upper(), None
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] == '"':
+        value = value[1:-1]
+    return name.strip().upper(), value
+
+
+def _convert_vcard4_line(line: str, preferred: bool = False) -> str | None:
+    parsed = _vcard_property(line)
+    if parsed is None:
+        return None
+    raw_name, name, parameters, _separator, value = parsed
+    group = raw_name.rpartition(".")[0]
+    prefix = f"{group}." if group else ""
+
+    def render(property_name, params, content):
+        header = prefix + property_name
+        if params:
+            header += ";" + ";".join(params)
+        return f"{header}:{content}"
+
+    if name == "CLIENTPIDMAP":
+        return ""
+    if name == "VERSION" and value.strip() == "4.0":
+        return "VERSION:3.0"
+
+    cleaned_parameters = []
+    has_type = False
+    pref_type = False
+    for parameter in parameters:
+        parameter_name, parameter_value = _parameter_value(parameter)
+        if parameter_name in {"PREF", "PID"}:
+            continue
+        if parameter_name == "TYPE":
+            has_type = True
+            if parameter_value is None:
+                cleaned_parameters.append(parameter)
+                continue
+            type_values = parameter_value.split(",")
+            pref_type |= any(item.strip().casefold() == "pref" for item in type_values)
+            if preferred and not pref_type:
+                type_values.append("pref")
+                pref_type = True
+            cleaned_parameters.append("TYPE=" + ",".join(type_values))
+        else:
+            cleaned_parameters.append(parameter)
+    if preferred and not has_type:
+        cleaned_parameters.append("TYPE=pref")
+        pref_type = True
+
+    if name == "KIND":
+        kind = value.strip().casefold()
+        if kind == "individual":
+            return ""
+        if kind == "group":
+            return render("X-ADDRESSBOOKSERVER-KIND", cleaned_parameters, value)
+        return render("X-KIND", cleaned_parameters, value)
+    if name == "MEMBER":
+        return render("X-ADDRESSBOOKSERVER-MEMBER", cleaned_parameters, value)
+    if name in {"ANNIVERSARY", "GENDER"}:
+        return render(f"X-{name}", cleaned_parameters, value)
+    if name == "BDAY":
+        match = re.fullmatch(r"--(\d{2})-?(\d{2})", value)
+        if match:
+            month, day = match.groups()
+            return f"BDAY;X-APPLE-OMIT-YEAR=1604:1604-{month}-{day}"
+    if name == "TEL":
+        value_parameter = next(
+            (
+                parameter_value
+                for parameter in cleaned_parameters
+                for parameter_name, parameter_value in [_parameter_value(parameter)]
+                if parameter_name == "VALUE"
+            ),
+            None,
+        )
+        if value_parameter and value_parameter.casefold() == "uri" and value[:4].casefold() == "tel:":
+            remaining = [
+                parameter for parameter in cleaned_parameters if _parameter_value(parameter)[0] != "VALUE"
+            ]
+            return render("TEL", remaining, value[4:])
+    if name in {"PHOTO", "LOGO", "SOUND", "KEY"}:
+        data_uri = re.fullmatch(r"data:([^;,]+);base64,(.*)", value, re.IGNORECASE | re.DOTALL)
+        if data_uri:
+            media_type, encoded = data_uri.groups()
+            subtype = media_type.rsplit("/", 1)[-1].upper()
+            remaining = [
+                parameter
+                for parameter in cleaned_parameters
+                if _parameter_value(parameter)[0] not in {"ENCODING", "MEDIATYPE", "TYPE", "VALUE"}
+            ]
+            if pref_type:
+                subtype += ",pref"
+            return render(name, [*remaining, "ENCODING=b", f"TYPE={subtype}"], encoded)
+        remaining = [
+            parameter
+            for parameter in cleaned_parameters
+            if _parameter_value(parameter)[0] not in {"ENCODING", "MEDIATYPE", "VALUE"}
+        ]
+        return render(name, [*remaining, "VALUE=uri"], value)
+
+    if cleaned_parameters != parameters:
+        return render(raw_name.rsplit(".", 1)[-1], cleaned_parameters, value)
+    return None
+
+
+def vcard4_to_vcard3(data: bytes | str) -> bytes | str:
+    is_bytes = isinstance(data, bytes)
+    text = data.decode("utf-8", "surrogateescape") if is_bytes else data
+    parts = re.split(r"(\r\n|\n|\r)", text)
+    physical_lines = [
+        (parts[index], parts[index + 1] if index + 1 < len(parts) else "")
+        for index in range(0, len(parts), 2)
+    ]
+    default_ending = next((ending for _line, ending in physical_lines if ending), "\r\n")
+    groups = []
+    for line, ending in physical_lines:
+        if line.startswith((" ", "\t")) and groups:
+            groups[-1].append((line, ending))
+        else:
+            groups.append([(line, ending)])
+
+    unfolded = [group[0][0] + "".join(line[1:] for line, _ending in group[1:]) for group in groups]
+    if not any(
+        (parsed := _vcard_property(line)) is not None
+        and parsed[1] == "VERSION"
+        and parsed[4].strip() == "4.0"
+        for line in unfolded
+    ):
+        return data
+
+    preferred_properties = {}
+    for index, line in enumerate(unfolded):
+        parsed = _vcard_property(line)
+        if parsed is None:
+            continue
+        property_name, _name, parameters, _separator, _value = parsed
+        name = property_name.rsplit(".", 1)[-1].upper()
+        for parameter in parameters:
+            parameter_name, parameter_value = _parameter_value(parameter)
+            if parameter_name != "PREF" or parameter_value is None:
+                continue
+            try:
+                preference = int(parameter_value)
+            except ValueError:
+                continue
+            current = preferred_properties.get(name)
+            if current is None or preference < current[0]:
+                preferred_properties[name] = (preference, index)
+            break
+    preferred_indexes = {index for _preference, index in preferred_properties.values()}
+
+    has_name = any((parsed := _vcard_property(line)) is not None and parsed[1] == "N" for line in unfolded)
+    output = []
+    changed = False
+    inserted_name = has_name
+    for index, (group, line) in enumerate(zip(groups, unfolded, strict=True)):
+        parsed = _vcard_property(line)
+        if not has_name and not inserted_name and parsed is not None and parsed[1] == "END":
+            ending = group[0][1] or default_ending
+            output.append("N:;;;;" + ending)
+            inserted_name = True
+            changed = True
+
+        updated = _convert_vcard4_line(line, preferred=index in preferred_indexes)
+        if updated == "":
+            changed = True
+            continue
+        if updated is None or updated == line:
+            output.extend(physical_line + ending for physical_line, ending in group)
+        else:
+            changed = True
+            line_ending = next((ending for _line, ending in group if ending), default_ending)
+            final_ending = group[-1][1]
+            output.append(line_ending.join(_fold_content_line(updated)) + final_ending)
+
+        if not has_name and not inserted_name and parsed is not None and parsed[1] == "FN":
+            line_ending = group[-1][1] or default_ending
+            output.append("N:;;;;" + line_ending)
+            inserted_name = True
+            changed = True
+
+    if not changed:
+        return data
+    result = "".join(output)
+    return result.encode("utf-8", "surrogateescape") if is_bytes else result
+
+
 def suppress_scheduling(data: bytes | str, keep: frozenset[tuple[str, str]] = frozenset()) -> bytes | str:
     is_bytes = isinstance(data, bytes)
     text = data.decode("utf-8", "surrogateescape") if is_bytes else data

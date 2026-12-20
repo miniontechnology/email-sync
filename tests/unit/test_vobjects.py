@@ -7,6 +7,7 @@ from emailsync.dav.vobjects import (
     split_ics,
     split_vcards,
     suppress_scheduling,
+    vcard4_to_vcard3,
     vcard_info,
 )
 
@@ -115,6 +116,118 @@ def test_server_scheduled_properties_unfolds_agent_parameters():
     )
 
     assert server_scheduled_properties(data) == frozenset({("ATTENDEE", "person@example.com")})
+
+
+def test_vcard4_to_vcard3_converts_parameters_and_adds_required_name():
+    data = (
+        b"BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Example Person\r\n"
+        b'EMAIL;TYPE="work,voice";PREF=1;PID=1.1:person@example.com\r\n'
+        b"CLIENTPIDMAP:1;urn:uuid:12345678-1234-1234-1234-123456789abc\r\nEND:VCARD\r\n"
+    )
+
+    assert vcard4_to_vcard3(data) == (
+        b"BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Example Person\r\nN:;;;;\r\n"
+        b"EMAIL;TYPE=work,voice,pref:person@example.com\r\nEND:VCARD\r\n"
+    )
+
+
+def test_vcard4_to_vcard3_marks_only_lowest_pref_for_same_named_properties():
+    data = (
+        "BEGIN:VCARD\r\nVERSION:4.0\r\nN:;;;;\r\n"
+        "EMAIL;TYPE=work;PREF=1:first@example.com\r\n"
+        "EMAIL;TYPE=home;PREF=2:second@example.com\r\nEND:VCARD\r\n"
+    )
+
+    assert vcard4_to_vcard3(data) == (
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nN:;;;;\r\n"
+        "EMAIL;TYPE=work,pref:first@example.com\r\n"
+        "EMAIL;TYPE=home:second@example.com\r\nEND:VCARD\r\n"
+    )
+
+
+def test_vcard4_to_vcard3_breaks_pref_ties_by_first_property():
+    data = (
+        "BEGIN:VCARD\r\nVERSION:4.0\r\nN:;;;;\r\n"
+        "EMAIL;PREF=1:first@example.com\r\nEMAIL;PREF=1:second@example.com\r\nEND:VCARD\r\n"
+    )
+
+    assert vcard4_to_vcard3(data) == (
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nN:;;;;\r\n"
+        "EMAIL;TYPE=pref:first@example.com\r\nEMAIL:second@example.com\r\nEND:VCARD\r\n"
+    )
+
+
+def test_vcard4_to_vcard3_converts_embedded_and_uri_media_properties():
+    data = (
+        "BEGIN:VCARD\r\nVERSION:4.0\r\nN:;;;;\r\n"
+        "PHOTO:data:image/jpeg;base64,QUJD\r\n"
+        "LOGO:data:image/png;base64,REVG\r\n"
+        "SOUND:data:audio/basic;base64,R0hJ\r\n"
+        "KEY:data:application/pkcs8;base64,SkxN\r\n"
+        "PHOTO:https://example.org/photo.jpg\r\nEND:VCARD\r\n"
+    )
+
+    assert vcard4_to_vcard3(data) == (
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nN:;;;;\r\n"
+        "PHOTO;ENCODING=b;TYPE=JPEG:QUJD\r\n"
+        "LOGO;ENCODING=b;TYPE=PNG:REVG\r\n"
+        "SOUND;ENCODING=b;TYPE=BASIC:R0hJ\r\n"
+        "KEY;ENCODING=b;TYPE=PKCS8:SkxN\r\n"
+        "PHOTO;VALUE=uri:https://example.org/photo.jpg\r\nEND:VCARD\r\n"
+    )
+
+
+def test_vcard4_to_vcard3_converts_tel_kind_member_anniversary_gender_and_bday():
+    data = (
+        "BEGIN:VCARD\r\nVERSION:4.0\r\nN:;;;;\r\n"
+        "TEL;VALUE=uri;TYPE=work:tel:+1-555-0100\r\n"
+        "KIND:group\r\nMEMBER:urn:uuid:member-1\r\nKIND:individual\r\nKIND:org\r\n"
+        "BDAY:--0102\r\nBDAY:--02-29\r\nANNIVERSARY:2020-01-02\r\nGENDER:M\r\nEND:VCARD\r\n"
+    )
+
+    assert vcard4_to_vcard3(data) == (
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nN:;;;;\r\n"
+        "TEL;TYPE=work:+1-555-0100\r\n"
+        "X-ADDRESSBOOKSERVER-KIND:group\r\n"
+        "X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:member-1\r\n"
+        "X-KIND:org\r\n"
+        "BDAY;X-APPLE-OMIT-YEAR=1604:1604-01-02\r\n"
+        "BDAY;X-APPLE-OMIT-YEAR=1604:1604-02-29\r\n"
+        "X-ANNIVERSARY:2020-01-02\r\nX-GENDER:M\r\nEND:VCARD\r\n"
+    )
+
+
+def test_vcard4_to_vcard3_refolds_modified_multibyte_photo_and_keeps_lf():
+    encoded = "A" * 120
+    label = "é" * 15
+    prefix = f'PHOTO;X-LABEL="{label}":data:image/jpeg;base64,'
+    data = f"BEGIN:VCARD\nVERSION:4.0\nN:;;;;\n{prefix}{encoded[:4]}\n {encoded[4:]}\nEND:VCARD\n"
+    updated = vcard4_to_vcard3(data)
+    physical_lines = updated.split("\n")
+    photo_start = next(
+        index
+        for index, line in enumerate(physical_lines)
+        if line.startswith(f'PHOTO;X-LABEL="{label}";ENCODING=b;TYPE=JPEG:')
+    )
+    photo_lines = [physical_lines[photo_start]]
+    for line in physical_lines[photo_start + 1 :]:
+        if not line.startswith(" "):
+            break
+        photo_lines.append(line)
+
+    assert all(len(line.encode("utf-8")) <= 75 for line in physical_lines)
+    assert all("\r" not in line for line in physical_lines)
+    assert "".join(line[1:] if index else line for index, line in enumerate(photo_lines)) == (
+        f'PHOTO;X-LABEL="{label}";ENCODING=b;TYPE=JPEG:{encoded}'
+    )
+
+
+def test_vcard4_to_vcard3_leaves_non_vcard4_input_identical():
+    raw = b"BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Example\r\nEND:VCARD\r\n"
+    text = "BEGIN:VCARD\nVERSION:3.0\nFN:Example\nEND:VCARD\n"
+
+    assert vcard4_to_vcard3(raw) is raw
+    assert vcard4_to_vcard3(text) is text
 
 
 def test_suppress_scheduling_keeps_selected_lines_byte_for_byte():

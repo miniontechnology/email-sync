@@ -435,7 +435,7 @@ def test_google_carddav_discovery_preserves_well_known_url_and_bearer_redirect()
     assert requests[0].headers["Authorization"] == "Bearer google-dav-access"
     assert requests[1].headers["Authorization"] == "Bearer google-dav-access"
     assert home == collection
-    assert collections == [{"href": collection, "displayname": "Contacts"}]
+    assert collections == [{"href": collection, "displayname": "Contacts", "vcard_versions": ("3.0",)}]
 
 
 def test_google_caldav_discovery_follows_principal_and_lists_calendars():

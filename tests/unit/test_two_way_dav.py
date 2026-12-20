@@ -66,6 +66,52 @@ def _with_ref(item, ref, etag):
     return DavItem(item.uid, item.data, item.fingerprint, ref, etag, item.ambiguous)
 
 
+@pytest.mark.parametrize("operation", ["put", "update"])
+def test_dav_source_never_converts_contact_writes(operation):
+    data = b"BEGIN:VCARD\r\nVERSION:4.0\r\nUID:person-1\r\nFN:Person\r\nEND:VCARD\r\n"
+    collection = {"href": "addressbook", "vcard_versions": ("3.0",)}
+
+    class Client:
+        sent = None
+
+        def put(self, _collection, _filename, content):
+            self.sent = content
+            return "created"
+
+        def update(self, _ref, content, _etag):
+            self.sent = content
+            return True
+
+    source = DavSource(Endpoint("carddav", url="https://dav.example.test"), "contacts")
+    source.client = Client()
+
+    if operation == "put":
+        source.put(collection, "person-1.vcf", data)
+    else:
+        source.update(collection, "person-1.vcf", '"etag"', data)
+
+    assert source.client.sent is data
+
+
+def test_dav_source_scopes_keep_discovered_collection_metadata():
+    collection = {
+        "href": "addressbook",
+        "displayname": "Contacts",
+        "vcard_versions": ("3.0",),
+    }
+
+    class Client:
+        def discover(self):
+            return "home", [collection]
+
+    source = DavSource(Endpoint("carddav", url="https://dav.example.test"), "contacts")
+    source.client = Client()
+
+    [scope] = source.scopes()
+
+    assert scope.collection is collection
+
+
 class _FakeSource:
     def __init__(
         self, kind, items_by_scope, scopes=None, put_results=None, update_results=None, delete_results=None

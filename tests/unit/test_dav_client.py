@@ -1,8 +1,16 @@
+import xml.etree.ElementTree as ET
+
 import httpx
 import pytest
 
-from emailsync.connectors.dav import DavClient, _auth_for, _safe_url
-from emailsync.errors import FatalError, PermanentError, TransientError
+from emailsync.connectors.dav import CARDDAV, DavClient, _auth_for, _propfind_xml, _safe_url
+from emailsync.errors import (
+    CollectionCreateRefused,
+    FatalError,
+    PermanentError,
+    TransientError,
+    classify,
+)
 from emailsync.options import Endpoint
 
 
@@ -115,6 +123,128 @@ def test_dav_client_get_and_conditional_delete_handle_missing_and_stale_objects(
         assert requests[2].headers["If-Match"] == '"etag-1"'
         assert requests[3].headers["If-Match"] == '"etag-1"'
         assert "If-Match" not in requests[4].headers
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize(
+    ("status", "kind", "collection_type", "method"),
+    [
+        (403, "carddav", "address book", "MKCOL"),
+        (405, "carddav", "address book", "MKCOL"),
+        (501, "carddav", "address book", "MKCOL"),
+        (403, "caldav", "calendar", "MKCALENDAR"),
+        (405, "caldav", "calendar", "MKCALENDAR"),
+        (501, "caldav", "calendar", "MKCALENDAR"),
+    ],
+)
+def test_dav_client_collection_creation_refusal_is_permanent(status, kind, collection_type, method):
+    client = DavClient(Endpoint(kind, url="https://dav.example.test"), kind)
+    client.discover = lambda: ("https://dav.example.test/addressbooks/", [])
+    methods = []
+
+    def handler(request):
+        methods.append(request.method)
+        return httpx.Response(status, request=request)
+
+    client.http = httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=False)
+    try:
+        with pytest.raises(CollectionCreateRefused) as exc:
+            client.create_collection("Friends")
+
+        assert str(exc.value) == (
+            f"Destination refused to create {collection_type} 'Friends' (HTTP {status})"
+        )
+        assert issubclass(classify(exc.value), PermanentError)
+        assert methods == [method]
+    finally:
+        client.close()
+
+
+def test_dav_client_collection_creation_409_is_not_a_refusal():
+    client = DavClient(Endpoint("carddav", url="https://dav.example.test"))
+    client.discover = lambda: ("https://dav.example.test/addressbooks/", [])
+    client.http = httpx.Client(
+        transport=httpx.MockTransport(lambda request: httpx.Response(409, request=request)),
+        follow_redirects=False,
+    )
+    try:
+        with pytest.raises(TransientError):
+            client.create_collection("Friends")
+    finally:
+        client.close()
+
+
+def test_dav_client_created_address_book_carries_advertised_versions(monkeypatch):
+    client = DavClient(Endpoint("carddav", url="https://dav.example.test"))
+    client.discover = lambda: ("https://dav.example.test/addressbooks/", [])
+    xml = (
+        f'<d:multistatus xmlns:d="DAV:" xmlns:card="{CARDDAV}">'
+        "<d:response><d:href>/addressbooks/Friends</d:href><d:propstat><d:prop>"
+        "<d:displayname>Friends</d:displayname><card:supported-address-data>"
+        '<card:address-data-type content-type="text/vcard" version="3.0"/>'
+        '<card:address-data-type content-type="text/vcard" version="4.0"/>'
+        "</card:supported-address-data></d:prop></d:propstat></d:response></d:multistatus>"
+    )
+
+    def request(method, url, **_kwargs):
+        status, body = (201, "") if method == "MKCOL" else (207, xml)
+        return httpx.Response(status, text=body, request=httpx.Request(method, url))
+
+    monkeypatch.setattr(client, "_request", request)
+    try:
+        collection = client.create_collection("Friends")
+        assert collection["displayname"] == "Friends"
+        assert collection["vcard_versions"] == ("3.0", "4.0")
+    finally:
+        client.close()
+
+
+def test_carddav_discovery_requests_and_parses_supported_address_data():
+    body = _propfind_xml("carddav")
+    root = ET.fromstring(body)
+
+    assert root.find(f".//{{{CARDDAV}}}supported-address-data") is not None
+    assert ET.fromstring(_propfind_xml("caldav")).find(f".//{{{CARDDAV}}}supported-address-data") is None
+
+    client = DavClient(Endpoint("carddav", url="https://dav.example.test"))
+    node = ET.fromstring(
+        f'<d:response xmlns:d="DAV:" xmlns:card="{CARDDAV}">'
+        "<d:propstat><d:prop><card:supported-address-data>"
+        '<card:address-data-type content-type="text/vcard" version="3.0"/>'
+        '<card:address-data-type content-type="text/vcard" version="4.0"/>'
+        '<card:address-data-type content-type="text/calendar" version="2.0"/>'
+        "</card:supported-address-data></d:prop></d:propstat></d:response>"
+    )
+    try:
+        collection = client._collection("https://dav.example.test/addressbooks/friends/", node)
+        assert collection["vcard_versions"] == ("3.0", "4.0")
+
+        only_v3 = ET.fromstring(
+            f'<d:response xmlns:d="DAV:" xmlns:card="{CARDDAV}">'
+            "<d:propstat><d:prop><card:supported-address-data>"
+            '<card:address-data-type content-type="text/vcard" version="3.0"/>'
+            "</card:supported-address-data></d:prop></d:propstat></d:response>"
+        )
+        assert client._collection("https://dav.example.test/addressbooks/legacy/", only_v3)[
+            "vcard_versions"
+        ] == ("3.0",)
+
+        missing = ET.fromstring('<d:response xmlns:d="DAV:"/>')
+        assert client._collection("https://dav.example.test/addressbooks/default/", missing)[
+            "vcard_versions"
+        ] == ("3.0",)
+    finally:
+        client.close()
+
+
+def test_caldav_collection_does_not_include_vcard_versions():
+    client = DavClient(Endpoint("caldav", url="https://dav.example.test"), "caldav")
+    node = ET.fromstring('<d:response xmlns:d="DAV:"/>')
+    try:
+        assert "vcard_versions" not in client._collection(
+            "https://dav.example.test/calendars/personal/", node
+        )
     finally:
         client.close()
 

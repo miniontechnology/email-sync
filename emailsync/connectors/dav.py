@@ -7,6 +7,7 @@ import httpx
 
 from emailsync.errors import (
     AuthError,
+    CollectionCreateRefused,
     PermanentError,
     ThrottledError,
     TransientError,
@@ -65,6 +66,8 @@ def _propfind_xml(kind: str) -> bytes:
         ET.SubElement(prop, f"{{{DAV}}}{name}")
     ns = CARDDAV if kind == "carddav" else CALDAV
     ET.SubElement(prop, f"{{{ns}}}{'addressbook-home-set' if kind == 'carddav' else 'calendar-home-set'}")
+    if kind == "carddav":
+        ET.SubElement(prop, f"{{{CARDDAV}}}supported-address-data")
     return ET.tostring(root, encoding="utf-8", xml_declaration=True)
 
 
@@ -269,16 +272,32 @@ class DavClient:
                 collections.append(self._collection(href, node))
         return home_url, collections
 
-    @staticmethod
-    def _collection(href: str, node: ET.Element) -> dict:
-        props = DavClient._properties(node)
+    def _collection(self, href: str, node: ET.Element) -> dict:
+        props = self._properties(node)
         display = props.get("displayname")
         name = (
             display.text.strip()
             if display is not None and display.text
             else unquote(urlsplit(href).path.rstrip("/").split("/")[-1])
         )
-        return {"href": _safe_url(href), "displayname": name}
+        collection = {"href": _safe_url(href), "displayname": name}
+        if self.kind == "carddav":
+            supported = props.get("supported-address-data")
+            if supported is None:
+                versions = ("3.0",)
+            else:
+                versions = []
+                for item in supported.iter():
+                    if (
+                        _local(item.tag) == "address-data-type"
+                        and (item.get("content-type") or "").strip().casefold() == "text/vcard"
+                    ):
+                        version = item.get("version")
+                        if version:
+                            versions.append(version)
+                versions = tuple(dict.fromkeys(versions))
+            collection["vcard_versions"] = versions
+        return collection
 
     def list_objects(self, collection: dict | str, strict: bool = False) -> list[tuple[str, str | None, str]]:
         href = collection["href"] if isinstance(collection, dict) else collection
@@ -408,7 +427,33 @@ class DavClient:
             url,
             headers={"Content-Type": "application/xml; charset=utf-8"},
             content=ET.tostring(root, encoding="utf-8", xml_declaration=True),
+            allow_forbidden=True,
+            raw_statuses=True,
         )
+        if response.status_code in (403, 405, 501):
+            collection_type = "address book" if self.kind == "carddav" else "calendar"
+            raise CollectionCreateRefused(
+                f"Destination refused to create {collection_type} '{name}' (HTTP {response.status_code})"
+            )
         if response.status_code not in (200, 201, 204):
-            response.raise_for_status()
-        return {"href": url, "displayname": name}
+            try:
+                response.raise_for_status()
+            except Exception as exc:
+                raise wrap(exc) from exc
+        collection = {"href": url, "displayname": name}
+        if self.kind == "carddav":
+            discovered = self._responses(self._propfind(url))
+            node = next(
+                (
+                    item
+                    for href, item in discovered
+                    if _safe_url(href).rstrip("/") == _safe_url(url).rstrip("/")
+                ),
+                None,
+            )
+            collection = (
+                self._collection(url, node)
+                if node is not None
+                else {**collection, "vcard_versions": ("3.0",)}
+            )
+        return collection

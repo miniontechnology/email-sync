@@ -28,6 +28,10 @@ class PermanentError(SyncError):
     """This item can never succeed as-is (e.g. rejected message). Record and move on."""
 
 
+class CollectionCreateRefused(PermanentError):
+    """The DAV server does not allow creating this collection."""
+
+
 class AuthError(SyncError):
     """Credentials rejected: the whole task fails."""
 
