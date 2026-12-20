@@ -10,6 +10,7 @@ from emailsync.dav.vobjects import (
     content_hash,
     ensure_vcard_uid,
     event_fingerprint,
+    has_server_scheduled_attendee,
     split_ics,
     split_vcards,
     suppress_scheduling,
@@ -91,7 +92,9 @@ class DavSource:
         if self.client is None:
             raise RuntimeError("DAV source is not connected")
         if self.kind == "calendars":
-            data = suppress_scheduling(data)
+            current = self.client.get(ref)
+            if current is None or not has_server_scheduled_attendee(current[1]):
+                data = suppress_scheduling(data)
         return self.client.update(ref, data, etag)
 
     def delete(self, ref, etag):

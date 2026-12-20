@@ -3,6 +3,7 @@ from icalendar import Calendar
 from emailsync.dav.vobjects import (
     content_hash,
     ensure_vcard_uid,
+    has_server_scheduled_attendee,
     split_ics,
     split_vcards,
     suppress_scheduling,
@@ -91,6 +92,23 @@ def test_suppress_scheduling_preserves_input_type_and_lf_endings():
     assert updated_raw == b"ORGANIZER;SCHEDULE-AGENT=CLIENT:mailto:organizer@example.com\n"
     assert "\r" not in updated_text
     assert b"\r" not in updated_raw
+
+
+def test_has_server_scheduled_attendee_detects_absent_and_server_agent():
+    assert has_server_scheduled_attendee("ATTENDEE:mailto:person@example.com\n")
+    assert has_server_scheduled_attendee("ATTENDEE;SCHEDULE-AGENT=SERVER:mailto:person@example.com\n")
+
+
+def test_has_server_scheduled_attendee_accepts_client_and_none_agents():
+    assert not has_server_scheduled_attendee("ATTENDEE;SCHEDULE-AGENT=CLIENT:mailto:person@example.com\n")
+    assert not has_server_scheduled_attendee("ATTENDEE;SCHEDULE-AGENT=NONE:mailto:person@example.com\n")
+
+
+def test_has_server_scheduled_attendee_unfolds_and_ignores_other_properties():
+    folded = 'ATTENDEE;CN="Doe: John";SCHEDULE-AGENT=\r\n SERVER:mailto:person@example.com\r\n'
+
+    assert has_server_scheduled_attendee(folded)
+    assert not has_server_scheduled_attendee("X-ATTENDEE:mailto:person@example.com\n")
 
 
 def test_split_vcards_unfolds_and_parses_properties():

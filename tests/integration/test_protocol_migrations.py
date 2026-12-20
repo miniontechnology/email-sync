@@ -177,6 +177,38 @@ def _wait_for_bob_calendar_invitation(uid, timeout=8):
         time.sleep(0.25)
 
 
+def _bob_has_calendar_cancellation(uid):
+    conn = IMAPClient("127.0.0.1", port=10143, ssl=False)
+    try:
+        conn.login(STALWART_BOB, STALWART_BOB_PASSWORD)
+        conn.select_folder("INBOX", readonly=True)
+        message_ids = conn.search(["ALL"])
+        fetched = conn.fetch(message_ids, [b"RFC822"]) if message_ids else {}
+        marker = uid.encode()
+        for record in fetched.values():
+            raw = record[b"RFC822"]
+            message = message_from_bytes(raw)
+            payloads = [part.get_payload(decode=True) or b"" for part in message.walk()]
+            if (marker in raw or any(marker in payload for payload in payloads)) and (
+                b"METHOD:CANCEL" in raw.upper()
+                or any(b"METHOD:CANCEL" in payload.upper() for payload in payloads)
+            ):
+                return True
+        return False
+    finally:
+        conn.logout()
+
+
+def _wait_for_bob_calendar_cancellation(uid, timeout=5):
+    deadline = time.monotonic() + timeout
+    while True:
+        if _bob_has_calendar_cancellation(uid):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.25)
+
+
 def _cleanup_bob_calendar_invitation(uid):
     message_ids = _bob_message_ids_for_calendar_uid(uid)
     if not message_ids:
@@ -1955,6 +1987,20 @@ def test_caldav_migration_suppresses_stalwart_scheduling_invitation(tmp_path, re
     )
     assert response.status_code in (200, 201, 204)
     assert _wait_for_bob_calendar_invitation(raw_uid)
+
+    destination_writer = DavDestination(destination, "calendars").connect()
+    try:
+        collection = destination_writer.collections[0]
+        current = next(item for item in destination_writer.items(collection) if item.uid == raw_uid)
+        assert destination_writer.update(
+            collection,
+            current.ref,
+            current.etag,
+            event(raw_uid, f"{raw_summary} updated"),
+        )
+    finally:
+        destination_writer.close()
+    assert not _wait_for_bob_calendar_cancellation(raw_uid)
 
     source_url = _seed_radicale(
         "calendars",

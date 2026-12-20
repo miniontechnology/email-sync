@@ -1,6 +1,8 @@
 import json
 import sqlite3
 
+import pytest
+
 from emailsync import db
 from emailsync.dav.pipeline import DavMigration
 from emailsync.dav.source import DavItem, DavScope, DavSource, _decode_objects
@@ -1005,6 +1007,9 @@ def test_caldav_source_copy_back_and_push_writes_suppress_scheduling():
             self.update_calls.append((ref, data, etag))
             return True
 
+        def get(self, _ref):
+            return None
+
     client = Client()
     source = DavSource(Endpoint("caldav", url="https://dav.example.test"), "calendars")
     source.client = client
@@ -1016,6 +1021,39 @@ def test_caldav_source_copy_back_and_push_writes_suppress_scheduling():
     assert source.update(collection, "event-ref", '"etag-1"', data) is True
     assert client.put_calls == [(collection, "event.ics", marked)]
     assert client.update_calls == [("event-ref", marked, '"etag-1"')]
+
+
+@pytest.mark.parametrize(
+    ("current_data", "preserve"),
+    [
+        ("ATTENDEE:mailto:current@example.com\n", True),
+        ("ATTENDEE;SCHEDULE-AGENT=SERVER:mailto:current@example.com\n", True),
+        ("ATTENDEE;SCHEDULE-AGENT=CLIENT:mailto:current@example.com\n", False),
+        ("ATTENDEE;SCHEDULE-AGENT=NONE:mailto:current@example.com\n", False),
+        ("BEGIN:VEVENT\nSUMMARY:Current\nEND:VEVENT\n", False),
+    ],
+)
+def test_caldav_source_update_preserves_only_server_scheduled_objects(current_data, preserve):
+    class Client:
+        def __init__(self):
+            self.update_calls = []
+
+        def get(self, ref):
+            return '"etag-current"', current_data
+
+        def update(self, ref, data, etag):
+            self.update_calls.append((ref, data, etag))
+            return True
+
+    client = Client()
+    source = DavSource(Endpoint("caldav", url="https://dav.example.test"), "calendars")
+    source.client = client
+    data = b"ATTENDEE:mailto:person@example.com\r\n"
+    marked = b"ATTENDEE;SCHEDULE-AGENT=CLIENT:mailto:person@example.com\r\n"
+
+    assert source.update({}, "event-ref", '"etag-1"', data) is True
+    expected = data if preserve else marked
+    assert client.update_calls == [("event-ref", expected, '"etag-1"')]
 
 
 def test_dav_conflict_uses_rev_and_source_wins_when_missing_or_equal(tmp_path):

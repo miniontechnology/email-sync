@@ -60,6 +60,33 @@ def _suppress_scheduling_property(line: str) -> str | None:
     return ";".join([*kept, "SCHEDULE-AGENT=CLIENT"]) + line[separator:]
 
 
+def has_server_scheduled_attendee(data: bytes | str) -> bool:
+    text = data.decode("utf-8", "surrogateescape") if isinstance(data, bytes) else data
+    for line in _unfold(text).splitlines():
+        separator = _find_unquoted(line, ":")
+        if separator is None:
+            continue
+        parameters = _split_unquoted(line[:separator], ";")
+        if parameters[0].upper() != "ATTENDEE":
+            continue
+        found_agent = False
+        for parameter in parameters[1:]:
+            name, equals, value = parameter.partition("=")
+            if name.strip().upper() != "SCHEDULE-AGENT":
+                continue
+            found_agent = True
+            if not equals:
+                return True
+            value = value.strip()
+            if len(value) >= 2 and value[0] == value[-1] == '"':
+                value = value[1:-1]
+            if value.strip().upper() not in {"CLIENT", "NONE"}:
+                return True
+        if not found_agent:
+            return True
+    return False
+
+
 def _fold_content_line(line: str) -> list[str]:
     folded = []
     current = []
