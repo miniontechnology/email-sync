@@ -274,7 +274,8 @@ def test_two_way_migration_skips_vcard_conversion_for_v3_destination(tmp_path, m
 
     destination = DavDestination(Endpoint("carddav", url="https://dav.example.test"), "contacts")
     destination.collections = [collection]
-    destination.client = Client()
+    client = Client()
+    destination.client = client
     destination.connect = lambda: destination
     job_store = db.Store(tmp_path / "two-way-vcard.db")
     job_id = job_store.create_job("Two-way contacts", {}, None)
@@ -297,7 +298,7 @@ def test_two_way_migration_skips_vcard_conversion_for_v3_destination(tmp_path, m
 
     assert result.status == "completed"
     assert destination.convert_vcards is False
-    assert destination.client.sent is data
+    assert client.sent is data
 
 
 def test_dav_calendar_destination_suppresses_scheduling_for_put_and_update():
