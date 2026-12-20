@@ -60,9 +60,11 @@ document.addEventListener("DOMContentLoaded", () => {
       if (field.type === "checkbox") field.checked = Boolean(value);
       else field.value = value;
     }
-    for (const [name, value] of Object.entries(preset.options || {})) {
-      const field = form.querySelector(`[name="${name}"]`);
-      if (field?.type === "checkbox") field.checked = Boolean(value);
+    if (prefix === "mail_source") {
+      const protonLayout = form.querySelector('[name="proton_bridge_layout"]');
+      if (protonLayout?.type === "checkbox") {
+        protonLayout.checked = Boolean(preset.options?.proton_bridge_layout);
+      }
     }
   };
   const refresh = async (element) => {
