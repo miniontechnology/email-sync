@@ -55,11 +55,21 @@ def retry_call(
     throttles = 0
     no_hint_throttles = 0
     fallback_daily_waits = 0
+    reconnect_pending = False
     while not control.stopped and not control.aborted:
         if control.wait_throttle(on_wait):
             raise RunStopped("Run stopped before the operation completed")
         if control.stopped or control.aborted:
             raise RunStopped("Run stopped before the operation completed")
+        if reconnect_pending:
+            reconnect_pending = False
+            try:
+                if connection is not None:
+                    reconnect(connection)
+            except BaseException as reconnect_exc:
+                reconnect_error = wrap(reconnect_exc)
+                if isinstance(reconnect_error, (AuthError, FatalError)):
+                    raise reconnect_error from reconnect_exc
         try:
             result = operation()
         except BaseException as exc:
@@ -77,6 +87,8 @@ def retry_call(
                     fallback_daily_waits += 1
                     if fallback_daily_waits > DAILY_LIMIT_FALLBACK_WAITS:
                         raise error from exc
+                attempt = 0
+                reconnect_pending = True
                 delay = max(error.retry_after or 0, DAILY_LIMIT_WAIT_SECONDS) * random.uniform(1.0, 1.1)
                 control.throttle(delay, reason=DAILY_LIMIT_REASON)
                 claim_start = getattr(control, "claim_throttle_start", None)

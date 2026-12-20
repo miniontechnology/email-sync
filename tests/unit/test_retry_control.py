@@ -77,6 +77,32 @@ def test_retry_reconnects_on_transient_error(monkeypatch):
     assert connection.reconnects == 1
 
 
+def test_daily_limit_reconnects_and_resets_transient_attempt_budget(monkeypatch):
+    control = NoWaitControl()
+    connection = Reconnectable()
+    monkeypatch.setattr("emailsync.jobs.retry.backoff", lambda _attempt: 0)
+    monkeypatch.setattr("emailsync.jobs.retry.random.uniform", lambda low, _high: low)
+    calls = 0
+    reconnect_counts = []
+
+    def operation():
+        nonlocal calls
+        calls += 1
+        reconnect_counts.append(connection.reconnects)
+        if calls <= 6 or 7 < calls <= 13:
+            raise TransientError("temporary")
+        if calls == 7:
+            raise DailyLimitError("daily limit")
+        return "ok"
+
+    assert retry_call(operation, control, connection=connection) == "ok"
+
+    assert calls == 14
+    assert reconnect_counts[7] == reconnect_counts[6] + 1
+    assert connection.reconnects == 13
+    assert control.throttles == [DAILY_LIMIT_WAIT_SECONDS]
+
+
 def test_throttle_retries_without_reconnect_or_attempt_failure():
     control = NoWaitControl()
     calls = 0
