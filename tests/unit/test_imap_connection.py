@@ -1,6 +1,10 @@
+import imaplib
+
 import pytest
 
-from emailsync.connectors.imap import ImapConnection
+from emailsync.connectors import imap as imap_module
+from emailsync.connectors.imap import ImapConnection, _append_limit
+from emailsync.errors import PermanentError
 from emailsync.options import Endpoint
 
 UIDS = list(range(100000, 101700))
@@ -123,3 +127,74 @@ def test_batched_fetch_ignores_extra_uid_without_replacing_existing_data():
     assert result[UIDS[0]]["header"] == b"Message-ID: <chunked@example.test>\r\n"
     assert result[UIDS[0]]["labels"] == ["Project"]
     assert result[UIDS[0]]["flags"] == ("\\Seen",)
+
+
+class AppendIMAPClient:
+    def __init__(self, error=None):
+        self.error = error
+        self.append_calls = []
+
+    def append(self, folder, raw, **kwargs):
+        self.append_calls.append((folder, raw, kwargs))
+        if self.error:
+            raise self.error
+        return b"[APPENDUID 1 2]"
+
+
+def test_append_limit_refuses_oversized_message_before_network_call():
+    connection = ImapConnection(Endpoint("imap", host="imap.example.test"))
+    client = AppendIMAPClient()
+    connection.client = client
+    connection.append_limit = 1024 * 1024
+
+    with pytest.raises(PermanentError, match="Message is 1.0 MB; the destination accepts at most 1.0 MB"):
+        connection.append("INBOX", b"x" * (1024 * 1024 + 1), (), None)
+
+    assert client.append_calls == []
+
+
+def test_connect_parses_appendlimit_capability(monkeypatch):
+    class LoginClient:
+        normalise_times = True
+
+        def capabilities(self):
+            return [b"IMAP4REV1", b"APPENDLIMIT=4096"]
+
+        def login(self, *_args):
+            pass
+
+        def logout(self):
+            pass
+
+    client = LoginClient()
+    monkeypatch.setattr(imap_module, "IMAPClient", lambda *_args, **_kwargs: client)
+    connection = ImapConnection(Endpoint("imap", host="imap.example.test"))
+
+    assert connection.connect().append_limit == 4096
+    connection.close()
+
+
+def test_bare_appendlimit_has_no_global_limit():
+    assert _append_limit({"APPENDLIMIT=1234"}) == 1234
+    assert _append_limit({"APPENDLIMIT"}) is None
+    connection = ImapConnection(Endpoint("imap", host="imap.example.test"))
+    client = AppendIMAPClient()
+    connection.client = client
+    connection.append_limit = _append_limit({"APPENDLIMIT"})
+
+    connection.append("INBOX", b"x" * (1024 * 1024 + 1), (), None)
+
+    assert len(client.append_calls) == 1
+
+
+def test_append_toobig_reply_includes_message_size():
+    connection = ImapConnection(Endpoint("imap", host="imap.example.test"))
+    client = AppendIMAPClient(imaplib.IMAP4.error("[TOOBIG] Message too large"))
+    connection.client = client
+    raw = b"x" * (2 * 1024 * 1024)
+
+    with pytest.raises(PermanentError) as error:
+        connection.append("INBOX", raw, (), None)
+
+    assert "2.0 MB" in str(error.value)
+    assert "[TOOBIG] Message too large" in str(error.value)

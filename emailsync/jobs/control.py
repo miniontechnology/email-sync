@@ -20,6 +20,10 @@ class RunControl:
         self._shared = _shared if _shared is not None else _SharedRunState()
         self._throttle_lock = threading.Lock()
         self._throttled_until = 0.0
+        self._throttle_reason: str | None = None
+        self._throttle_generation = 0
+        self._throttle_start_reason: str | None = None
+        self._throttle_notified_generation = 0
 
     def child(self) -> "RunControl":
         return RunControl(self._stop, self._abort, self._shared)
@@ -55,10 +59,29 @@ class RunControl:
                 self._shared.error = error
         self._abort.set()
 
-    def throttle(self, seconds: float) -> float:
+    def throttle(self, seconds: float, reason: str | None = None) -> float:
         with self._throttle_lock:
-            self._throttled_until = max(self._throttled_until, time.monotonic() + max(0, seconds))
+            now = time.monotonic()
+            deadline = now + max(0, seconds)
+            if self._throttled_until <= now:
+                self._throttle_generation += 1
+                self._throttle_start_reason = reason
+                self._throttled_until = deadline
+                self._throttle_reason = reason
+            elif deadline > self._throttled_until:
+                self._throttled_until = deadline
+                self._throttle_reason = reason
             return self._throttled_until
+
+    def claim_throttle_start(self, reason: str) -> bool:
+        with self._throttle_lock:
+            if (
+                self._throttle_start_reason != reason
+                or self._throttle_notified_generation == self._throttle_generation
+            ):
+                return False
+            self._throttle_notified_generation = self._throttle_generation
+            return True
 
     @property
     def throttled_until(self) -> float:
@@ -81,12 +104,14 @@ class RunControl:
         return self.stopped or self.aborted
 
     def wait_throttle(self, on_wait=None) -> bool:
-        until = self.throttled_until
+        with self._throttle_lock:
+            until = self._throttled_until
+            reason = self._throttle_reason
         if until <= time.monotonic():
             return self.stopped or self.aborted
         if on_wait:
             when = datetime.fromtimestamp(time.time() + until - time.monotonic()).astimezone()
-            on_wait(f"Throttled by server, waiting until {when:%H:%M}")
+            on_wait(f"{reason or 'Throttled by server'}, waiting until {when:%H:%M}")
         stagger = random.uniform(0, THROTTLE_STAGGER_SECONDS)
         return self.sleep(0, throttle_padding=stagger)
 

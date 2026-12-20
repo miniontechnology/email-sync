@@ -9,6 +9,7 @@ from emailsync.crypto import SecretBox
 from emailsync.db import DONE, FAILED, Store
 from emailsync.errors import (
     AuthError,
+    DailyLimitError,
     FatalError,
     PermanentError,
     ThrottledError,
@@ -81,6 +82,32 @@ def test_error_classification_and_backoff():
     assert all(2 ** (attempt - 1) <= backoff(attempt) <= 2**attempt for attempt in range(1, 5))
 
 
+def test_daily_limit_and_overquota_classification():
+    gmail_limit = RuntimeError("[OVERQUOTA] Account exceeded command or bandwidth limits")
+
+    assert classify(gmail_limit) is DailyLimitError
+    assert isinstance(wrap(gmail_limit), DailyLimitError)
+    assert classify(RuntimeError("[THROTTLED] try again later")) is ThrottledError
+    assert classify(RuntimeError("[OVERQUOTA] over quota")) is FatalError
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "[TOOBIG] message",
+        "ErrorMessageSizeExceeded",
+        "message too large",
+        "message too big",
+        "message size exceeds the server limit",
+        "exceeds the maximum message size",
+        "[THROTTLED] message too large",
+    ],
+)
+def test_message_size_markers_are_permanent(message):
+    assert classify(RuntimeError(message)) is PermanentError
+    assert isinstance(wrap(RuntimeError(message)), PermanentError)
+
+
 def test_retry_after_seconds_parses_seconds_and_http_dates():
     assert retry_after_seconds("12") == 12
     assert retry_after_seconds("1.5") == 1.5
@@ -138,6 +165,22 @@ def test_http_status_error_retry_after_classification_and_wrap():
     )
     assert classify(text_throttle) is ThrottledError
     assert wrap(text_throttle).retry_after == 7
+
+
+def test_google_daily_limit_http_error_uses_body_and_retry_after():
+    response = httpx.Response(
+        403,
+        headers={"Retry-After": "7200"},
+        json={"error": {"errors": [{"reason": "dailyLimitExceeded"}]}},
+        request=httpx.Request("GET", "https://example.test/resource"),
+    )
+    with pytest.raises(httpx.HTTPStatusError) as error:
+        response.raise_for_status()
+
+    assert classify(error.value) is DailyLimitError
+    wrapped = wrap(error.value)
+    assert isinstance(wrapped, DailyLimitError)
+    assert wrapped.retry_after == 7200
 
 
 def test_stalwart_limit_classification_and_retry_after():

@@ -6,7 +6,7 @@ import time
 import pytest
 
 from emailsync import db
-from emailsync.errors import PermanentError, RunStopped, ThrottledError, TransientError
+from emailsync.errors import DailyLimitError, PermanentError, RunStopped, ThrottledError, TransientError
 from emailsync.jobs.control import RunControl
 from emailsync.jobs.retry import MAX_ATTEMPTS, MAX_THROTTLES
 from emailsync.mail.pipeline import MailMigration
@@ -49,7 +49,7 @@ class ImmediateThrottleControl(RunControl):
         self.pending_waits = 0
         self.throttle_waits = 0
 
-    def throttle(self, seconds):
+    def throttle(self, seconds, reason=None):
         self.throttle_delays.append(seconds)
         self.pending_waits += 1
 
@@ -68,7 +68,7 @@ class StopAfterThrottleControl(RunControl):
         super().__init__()
         self.throttled = False
 
-    def throttle(self, seconds):
+    def throttle(self, seconds, reason=None):
         self.throttled = True
         return super().throttle(seconds)
 
@@ -168,6 +168,30 @@ def test_completed_with_errors_counts_as_a_successful_full_check(tmp_path):
 
     assert run_migration(store, job_id, state).status == "completed_with_errors"
     assert store.get_job(job_id)["last_full_check_at"] is not None
+
+
+def test_daily_limit_failure_is_retried_on_a_later_run(tmp_path, monkeypatch):
+    store, job_id = make_store(tmp_path)
+    state = FakeMailState({"INBOX": [FakeMail("mid:daily", b"message", ["INBOX"])]})
+    state.append_errors = [DailyLimitError("daily limit reached")]
+    monkeypatch.setattr("emailsync.jobs.retry.MAX_DAILY_LIMIT_WAITS", 0)
+
+    first_run = run_migration(
+        store, job_id, state, Options(verify=False, workers=1), control=ImmediateThrottleControl()
+    )
+
+    assert first_run.status == "completed_with_errors"
+    assert first_run.retryable == 0
+    assert state.upload_count == 1
+    assert state.destination.get("INBOX", []) == []
+    assert store.ledger_items(job_id, "mail")[0]["status"] == db.FAILED
+
+    second_run = run_migration(
+        store, job_id, state, Options(verify=False, workers=1), control=ImmediateThrottleControl()
+    )
+
+    assert second_run.status == "completed"
+    assert state.destination["INBOX"] == ["mid:daily"]
 
 
 def test_destination_preseeded_by_other_tool_copies_only_missing(tmp_path):
@@ -332,6 +356,29 @@ def test_server_permanent_append_rejection_remains_failed(tmp_path):
     assert result.retryable == 0
     assert store.ledger_items(job_id, "mail")[0]["status"] == db.FAILED
     assert control.throttle_delays == []
+
+
+def test_oversized_message_is_failed_without_retry_and_run_continues(tmp_path):
+    store, job_id = make_store(tmp_path)
+    state = FakeMailState(
+        {
+            "INBOX": [
+                FakeMail("mid:large", b"x" * (2 * 1024 * 1024), ["INBOX"]),
+                FakeMail("mid:small", b"small", ["INBOX"]),
+            ]
+        }
+    )
+    state.append_errors = [PermanentError("Destination rejected the message as too large (2.0 MB): [TOOBIG]")]
+
+    result = run_migration(store, job_id, state, Options(verify=False, workers=1))
+
+    assert result.status == "completed_with_errors"
+    assert result.retryable == 0
+    assert state.destination["INBOX"] == ["mid:small"]
+    assert state.upload_count == 2
+    failed = next(row for row in store.ledger_items(job_id, "mail") if row["match_key"] == "mid:large")
+    assert failed["status"] == db.FAILED
+    assert "2.0 MB" in failed["error"]
 
 
 def test_transient_upload_failures_are_counted_as_retryable(tmp_path, monkeypatch):

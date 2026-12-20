@@ -1,8 +1,10 @@
 import random
 from collections.abc import Callable
+from datetime import datetime, timedelta
 
 from emailsync.errors import (
     AuthError,
+    DailyLimitError,
     FatalError,
     PermanentError,
     RunStopped,
@@ -15,6 +17,14 @@ from emailsync.errors import (
 
 MAX_ATTEMPTS = 7
 MAX_THROTTLES = 50
+DAILY_LIMIT_WAIT_SECONDS = 3600.0
+MAX_DAILY_LIMIT_WAITS = 48
+DAILY_LIMIT_REASON = "Daily limit reached on the server"
+
+
+def daily_limit_warning(part: str, delay: float) -> str:
+    when = datetime.now().astimezone() + timedelta(seconds=delay)
+    return f"{part}: daily limit reached on the server; resuming automatically at {when:%H:%M}"
 
 
 def reconnect(connection) -> None:
@@ -38,10 +48,12 @@ def retry_call(
     on_wait=None,
     attempts: int = MAX_ATTEMPTS,
     on_retry: Callable[[int, BaseException], None] | None = None,
+    on_throttle: Callable[[float, BaseException], None] | None = None,
 ):
     attempt = 0
     throttles = 0
     no_hint_throttles = 0
+    daily_waits = 0
     while not control.stopped and not control.aborted:
         if control.wait_throttle(on_wait):
             raise RunStopped("Run stopped before the operation completed")
@@ -55,6 +67,16 @@ def retry_call(
                 raise error from None
             if isinstance(error, (AuthError, FatalError)):
                 raise error from exc
+            if isinstance(error, DailyLimitError):
+                daily_waits += 1
+                if daily_waits > MAX_DAILY_LIMIT_WAITS:
+                    raise error from exc
+                delay = max(error.retry_after or 0, DAILY_LIMIT_WAIT_SECONDS) * random.uniform(1.0, 1.1)
+                control.throttle(delay, reason=DAILY_LIMIT_REASON)
+                claim_start = getattr(control, "claim_throttle_start", None)
+                if on_throttle and (claim_start is None or claim_start(DAILY_LIMIT_REASON)):
+                    on_throttle(delay, error)
+                continue
             if isinstance(error, ThrottledError):
                 throttles += 1
                 if throttles > MAX_THROTTLES:

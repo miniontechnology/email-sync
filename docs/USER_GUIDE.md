@@ -341,6 +341,8 @@ defaults to four, and `EMAIL_SYNC_AUTO_RESUME` defaults to true after a restart.
 The application keeps progress ledgers so it can resume interrupted work and reconcile source
 items against the destination before importing again. A stopped or interrupted write is not
 recorded as complete. Re-running a job rechecks destination state to avoid duplicate imports.
+Sleeping daily-limit waits remain visible as running jobs; with the default
+`EMAIL_SYNC_AUTO_RESUME=true`, a restart requeues the work from its ledgers.
 Destination edits are protected where the code has an ownership baseline: settings outputs are
 replaced only while their content still matches the job's recorded copy, and destination-only mail
 flag edits are preserved unless the same flag changed at the source. For tracked one-way
@@ -353,6 +355,10 @@ server retry hints; without a usable throttle hint, waits increase from 60 secon
 non-settings parts receive one fresh retry pass 60 seconds after the run. Settings items are
 excluded from that pass. Pause, cancel, or fatal abort stops all parts; a write interrupted before
 completion is reconciled on the next run before another import.
+
+Daily-limit responses show the next resume time and wait at least an hour per retry, for up to 48
+waits. Jitter and longer server retry hints can extend the elapsed time. If the limit persists,
+remaining items are failed and can be retried by resuming the job later.
 
 For retry and backoff details, see [Architecture](ARCHITECTURE.md).
 
@@ -367,6 +373,7 @@ For retry and backoff details, see [Architecture](ARCHITECTURE.md).
 | Stalwart impersonation fails | Confirm the Stalwart admin has the impersonation permission and use the account's `user%admin` format with the correct **Act as mailbox** value. |
 | EWS connection fails | Use the full service URL, including `/EWS/Exchange.asmx`; autodiscover is not used. |
 | Throttling or “retry after” appears | The job waits according to the server's retry hint or fallback backoff, then continues. Avoid manually starting duplicate jobs. |
+| Message exceeds the destination size limit | That message is recorded as a permanent failure with its size; other messages continue. Reduce or omit it before retrying. |
 | Job is **completed with errors** | Open **Failed items**, address permanent errors or reauthorize, then choose **Resume / retry failed**. Temporary failures may receive an automatic retry pass. |
 | Folder picker is empty for Takeout mail | Save and run a dry run so Email Sync can read and index the mbox labels, then reload the picker. |
 | Large Takeout export upload fails | Use the mounted import directory. The web upload limit is controlled by `EMAIL_SYNC_MAX_UPLOAD_MB`, default `2048` MiB. |

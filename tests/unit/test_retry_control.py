@@ -1,3 +1,4 @@
+import re
 import threading
 import time
 
@@ -5,6 +6,7 @@ import pytest
 
 from emailsync.errors import (
     AuthError,
+    DailyLimitError,
     RunStopped,
     ThrottledError,
     TransientError,
@@ -12,7 +14,15 @@ from emailsync.errors import (
     throttle_backoff,
 )
 from emailsync.jobs.control import RunControl, TaskResult
-from emailsync.jobs.retry import MAX_ATTEMPTS, retry_call
+from emailsync.jobs.retry import (
+    DAILY_LIMIT_REASON,
+    DAILY_LIMIT_WAIT_SECONDS,
+    MAX_ATTEMPTS,
+    MAX_DAILY_LIMIT_WAITS,
+    MAX_THROTTLES,
+    daily_limit_warning,
+    retry_call,
+)
 
 
 def test_task_result_retryable_preserves_existing_equality_and_repr():
@@ -40,7 +50,7 @@ class NoWaitControl:
     def wait_throttle(self, _on_wait=None):
         return self.stopped
 
-    def throttle(self, seconds):
+    def throttle(self, seconds, reason=None):
         self.throttles.append(seconds)
 
     def sleep(self, _seconds):
@@ -78,6 +88,86 @@ def test_throttle_retries_without_reconnect_or_attempt_failure():
 
     assert retry_call(operation, control) == "ok"
     assert calls == 2
+
+
+def test_daily_limit_waits_separately_from_generic_throttle_budget(monkeypatch):
+    control = NoWaitControl()
+    monkeypatch.setattr("emailsync.jobs.retry.random.uniform", lambda low, _high: low)
+    calls = 0
+
+    def operation():
+        nonlocal calls
+        calls += 1
+        if calls <= MAX_THROTTLES - 1:
+            raise ThrottledError("slow down", 0)
+        if calls <= MAX_THROTTLES + 1:
+            raise DailyLimitError("daily limit")
+        if calls == MAX_THROTTLES + 2:
+            raise ThrottledError("slow down", 0)
+        return "ok"
+
+    assert retry_call(operation, control) == "ok"
+    assert calls == MAX_THROTTLES + 3
+    assert control.throttles.count(DAILY_LIMIT_WAIT_SECONDS) == 2
+
+
+def test_daily_limit_warning_shows_automatic_resume_time():
+    assert re.fullmatch(
+        r"Mail: daily limit reached on the server; resuming automatically at \d{2}:\d{2}",
+        daily_limit_warning("Mail", 0),
+    )
+
+
+def test_daily_limit_retries_after_a_few_hourly_waits(monkeypatch):
+    control = NoWaitControl()
+    monkeypatch.setattr("emailsync.jobs.retry.random.uniform", lambda low, _high: low)
+    calls = 0
+    notices = []
+
+    def operation():
+        nonlocal calls
+        calls += 1
+        if calls <= 3:
+            raise DailyLimitError("daily limit")
+        return "ok"
+
+    assert (
+        retry_call(
+            operation,
+            control,
+            on_throttle=lambda delay, error: notices.append((delay, error)),
+        )
+        == "ok"
+    )
+    assert control.throttles == [DAILY_LIMIT_WAIT_SECONDS] * 3
+    assert [delay for delay, _error in notices] == [DAILY_LIMIT_WAIT_SECONDS] * 3
+
+
+def test_daily_limit_honors_longer_retry_after(monkeypatch):
+    control = NoWaitControl()
+    monkeypatch.setattr("emailsync.jobs.retry.random.uniform", lambda low, _high: low)
+
+    def operation():
+        if not control.throttles:
+            raise DailyLimitError("daily limit", 7200)
+        return "ok"
+
+    assert retry_call(operation, control) == "ok"
+    assert control.throttles == [7200]
+
+
+def test_daily_limit_raises_after_48_waits(monkeypatch):
+    control = NoWaitControl()
+    monkeypatch.setattr("emailsync.jobs.retry.random.uniform", lambda low, _high: low)
+
+    def operation():
+        raise DailyLimitError("daily limit")
+
+    with pytest.raises(DailyLimitError):
+        retry_call(operation, control)
+
+    assert MAX_DAILY_LIMIT_WAITS == 48
+    assert control.throttles == [DAILY_LIMIT_WAIT_SECONDS] * MAX_DAILY_LIMIT_WAITS
 
 
 @pytest.mark.parametrize(("attempt", "delay"), [(1, 2), (2, 4), (7, 120), (10, 120)])
@@ -254,6 +344,102 @@ def test_child_throttle_deadlines_are_isolated():
     assert sibling.throttled_until == 0
 
 
+def test_daily_limit_wait_is_isolated_to_one_child_control(monkeypatch):
+    parent = RunControl()
+    limited = parent.child()
+    sibling = parent.child()
+    monkeypatch.setattr(limited, "wait_throttle", lambda _on_wait=None: False)
+    calls = 0
+
+    def operation():
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise DailyLimitError("daily limit")
+        return "ok"
+
+    assert retry_call(operation, limited) == "ok"
+    assert limited.throttled_until > time.monotonic()
+    assert sibling.throttled_until == 0
+
+
+def test_daily_limit_warning_is_deduped_across_workers():
+    class NoWaitRunControl(RunControl):
+        def wait_throttle(self, _on_wait=None):
+            return self.stopped or self.aborted
+
+    control = NoWaitRunControl()
+    barrier = threading.Barrier(2)
+    call_counts = {}
+    call_lock = threading.Lock()
+    notices = []
+
+    def operation():
+        thread_id = threading.get_ident()
+        with call_lock:
+            count = call_counts.get(thread_id, 0)
+            call_counts[thread_id] = count + 1
+        if count == 0:
+            barrier.wait(timeout=1)
+            raise DailyLimitError("daily limit")
+        return "ok"
+
+    results = []
+
+    def run():
+        result = retry_call(
+            operation,
+            control,
+            on_throttle=lambda delay, _error: notices.append(delay),
+        )
+        results.append(result)
+
+    workers = [threading.Thread(target=run) for _ in range(2)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(1)
+
+    assert all(not worker.is_alive() for worker in workers)
+    assert results == ["ok", "ok"]
+    assert len(notices) == 1
+    assert notices[0] >= DAILY_LIMIT_WAIT_SECONDS
+
+
+def test_daily_limit_warning_repeats_after_previous_wait_expires(monkeypatch):
+    class NoWaitRunControl(RunControl):
+        def wait_throttle(self, _on_wait=None):
+            return self.stopped or self.aborted
+
+    now = [100.0]
+    monkeypatch.setattr("emailsync.jobs.control.time.monotonic", lambda: now[0])
+    monkeypatch.setattr("emailsync.jobs.retry.random.uniform", lambda low, _high: low)
+    control = NoWaitRunControl()
+    notices = []
+
+    def run_one_wait():
+        calls = 0
+
+        def operation():
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise DailyLimitError("daily limit")
+            return "ok"
+
+        return retry_call(
+            operation,
+            control,
+            on_throttle=lambda delay, _error: notices.append(delay),
+        )
+
+    assert run_one_wait() == "ok"
+    now[0] = control.throttled_until
+    assert run_one_wait() == "ok"
+
+    assert notices == [DAILY_LIMIT_WAIT_SECONDS, DAILY_LIMIT_WAIT_SECONDS]
+
+
 def test_parent_stop_stops_child():
     parent = RunControl()
     child = parent.child()
@@ -373,6 +559,35 @@ def test_wait_throttle_adds_stagger(monkeypatch):
     assert sleeps == [(0, 5)]
 
 
+@pytest.mark.parametrize(
+    ("reason", "expected"),
+    [
+        (DAILY_LIMIT_REASON, DAILY_LIMIT_REASON),
+        (None, "Throttled by server"),
+    ],
+)
+def test_wait_throttle_displays_latest_reason(monkeypatch, reason, expected):
+    control = RunControl()
+    control.throttle(60, reason="older reason")
+    control.throttle(60, reason=reason)
+    messages = []
+    monkeypatch.setattr(control, "sleep", lambda *_args, **_kwargs: False)
+
+    assert not control.wait_throttle(messages.append)
+    assert messages[0].startswith(f"{expected}, waiting until ")
+
+
+def test_wait_throttle_keeps_reason_when_deadline_is_not_extended(monkeypatch):
+    control = RunControl()
+    control.throttle(60, reason=DAILY_LIMIT_REASON)
+    control.throttle(1, reason=None)
+    messages = []
+    monkeypatch.setattr(control, "sleep", lambda *_args, **_kwargs: False)
+
+    assert not control.wait_throttle(messages.append)
+    assert messages[0].startswith(f"{DAILY_LIMIT_REASON}, waiting until ")
+
+
 def test_wait_throttle_keeps_stagger_after_shared_deadline_extension(monkeypatch):
     control = RunControl()
     now = [100.0]
@@ -412,7 +627,12 @@ def test_wait_throttle_returns_promptly_when_stopped():
     assert time.monotonic() - started < 0.5
 
 
-def test_retry_call_stops_promptly_during_throttle_wait(monkeypatch):
+@pytest.mark.parametrize(
+    "error",
+    [ThrottledError("slow down", 60), DailyLimitError("daily limit")],
+)
+@pytest.mark.parametrize("reason", ["pause", "cancel"])
+def test_retry_call_stops_promptly_during_throttle_wait(monkeypatch, error, reason):
     control = RunControl()
     calls = 0
     stopped_errors = []
@@ -423,7 +643,7 @@ def test_retry_call_stops_promptly_during_throttle_wait(monkeypatch):
         nonlocal calls
         calls += 1
         operation_started.set()
-        raise ThrottledError("slow down", 60)
+        raise error
 
     def run():
         try:
@@ -437,7 +657,7 @@ def test_retry_call_stops_promptly_during_throttle_wait(monkeypatch):
     deadline = time.monotonic() + 1
     while control.throttled_until <= time.monotonic() and time.monotonic() < deadline:
         time.sleep(0.005)
-    control.stop("cancel")
+    control.stop(reason)
     worker.join(0.5)
 
     assert not worker.is_alive()

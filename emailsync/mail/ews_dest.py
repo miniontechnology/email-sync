@@ -10,7 +10,16 @@ from exchangelib.errors import ErrorItemNotFound
 from exchangelib.folders import Messages
 
 from emailsync.connectors.ews import call_ews, make_ews_account, release_ews_account
-from emailsync.errors import AuthError, FatalError, PermanentError, RunStopped, SyncError, wrap
+from emailsync.errors import (
+    AuthError,
+    FatalError,
+    PermanentError,
+    RunStopped,
+    SyncError,
+    format_message_size,
+    is_size_limit_error,
+    wrap,
+)
 from emailsync.mail.dest import StateApplyResult
 from emailsync.mail.ews_folders import EwsFolderEntry, walk_ews_folders
 from emailsync.mail.fingerprint import key_from_ews
@@ -239,7 +248,15 @@ class EwsDest:
             if delivery_time is not None:
                 kwargs["ews_delivery_time"] = delivery_time
             item = Message(**kwargs)
-            call_ews(item.save)
+            try:
+                call_ews(item.save)
+            except Exception as exc:
+                if type(exc).__name__ == "ErrorMessageSizeExceeded" or is_size_limit_error(exc):
+                    raise PermanentError(
+                        "Destination rejected the message as too large "
+                        f"({format_message_size(len(raw))}): {exc}"
+                    ) from exc
+                raise
             item_id = str(getattr(item, "id", "") or "")
             if not item_id:
                 raise PermanentError("EWS did not return an ID for the created message")

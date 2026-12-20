@@ -4,7 +4,15 @@ from urllib.parse import quote, urlsplit, urlunsplit
 
 import httpx
 
-from emailsync.errors import AuthError, PermanentError, SyncError, ThrottledError, TransientError, wrap
+from emailsync.errors import (
+    AuthError,
+    PermanentError,
+    SyncError,
+    ThrottledError,
+    TransientError,
+    format_message_size,
+    wrap,
+)
 from emailsync.mail.state import normalize_flags
 from emailsync.oauth import OAuthBearerAuth
 from emailsync.options import Endpoint
@@ -93,6 +101,7 @@ class JmapClient:
         self.download_url = ""
         self.max_objects_in_get = 500
         self.max_calls = 16
+        self.max_size_upload: int | None = None
 
     def _new_http(self):
         endpoint = self.endpoint
@@ -151,6 +160,8 @@ class JmapClient:
         core = self.session.get("capabilities", {}).get(CORE, {})
         self.max_objects_in_get = int(core.get("maxObjectsInGet", 500) or 500)
         self.max_calls = int(core.get("maxCallsInRequest", 16) or 16)
+        max_size_upload = core.get("maxSizeUpload")
+        self.max_size_upload = int(max_size_upload) if max_size_upload is not None else None
         return self
 
     def close(self) -> None:
@@ -188,11 +199,24 @@ class JmapClient:
         return data["methodResponses"]
 
     def upload(self, data: bytes, content_type: str = "message/rfc822") -> str:
+        size = len(data)
+        if self.max_size_upload is not None and size > self.max_size_upload:
+            raise PermanentError(
+                f"Message is {format_message_size(size)}; the destination accepts at most "
+                f"{format_message_size(self.max_size_upload)}"
+            )
         url = self.upload_url.replace("{accountId}", self.account_id)
         try:
             r = self.http.post(url, content=data, headers={"Content-Type": content_type})
             r.raise_for_status()
             return r.json()["blobId"]
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 413:
+                detail = exc.response.text.strip() or f"HTTP {exc.response.status_code}"
+                raise PermanentError(
+                    f"Destination rejected the message as too large ({format_message_size(size)}): {detail}"
+                ) from exc
+            raise wrap(exc) from exc
         except Exception as exc:
             raise wrap(exc) from exc
 

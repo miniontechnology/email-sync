@@ -34,7 +34,7 @@ from emailsync.errors import (
     wrap,
 )
 from emailsync.jobs.control import TaskResult
-from emailsync.jobs.retry import retry_call
+from emailsync.jobs.retry import daily_limit_warning, retry_call
 from emailsync.options import JobConfig
 
 
@@ -283,6 +283,9 @@ class DavMigration:
             on_wait=self.progress.set_message,
             on_retry=lambda attempt, error: self.log(
                 "warning", f"Temporary server error; retry {attempt}: {error}"
+            ),
+            on_throttle=lambda delay, _error: self.log(
+                "warning", daily_limit_warning(self.kind.capitalize(), delay)
             ),
         )
 

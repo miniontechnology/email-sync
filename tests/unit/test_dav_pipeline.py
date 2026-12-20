@@ -184,7 +184,7 @@ class StopAfterThrottleControl(RunControl):
         super().__init__()
         self.throttled = False
 
-    def throttle(self, seconds):
+    def throttle(self, seconds, reason=None):
         self.throttled = True
         return super().throttle(seconds)
 
