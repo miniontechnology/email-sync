@@ -2871,6 +2871,11 @@ def test_proton_bridge_layout_roundtrips_through_edit_and_clone(tmp_path):
             data=edit_form_data(proton_bridge_layout="on"),
             follow_redirects=False,
         )
+        imap_response = client.post(
+            f"/jobs/{imap_job_id}/edit",
+            data=edit_form_data(mail_source_type="imap", proton_bridge_layout="on"),
+            follow_redirects=False,
+        )
 
     assert edit_page.status_code == 200
     assert "data-proton-bridge-layout hidden" in edit_page.text
@@ -2878,36 +2883,17 @@ def test_proton_bridge_layout_roundtrips_through_edit_and_clone(tmp_path):
     assert imap_edit_page.status_code == 200
     assert "data-proton-bridge-layout hidden" not in imap_edit_page.text
     assert response.status_code == 303
-    saved_job = store.get_job(job_id)
-    saved = manager._load_config(saved_job, resolve=False)
-    assert saved.options.proton_bridge_layout is True
-    assert _config_to_values(saved_job["config"])["proton_bridge_layout"] == "on"
+    assert imap_response.status_code == 303
+    gmail_saved = manager._load_config(store.get_job(job_id), resolve=False)
+    assert gmail_saved.options.proton_bridge_layout is False
+    imap_saved_job = store.get_job(imap_job_id)
+    imap_saved = manager._load_config(imap_saved_job, resolve=False)
+    assert imap_saved.options.proton_bridge_layout is True
+    assert _config_to_values(imap_saved_job["config"])["proton_bridge_layout"] == "on"
 
-    clone_id = manager.clone(job_id)
+    clone_id = manager.clone(imap_job_id)
     clone = manager._load_config(store.get_job(clone_id), resolve=False)
     assert clone.options.proton_bridge_layout is True
-
-
-def test_proton_bridge_layout_is_not_saved_for_ews_source(tmp_path):
-    settings, store, manager = make_manager(tmp_path)
-    job_id = completed_job(manager, store, mail_config())
-    manager._schedule_once = lambda: None
-
-    with TestClient(create_app(settings, store, manager)) as client:
-        response = client.post(
-            f"/jobs/{job_id}/edit",
-            data=edit_form_data(
-                mail_source_type="ews",
-                mail_source_url="https://mail.example.test/EWS/Exchange.asmx",
-                proton_bridge_layout="on",
-            ),
-            follow_redirects=False,
-        )
-
-    assert response.status_code == 303
-    saved = manager._load_config(store.get_job(job_id), resolve=False)
-    assert saved.endpoints["mail"]["source"].type == "ews"
-    assert saved.options.proton_bridge_layout is False
 
 
 def test_two_way_contacts_only_ignores_stale_proton_layout_checkbox(tmp_path):
@@ -2937,6 +2923,7 @@ def test_two_way_contacts_only_ignores_stale_proton_layout_checkbox(tmp_path):
     assert response.status_code == 303
     saved = manager._load_config(store.get_job(job_id), resolve=False)
     assert saved.options.two_way is True
+    assert saved.endpoints["mail"]["source"] is None
     assert saved.options.proton_bridge_layout is False
 
 
