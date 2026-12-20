@@ -17,7 +17,7 @@ from emailsync.dav.graph_source import GraphSource
 from emailsync.dav.jmap_dest import JmapDavDestination
 from emailsync.dav.source import DavSource, hash_for_uid
 from emailsync.dav.twoway import DavTwoWayReconciler
-from emailsync.dav.vobjects import content_hash
+from emailsync.dav.vobjects import content_hash, suppress_scheduling
 from emailsync.errors import (
     AuthError,
     FatalError,
@@ -130,9 +130,13 @@ class DavDestination:
         return out
 
     def put(self, collection, filename, data):
+        if self.kind == "calendars":
+            data = suppress_scheduling(data)
         return self.client.put(collection, filename, data)
 
     def update(self, collection, ref, etag, data):
+        if self.kind == "calendars":
+            data = suppress_scheduling(data)
         return self.client.update(ref, data, etag)
 
     def delete(self, ref, etag):

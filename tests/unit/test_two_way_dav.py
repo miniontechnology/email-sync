@@ -3,9 +3,9 @@ import sqlite3
 
 from emailsync import db
 from emailsync.dav.pipeline import DavMigration
-from emailsync.dav.source import DavItem, DavScope, _decode_objects
+from emailsync.dav.source import DavItem, DavScope, DavSource, _decode_objects
 from emailsync.dav.twoway import DavTwoWayReconciler
-from emailsync.dav.vobjects import content_hash
+from emailsync.dav.vobjects import content_hash, suppress_scheduling
 from emailsync.errors import PermanentError
 from emailsync.jobs.control import RunControl
 from emailsync.options import Endpoint, JobConfig, Options
@@ -923,6 +923,99 @@ def test_reformatted_ics_readback_does_not_create_a_false_edit(tmp_path):
 
     assert len(dest.update_calls) == 1
     assert source.update_calls == []
+
+
+def test_same_changed_event_with_scheduling_marker_converges_after_one_push(tmp_path):
+    store = db.Store(tmp_path / "scheduling-marker-conflict.db")
+    job_id = store.create_job("DAV", {}, None)
+    source_item = _with_ref(
+        _event("event-1", "Original"),
+        "source:Calendar/event-1.ics",
+        '"s1"',
+    )
+    destination_item = _with_ref(
+        _event("event-1", "Original"),
+        "dest:Calendar/event-1.ics",
+        '"d1"',
+    )
+    source = _FakeSource(
+        "calendars",
+        {"Calendar": [source_item]},
+        scopes=[DavScope("Calendar", {"href": "source:Calendar", "displayname": "Calendar"})],
+    )
+    dest = _FakeDest(
+        "calendars",
+        {"dest:Calendar": [destination_item]},
+        collections=[{"href": "dest:Calendar", "displayname": "Calendar"}],
+    )
+    reconciler, source, dest, _progress, _logs = _reconciler(
+        store, job_id, "calendars", source.items_by_scope, dest.destination, source=source, dest=dest
+    )
+    reconciler.reconcile(baseline=True)
+    update = dest.update
+
+    def update_with_marker(collection, ref, etag, data):
+        return update(collection, ref, etag, suppress_scheduling(data))
+
+    dest.update = update_with_marker
+
+    changed = _event("event-1", "Same event", "20240201T000000Z")
+    changed_data = changed.data.replace(
+        b"DTSTART:20240102T120000Z",
+        b"ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:bob@example.org\r\nDTSTART:20240102T120000Z",
+    )
+    marked_data = suppress_scheduling(changed_data)
+    source.items_by_scope["Calendar"][0] = _with_ref(
+        DavItem(changed.uid, changed_data, changed.fingerprint),
+        source_item.ref,
+        source_item.etag,
+    )
+    dest.destination["dest:Calendar"][0] = _with_ref(
+        DavItem(changed.uid, marked_data, changed.fingerprint),
+        destination_item.ref,
+        destination_item.etag,
+    )
+
+    reconciler.reconcile()
+
+    pair = store.dav_pairs_get_all(job_id, "calendars")["Calendar|event-1"]
+    writes = len(dest.update_calls) + len(source.update_calls)
+    assert writes == 1
+    assert pair["state"] == "synced"
+    assert pair["src_hash"] != pair["dst_hash"]
+    assert pair["src_hash"] == content_hash(source.items_by_scope["Calendar"][0].data)
+    assert pair["dst_hash"] == content_hash(dest.destination["dest:Calendar"][0].data)
+
+    reconciler.reconcile()
+
+    assert len(dest.update_calls) + len(source.update_calls) == writes
+
+
+def test_caldav_source_copy_back_and_push_writes_suppress_scheduling():
+    class Client:
+        def __init__(self):
+            self.put_calls = []
+            self.update_calls = []
+
+        def put(self, collection, filename, data):
+            self.put_calls.append((collection, filename, data))
+            return "created"
+
+        def update(self, ref, data, etag):
+            self.update_calls.append((ref, data, etag))
+            return True
+
+    client = Client()
+    source = DavSource(Endpoint("caldav", url="https://dav.example.test"), "calendars")
+    source.client = client
+    collection = {"href": "https://dav.example.test/calendar/"}
+    data = b"BEGIN:VEVENT\r\nORGANIZER:mailto:person@example.com\r\nEND:VEVENT\r\n"
+    marked = b"BEGIN:VEVENT\r\nORGANIZER;SCHEDULE-AGENT=CLIENT:mailto:person@example.com\r\nEND:VEVENT\r\n"
+
+    assert source.put(collection, "event.ics", data) == "created"
+    assert source.update(collection, "event-ref", '"etag-1"', data) is True
+    assert client.put_calls == [(collection, "event.ics", marked)]
+    assert client.update_calls == [("event-ref", marked, '"etag-1"')]
 
 
 def test_dav_conflict_uses_rev_and_source_wins_when_missing_or_equal(tmp_path):

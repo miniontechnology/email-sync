@@ -11,6 +11,106 @@ def _unfold(text: str) -> str:
     return re.sub(r"\r?\n[ \t]", "", text)
 
 
+def _find_unquoted(text: str, character: str) -> int | None:
+    quoted = False
+    escaped = False
+    for index, current in enumerate(text):
+        if quoted and escaped:
+            escaped = False
+        elif quoted and current == "\\":
+            escaped = True
+        elif current == '"':
+            quoted = not quoted
+        elif current == character and not quoted:
+            return index
+    return None
+
+
+def _split_unquoted(text: str, character: str) -> list[str]:
+    parts = []
+    start = 0
+    quoted = False
+    escaped = False
+    for index, current in enumerate(text):
+        if quoted and escaped:
+            escaped = False
+        elif quoted and current == "\\":
+            escaped = True
+        elif current == '"':
+            quoted = not quoted
+        elif current == character and not quoted:
+            parts.append(text[start:index])
+            start = index + 1
+    parts.append(text[start:])
+    return parts
+
+
+def _suppress_scheduling_property(line: str) -> str | None:
+    separator = _find_unquoted(line, ":")
+    if separator is None:
+        return None
+    parameters = _split_unquoted(line[:separator], ";")
+    if parameters[0].upper() not in {"ATTENDEE", "ORGANIZER"}:
+        return None
+    kept = [parameters[0]]
+    for parameter in parameters[1:]:
+        name = parameter.split("=", 1)[0].strip().upper()
+        if name not in {"SCHEDULE-AGENT", "SCHEDULE-FORCE-SEND"}:
+            kept.append(parameter)
+    return ";".join([*kept, "SCHEDULE-AGENT=CLIENT"]) + line[separator:]
+
+
+def _fold_content_line(line: str) -> list[str]:
+    folded = []
+    current = []
+    octets = 0
+    for character in line:
+        size = len(character.encode("utf-8", "surrogateescape"))
+        if octets + size > 75:
+            folded.append("".join(current))
+            current = [" "]
+            octets = 1
+        current.append(character)
+        octets += size
+    folded.append("".join(current))
+    return folded
+
+
+def suppress_scheduling(data: bytes | str) -> bytes | str:
+    is_bytes = isinstance(data, bytes)
+    text = data.decode("utf-8", "surrogateescape") if is_bytes else data
+    parts = re.split(r"(\r\n|\n|\r)", text)
+    physical_lines = [
+        (parts[index], parts[index + 1] if index + 1 < len(parts) else "")
+        for index in range(0, len(parts), 2)
+    ]
+    default_ending = next((ending for _line, ending in physical_lines if ending), "\r\n")
+    groups = []
+    for line, ending in physical_lines:
+        if line.startswith((" ", "\t")) and groups:
+            groups[-1].append((line, ending))
+        else:
+            groups.append([(line, ending)])
+
+    output = []
+    changed = False
+    for group in groups:
+        unfolded = group[0][0] + "".join(line[1:] for line, _ending in group[1:])
+        updated = _suppress_scheduling_property(unfolded)
+        if updated is None or updated == unfolded:
+            output.extend(line + ending for line, ending in group)
+            continue
+        changed = True
+        line_ending = next((ending for _line, ending in group if ending), default_ending)
+        final_ending = group[-1][1]
+        output.append(line_ending.join(_fold_content_line(updated)) + final_ending)
+
+    if not changed:
+        return data
+    result = "".join(output)
+    return result.encode("utf-8", "surrogateescape") if is_bytes else result
+
+
 def split_vcards(text: str) -> list[str]:
     lines = _unfold(text).splitlines()
     cards = []

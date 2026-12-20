@@ -1,5 +1,6 @@
 import base64
 import json
+import time
 import warnings
 from datetime import UTC, datetime
 from email import message_from_bytes
@@ -38,6 +39,8 @@ pytestmark = pytest.mark.integration
 ROOT = Path(__file__).parent
 STALWART_USER = "alice@example.org"
 STALWART_PASSWORD = "Vx7-quartz-Falcon-river"
+STALWART_BOB = "bob@example.org"
+STALWART_BOB_PASSWORD = "V7q!M3p9X2rL8sK4"
 
 
 def _job_failure_context(store, job_id):
@@ -141,6 +144,49 @@ def _clear_stalwart():
                     conn.expunge()
             except Exception:
                 continue
+    finally:
+        conn.logout()
+
+
+def _bob_message_ids_for_calendar_uid(uid):
+    conn = IMAPClient("127.0.0.1", port=10143, ssl=False)
+    try:
+        conn.login(STALWART_BOB, STALWART_BOB_PASSWORD)
+        conn.select_folder("INBOX", readonly=True)
+        message_ids = conn.search(["ALL"])
+        fetched = conn.fetch(message_ids, [b"RFC822"]) if message_ids else {}
+        matches = []
+        marker = uid.encode()
+        for message_id, record in fetched.items():
+            raw = record[b"RFC822"]
+            message = message_from_bytes(raw)
+            payloads = [part.get_payload(decode=True) or b"" for part in message.walk()]
+            if marker in raw or any(marker in payload for payload in payloads):
+                matches.append(message_id)
+        return matches
+    finally:
+        conn.logout()
+
+
+def _wait_for_bob_calendar_invitation(uid, timeout=8):
+    deadline = time.monotonic() + timeout
+    while True:
+        message_ids = _bob_message_ids_for_calendar_uid(uid)
+        if message_ids or time.monotonic() >= deadline:
+            return message_ids
+        time.sleep(0.25)
+
+
+def _cleanup_bob_calendar_invitation(uid):
+    message_ids = _bob_message_ids_for_calendar_uid(uid)
+    if not message_ids:
+        return
+    conn = IMAPClient("127.0.0.1", port=10143, ssl=False)
+    try:
+        conn.login(STALWART_BOB, STALWART_BOB_PASSWORD)
+        conn.select_folder("INBOX")
+        conn.delete_messages(message_ids)
+        conn.expunge()
     finally:
         conn.logout()
 
@@ -1868,6 +1914,84 @@ def test_radicale_dav_and_file_sources_to_stalwart(tmp_path, kind, collection, f
     file_job = store.create_job(f"{kind} file", {}, None)
     result = DavMigration(store, file_job, kind, file_config, RunControl()).run()
     assert result.status == "completed", result.error
+
+
+def test_caldav_migration_suppresses_stalwart_scheduling_invitation(tmp_path, request):
+    prefix = f"schedule-suppression-{uuid4().hex}"
+    raw_uid = f"{prefix}-raw"
+    migration_uid = f"{prefix}-migration"
+    raw_summary = f"Raw scheduling control {raw_uid}"
+    migration_summary = f"Suppressed scheduling migration {migration_uid}"
+    destination = _stalwart_dav_endpoint("calendars")
+    source_collection = f"{prefix}-source"
+    source_endpoint = _radicale_dav_endpoint("calendars", source_collection)
+    request.addfinalizer(lambda: _cleanup_bob_calendar_invitation(raw_uid))
+    request.addfinalizer(lambda: _cleanup_bob_calendar_invitation(migration_uid))
+    request.addfinalizer(lambda: _cleanup_dav_uid_prefix(destination, "calendars", prefix))
+
+    def event(uid, summary):
+        return (
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Email Sync Tests//EN\r\n"
+            "BEGIN:VEVENT\r\n"
+            f"UID:{uid}\r\nDTSTAMP:20261116T120000Z\r\nDTSTART:20310101T120000Z\r\n"
+            f"SUMMARY:{summary}\r\nORGANIZER;CN=Alice:mailto:alice@example.org\r\n"
+            "ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:bob@example.org\r\n"
+            "END:VEVENT\r\nEND:VCALENDAR\r\n"
+        ).encode()
+
+    _cleanup_dav_uid_prefix(destination, "calendars", prefix)
+    client = DavClient(destination, "caldav")
+    try:
+        _home, collections = client.discover()
+        collection = collections[0]
+        raw_url = collection["href"].rstrip("/") + f"/{raw_uid}.ics"
+    finally:
+        client.close()
+    response = httpx.put(
+        raw_url,
+        auth=(destination.username, destination.password),
+        content=event(raw_uid, raw_summary),
+        headers={"Content-Type": "text/calendar; charset=utf-8"},
+    )
+    assert response.status_code in (200, 201, 204)
+    assert _wait_for_bob_calendar_invitation(raw_uid)
+
+    source_url = _seed_radicale(
+        "calendars",
+        source_collection,
+        f"{migration_uid}.ics",
+        event(migration_uid, migration_summary),
+    )
+    request.addfinalizer(lambda: _cleanup_radicale_collection(source_endpoint, "calendars", prefix))
+    source = Endpoint(
+        "caldav",
+        url=source_url,
+        username="alice",
+        password="radicalepass",
+    )
+    config = _dav_config("calendars", source, destination)
+    store = db.Store(tmp_path / "caldav-scheduling.db")
+    job_id = store.create_job("CalDAV scheduling suppression", {}, None)
+    result = DavMigration(store, job_id, "calendars", config, RunControl()).run()
+
+    assert result.status == "completed", f"{result.error}; {_job_failure_context(store, job_id)}"
+    assert store.get_tasks(job_id)[0]["copied"] == 1
+    client = DavClient(destination, "caldav")
+    try:
+        _home, collections = client.discover()
+        stored_data = next(
+            data
+            for collection in collections
+            for href, _etag, data in client.list_objects(collection)
+            if migration_uid in href
+        )
+    finally:
+        client.close()
+    stored_text = (
+        stored_data.decode("utf-8", "surrogateescape") if isinstance(stored_data, bytes) else stored_data
+    )
+    assert "SCHEDULE-AGENT=CLIENT" in stored_text
+    assert not _wait_for_bob_calendar_invitation(migration_uid, timeout=5)
 
 
 def _file_dav_config(kind, file_path, destination):

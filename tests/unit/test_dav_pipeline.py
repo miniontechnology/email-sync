@@ -208,6 +208,60 @@ def test_dav_destination_items_carry_href_and_etag():
     assert item.etag == etag
 
 
+def test_dav_calendar_destination_suppresses_scheduling_for_put_and_update():
+    class Client:
+        def __init__(self):
+            self.put_calls = []
+            self.update_calls = []
+
+        def put(self, collection, filename, data):
+            self.put_calls.append((collection, filename, data))
+            return "created"
+
+        def update(self, ref, data, etag):
+            self.update_calls.append((ref, data, etag))
+            return True
+
+    client = Client()
+    destination = DavDestination(Endpoint("caldav", url="https://dav.example.test"), "calendars")
+    destination.client = client
+    collection = {"href": "https://dav.example.test/calendar/"}
+    data = b"BEGIN:VEVENT\r\nATTENDEE:mailto:person@example.com\r\nEND:VEVENT\r\n"
+    marked = b"BEGIN:VEVENT\r\nATTENDEE;SCHEDULE-AGENT=CLIENT:mailto:person@example.com\r\nEND:VEVENT\r\n"
+
+    assert destination.put(collection, "event.ics", data) == "created"
+    assert destination.update(collection, "event-ref", '"etag-1"', data) is True
+    assert client.put_calls == [(collection, "event.ics", marked)]
+    assert client.update_calls == [("event-ref", marked, '"etag-1"')]
+
+
+def test_dav_contact_destination_writes_data_unchanged():
+    class Client:
+        def __init__(self):
+            self.put_calls = []
+            self.update_calls = []
+
+        def put(self, collection, filename, data):
+            self.put_calls.append((collection, filename, data))
+            return "created"
+
+        def update(self, ref, data, etag):
+            self.update_calls.append((ref, data, etag))
+            return True
+
+    client = Client()
+    destination = DavDestination(Endpoint("carddav", url="https://dav.example.test"), "contacts")
+    destination.client = client
+    collection = {"href": "https://dav.example.test/addressbook/"}
+    data = b"BEGIN:VCARD\r\nATTENDEE:mailto:person@example.com\r\nEND:VCARD\r\n"
+
+    destination.put(collection, "contact.vcf", data)
+    destination.update(collection, "contact-ref", '"etag-1"', data)
+
+    assert client.put_calls == [(collection, "contact.vcf", data)]
+    assert client.update_calls == [("contact-ref", data, '"etag-1"')]
+
+
 def test_dav_destination_detects_a_direct_collection_url(monkeypatch):
     collection = {"href": "https://dav.example.test/book/", "displayname": "Book"}
 

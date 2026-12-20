@@ -12,6 +12,7 @@ from emailsync.dav.vobjects import (
     event_fingerprint,
     split_ics,
     split_vcards,
+    suppress_scheduling,
     vcard_info,
 )
 
@@ -82,11 +83,15 @@ class DavSource:
     def put(self, collection, filename, data):
         if self.client is None:
             raise RuntimeError("DAV source is not connected")
+        if self.kind == "calendars":
+            data = suppress_scheduling(data)
         return self.client.put(collection, filename, data)
 
     def update(self, _collection, ref, etag, data):
         if self.client is None:
             raise RuntimeError("DAV source is not connected")
+        if self.kind == "calendars":
+            data = suppress_scheduling(data)
         return self.client.update(ref, data, etag)
 
     def delete(self, ref, etag):
