@@ -24,7 +24,7 @@ listed in the cell and requires a recurring interval for mail.
 | Fastmail | IMAP source/destination or JMAP; app password or API token as appropriate. | CardDAV source/destination; app password. | CalDAV source/destination; app password. | Not supported. |
 | Zoho | IMAP source/destination. | CardDAV source/destination. | CalDAV source/destination. | Not supported. |
 | GMX / WEB.DE | IMAP source/destination. | CardDAV source/destination; contact groups unsupported. | CalDAV source/destination. | Not supported. |
-| Proton Mail Bridge | IMAP source/destination; Bridge layout option is one-way only. | `.vcf` export source. | `.ics` export source. | Not supported. |
+| Proton Mail Bridge | IMAP source (Bridge layout option is one-way only). | `.vcf` export source. | `.ics` export source. | Not supported. |
 | Nextcloud, mailbox.org, Posteo, Dovecot, Cyrus | Generic IMAP endpoints. | Generic CardDAV endpoints. | Generic CalDAV endpoints. | Depends on the server protocols configured. |
 | Google Takeout files | Mbox source; IMAP or JMAP destination; one-way. | vCard file source; one-way. | iCalendar file source; one-way. | Not supported. |
 

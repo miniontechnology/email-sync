@@ -15,8 +15,6 @@ vCard 3.0, Email Sync converts vCard 4.0 contacts to vCard 3.0 before writing th
 
 ## Google OAuth
 
-Not tested against a real account.
-
 1. In Google Cloud Console, create a project and enable the **CalDAV API** and **Google Contacts
    CardDAV API**.
 2. Configure the OAuth consent screen as **External**. Add your account as a test user and configure
@@ -56,8 +54,6 @@ Not tested against a real account.
 
 ## Google Workspace service account (domain-wide delegation)
 
-Not tested against a real account.
-
 1. In Google Cloud Console, create a service account and enable domain-wide delegation.
 2. Create a JSON key for the service account and keep the downloaded file private.
 3. In Google Admin console, open **Security → Access and data control → API controls → Manage
@@ -91,8 +87,6 @@ Not tested against a real account.
   volume, including its encryption key.
 
 ## Microsoft 365 / Outlook delegated OAuth
-
-Not tested against a real account.
 
 1. In Microsoft Entra, create an app registration. For accounts in one organization, choose
    **Accounts in this organizational directory only** and enter the tenant ID or verified domain
@@ -166,8 +160,6 @@ Existing accounts may need to sign in again to grant new consent.
 
 ## Microsoft 365 app-only access
 
-Not tested against a real account.
-
 1. Register a **single-tenant** app in Microsoft Entra and copy its client ID and tenant ID or
    verified domain. The `common`, `organizations`, and `consumers` tenant values are not accepted.
 2. Add **IMAP.AccessAsApp** as an application permission under **Office 365 Exchange Online** for
@@ -218,8 +210,6 @@ Not tested against a real account.
   downloaded credentials private.
 
 ## Exchange Web Services (EWS)
-
-Not tested against a real account.
 
 1. Confirm that EWS is enabled on the on-premises Exchange server or Stalwart Exchange mode.
 2. In Email Sync, add an **Exchange Web Services** account. Enter the full service URL, including
@@ -276,8 +266,6 @@ Not tested against a real account.
 
 ## Stalwart
 
-Not tested against a real account.
-
 1. Create a Stalwart mailbox account and, if using admin access, grant the administrator the
    `impersonate` permission.
 2. For mail, enable IMAP or JMAP in Stalwart and note the corresponding host or base URL. For
@@ -321,8 +309,6 @@ Not tested against a real account.
   under **Advanced OAuth settings**.
 
 ## Dovecot and Cyrus administrator modes
-
-Not tested against a real account.
 
 1. Configure the IMAP server for one of these administrator login modes and grant the admin account
    the server-side permissions required to act as other users.
@@ -390,14 +376,17 @@ Fastmail Basic plans do not include IMAP or DAV access.
 
 Not tested against a real account.
 
-Choose the data centre for the account (`zoho.com`, `zoho.eu`, `zoho.in`, or `zoho.com.au`). Enable
-IMAP in Zoho Mail settings. The **Zoho Mail (personal)** picker entry uses `imap.zoho.<tld>`; the
-**Zoho Mail (custom domain)** entry uses `imappro.zoho.<tld>`. Replace `<tld>` with the account's
-data-centre suffix, and use the server Zoho displays if it differs. With two-factor authentication,
-use an app password.
+The IMAP picker has personal and custom-domain entries for each Zoho data centre:
+`imap.zoho.com` / `imappro.zoho.com`, `imap.zoho.eu` / `imappro.zoho.eu`, `imap.zoho.in` /
+`imappro.zoho.in`, and `imap.zoho.com.au` / `imappro.zoho.com.au`. Turn on IMAP in Zoho Mail
+settings, and use the server Zoho shows if it differs. With two-factor authentication, use an app
+password.
 
-For contacts and calendars, choose **Zoho** in the CardDAV or CalDAV picker and replace `<tld>` in
-the URL with the data-centre suffix.
+For contacts, choose the CardDAV entry matching the data centre:
+`https://contacts.zoho.com/`, `https://contacts.zoho.eu/`, `https://contacts.zoho.in/`, or
+`https://contacts.zoho.com.au/`. For calendars, the CalDAV picker lists
+`https://calendar.zoho.com/`, `https://calendar.zoho.eu/`, `https://calendar.zoho.in/`, and
+`https://calendar.zoho.com.au/`.
 
 ## GMX
 

@@ -14,17 +14,26 @@ document.addEventListener("DOMContentLoaded", () => {
     picker.append(placeholder);
     let groupName = null;
     let group = null;
+    const groupCounts = new Map();
     for (const preset of presets) {
-      if (preset.group !== groupName) {
+      groupCounts.set(preset.group, (groupCounts.get(preset.group) || 0) + 1);
+    }
+    for (const preset of presets) {
+      const grouped = groupCounts.get(preset.group) >= 2;
+      if (grouped && preset.group !== groupName) {
         groupName = preset.group;
         group = document.createElement("optgroup");
         group.label = groupName;
         picker.append(group);
+      } else if (!grouped) {
+        groupName = null;
+        group = null;
       }
       const option = document.createElement("option");
       option.value = preset.id;
       option.textContent = preset.label;
-      group.append(option);
+      if (grouped) group.append(option);
+      else picker.append(option);
     }
     const field = picker.closest("[data-provider-preset-field]");
     picker.hidden = !presets.length;
@@ -418,6 +427,8 @@ document.addEventListener("DOMContentLoaded", () => {
     const presetRow = endpointCard?.querySelector("[data-preset-row]");
     const presetPicker = endpointCard?.querySelector("[data-provider-preset]");
     const presetCount = refreshProviderPreset(presetPicker, type);
+    const presetField = endpointCard?.querySelector("[data-provider-preset-field]");
+    if (presetField) presetField.hidden = !presetCount || Boolean(saved);
     if (testButton) testButton.hidden = ["none", "mbox"].includes(type);
     if (presetRow) {
       presetRow.hidden = !presetCount && (!testButton || testButton.hidden);

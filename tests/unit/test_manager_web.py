@@ -2774,14 +2774,19 @@ def test_provider_preset_json_and_picker_render_on_job_and_account_forms(tmp_pat
         {"type": "imap", "host": "imap.example.test", "username": "alice"},
         manager.secretbox.encrypt({}),
     )
+    saved_account_config = mail_config()
+    saved_account_config.endpoints["mail"]["source"].type = "imap"
+    saved_account_config.endpoints["mail"]["source"].account_id = account_id
+    saved_account_job_id = completed_job(manager, store, saved_account_config)
     manager._schedule_once = lambda: None
 
     with TestClient(create_app(settings, store, manager)) as client:
         job_page = client.get("/jobs/new")
+        saved_account_job_page = client.get(f"/jobs/{saved_account_job_id}/edit")
         new_account_page = client.get("/accounts/new")
         saved_account_page = client.get(f"/accounts/{account_id}")
 
-    for page in (job_page, new_account_page, saved_account_page):
+    for page in (job_page, saved_account_job_page, new_account_page, saved_account_page):
         assert page.status_code == 200
         assert page.text.count('id="provider-presets"') == 1
         encoded_presets = page.text.split('id="provider-presets">', 1)[1].split("</script>", 1)[0]
@@ -2794,6 +2799,8 @@ def test_provider_preset_json_and_picker_render_on_job_and_account_forms(tmp_pat
         assert "Use Stalwart JMAP" not in page.text
 
     assert 'data-target="mail_source"' in job_page.text
+    assert 'class="provider-preset-field" data-provider-preset-field hidden' in saved_account_job_page.text
+    assert ">Test connection</button>" in saved_account_job_page.text
     assert 'data-target="account"' in new_account_page.text
     assert 'data-target="account"' in saved_account_page.text
     assert "Tenant ID, domain, or OAuth tenant (Microsoft only)" in new_account_page.text

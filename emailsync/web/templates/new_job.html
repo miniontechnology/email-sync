@@ -73,7 +73,7 @@
         <label class="field" data-act-as-field hidden><span>Act as mailbox</span><input name="{{ kind }}_{{ side }}_act_as" value="{{ values.get(kind ~ '_' ~ side ~ '_act_as','') }}" placeholder="user@example.com"></label>
         {% endif %}
         <div class="preset-row" data-preset-row hidden>
-          <label class="provider-preset-field" data-provider-preset-field hidden>
+          <label class="provider-preset-field" data-provider-preset-field {% if values.get(kind ~ '_' ~ side ~ '_account_id') %}hidden{% endif %}>
             <select aria-label="Provider preset" data-provider-preset data-target="{{ kind }}_{{ side }}">
               <option value="">Fill in settings for…</option>
             </select>

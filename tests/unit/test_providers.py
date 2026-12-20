@@ -24,13 +24,24 @@ def test_imap_presets_have_required_fields_and_verified_hosts():
         "yahoo": "imap.mail.yahoo.com",
         "aol": "imap.aol.com",
         "fastmail": "imap.fastmail.com",
-        "zoho-personal": "imap.zoho.<tld>",
-        "zoho-custom-domain": "imappro.zoho.<tld>",
+        "zoho-personal-com": "imap.zoho.com",
+        "zoho-custom-domain-com": "imappro.zoho.com",
+        "zoho-personal-eu": "imap.zoho.eu",
+        "zoho-custom-domain-eu": "imappro.zoho.eu",
+        "zoho-personal-in": "imap.zoho.in",
+        "zoho-custom-domain-in": "imappro.zoho.in",
+        "zoho-personal-com-au": "imap.zoho.com.au",
+        "zoho-custom-domain-com-au": "imappro.zoho.com.au",
         "gmx-net": "imap.gmx.net",
         "gmx-com": "imap.gmx.com",
         "webde": "imap.web.de",
         "proton-bridge": "127.0.0.1",
     }
+    zoho_imap = [preset for preset in ENDPOINT_PRESETS["imap"] if preset["id"].startswith("zoho-")]
+    assert all(
+        preset["hint"] == "Turn on IMAP in Zoho Mail settings, and use the server Zoho shows if it differs"
+        for preset in zoho_imap
+    )
     proton = next(preset for preset in ENDPOINT_PRESETS["imap"] if preset["id"] == "proton-bridge")
     assert proton["fields"] == {
         "host": "127.0.0.1",
@@ -63,7 +74,10 @@ def test_url_presets_use_verified_https_urls():
         "icloud": "https://contacts.icloud.com/",
         "fastmail": "https://carddav.fastmail.com/",
         "yahoo": "https://carddav.address.yahoo.com/",
-        "zoho": "https://contacts.zoho.<tld>/",
+        "zoho-com": "https://contacts.zoho.com/",
+        "zoho-eu": "https://contacts.zoho.eu/",
+        "zoho-in": "https://contacts.zoho.in/",
+        "zoho-com-au": "https://contacts.zoho.com.au/",
         "gmx-net": "https://carddav.gmx.net/",
         "gmx-com": "https://carddav.gmx.com/",
         "webde": "https://carddav.web.de/",
@@ -73,8 +87,25 @@ def test_url_presets_use_verified_https_urls():
         "icloud": "https://caldav.icloud.com/",
         "fastmail": "https://caldav.fastmail.com/",
         "yahoo-aol": "https://caldav.calendar.yahoo.com/",
-        "zoho": "https://calendar.zoho.<tld>/",
+        "zoho-com": "https://calendar.zoho.com/",
+        "zoho-eu": "https://calendar.zoho.eu/",
+        "zoho-in": "https://calendar.zoho.in/",
+        "zoho-com-au": "https://calendar.zoho.com.au/",
         "gmx-net": "https://caldav.gmx.net/",
         "gmx-com": "https://caldav.gmx.com/",
         "webde": "https://caldav.web.de/",
     }
+
+
+def test_endpoint_preset_values_do_not_contain_angle_brackets():
+    def string_values(value):
+        if isinstance(value, dict):
+            for nested in value.values():
+                yield from string_values(nested)
+        elif isinstance(value, list):
+            for nested in value:
+                yield from string_values(nested)
+        elif isinstance(value, str):
+            yield value
+
+    assert all("<" not in value for value in string_values(ENDPOINT_PRESETS))
