@@ -747,10 +747,9 @@ def _endpoint_from_form(
         allowed_endpoint = (kind == "mail" and side == "source" and endpoint_type == "mbox") or (
             kind in ("contacts", "calendars") and side == "source" and endpoint_type == "file"
         )
-        if not allowed_endpoint:
-            raise ValueError("Files are not allowed for this endpoint.")
-        suffixes = MBOX_FILE_SUFFIXES if kind == "mail" else (".vcf", ".ics", ".zip")
-        staged_files = [_staged_upload_path(uploads_dir, str(value), suffixes) for value in staged_values]
+        if allowed_endpoint:
+            suffixes = MBOX_FILE_SUFFIXES if kind == "mail" else (".vcf", ".ics", ".zip")
+            staged_files = [_staged_upload_path(uploads_dir, str(value), suffixes) for value in staged_values]
     previous_files = (
         list(previous_endpoint.files or [])
         if kind == "mail" and side == "source" and endpoint_type == "mbox" and previous_endpoint

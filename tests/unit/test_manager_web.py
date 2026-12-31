@@ -1250,6 +1250,27 @@ def _calendar_draft_form(**overrides):
     return values
 
 
+def test_draft_ignores_staged_files_after_switching_to_caldav(tmp_path):
+    settings, store, manager = make_manager(tmp_path)
+    manager._scheduler_loop = lambda: None
+    form = _calendar_draft_form(
+        calendars_source_type="caldav",
+        calendars_source_url="https://calendar.source.test",
+        calendars_source_staged_files="expired/invalid.ics",
+        draft="1",
+    )
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        response = client.post("/jobs", data=form, follow_redirects=False)
+
+    assert response.status_code == 303
+    assert response.headers["location"].endswith("?saved=1")
+    job_id = int(response.headers["location"].split("/")[2])
+    source = store.get_job(job_id)["config"]["endpoints"]["calendars"]["source"]
+    assert source["type"] == "caldav"
+    assert source.get("files", []) == []
+
+
 def test_draft_create_edit_resume_and_scheduler_validation(tmp_path):
     settings, store, manager = make_manager(tmp_path)
     manager._scheduler_loop = lambda: None
