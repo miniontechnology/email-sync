@@ -689,6 +689,7 @@ def _staged_upload_path(uploads_dir, value, suffixes) -> Path:
         path.relative_to(root)
         if not path.is_file() or not path.name.lower().endswith(suffixes):
             raise ValueError(error)
+        os.utime(path.parent)
     except (OSError, RuntimeError, ValueError):
         raise ValueError(error) from None
     return path

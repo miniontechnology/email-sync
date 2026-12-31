@@ -30,6 +30,7 @@ from emailsync.web.app import (
     _config_to_values,
     _format_job,
     _safe_form_values,
+    _staged_upload_path,
     create_app,
     templates,
 )
@@ -1552,6 +1553,45 @@ def test_staged_upload_ids_are_confined_and_job_edit_replaces_calendar_files(tmp
     assert Path(second_path).name == "second.ics"
     assert Path(second_path).is_file()
     assert not Path(first_path).exists()
+
+
+def test_resolving_old_staged_upload_refreshes_sweep_grace_period(tmp_path):
+    settings, _store, manager = make_manager(tmp_path)
+    upload_dir = settings.uploads_dir / "00000000-0000-0000-0000-000000000001"
+    upload_dir.mkdir(parents=True)
+    path = upload_dir / "calendar.ics"
+    path.write_bytes(b"BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n")
+    old = time.time() - 25 * 60 * 60
+    os.utime(upload_dir, (old, old))
+
+    resolved = _staged_upload_path(
+        settings.uploads_dir,
+        "00000000-0000-0000-0000-000000000001/calendar.ics",
+        (".ics",),
+    )
+    manager._sweep_upload_dirs()
+
+    assert resolved == path.resolve()
+    assert upload_dir.is_dir()
+
+
+def test_staged_upload_is_invalid_when_refresh_mtime_fails(tmp_path, monkeypatch):
+    settings, _store, _manager = make_manager(tmp_path)
+    upload_dir = settings.uploads_dir / "00000000-0000-0000-0000-000000000001"
+    upload_dir.mkdir(parents=True)
+    (upload_dir / "calendar.ics").write_bytes(b"BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n")
+
+    def fail_utime(*_args, **_kwargs):
+        raise OSError("filesystem error")
+
+    monkeypatch.setattr("emailsync.web.app.os.utime", fail_utime)
+
+    with pytest.raises(ValueError, match="expired or is invalid"):
+        _staged_upload_path(
+            settings.uploads_dir,
+            "00000000-0000-0000-0000-000000000001/calendar.ics",
+            (".ics",),
+        )
 
 
 def test_staged_mbox_file_overrides_saved_files_for_folder_picker(tmp_path, monkeypatch):
