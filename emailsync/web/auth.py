@@ -163,7 +163,8 @@ async def require_auth(request: Request) -> None:
         return
     if path.startswith("/api/"):
         content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
-        if content_type != "application/json":
+        multipart_upload = path == "/api/uploads" and content_type == "multipart/form-data"
+        if content_type != "application/json" and not multipart_upload:
             raise HTTPException(status_code=415, detail="Send JSON with Content-Type: application/json.")
     token = request.headers.get(CSRF_HEADER)
     if token is None and not path.startswith("/api/"):

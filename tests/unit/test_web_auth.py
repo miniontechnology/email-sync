@@ -152,6 +152,27 @@ def test_json_api_rejects_text_plain_and_missing_csrf(tmp_path, path):
         assert accepted.status_code not in (401, 403, 415)
 
 
+def test_multipart_upload_api_uses_csrf_header(tmp_path):
+    app, _store = _app(tmp_path)
+    with TestClient(app, follow_redirects=False) as client:
+        _sign_in(client)
+        files = {"files": ("mail.mbox", b"sample", "application/mbox")}
+        no_token = client.post(
+            "/api/uploads",
+            data={"kind": "invalid", "side": "source"},
+            files=files,
+        )
+        accepted = client.post(
+            "/api/uploads",
+            data={"kind": "invalid", "side": "source"},
+            files=files,
+            headers={CSRF_HEADER: _csrf(client)},
+        )
+
+    assert no_token.status_code == 403
+    assert accepted.status_code == 400
+
+
 def test_generated_password_is_saved_privately(tmp_path):
     app, _store = _app(tmp_path, password=None)
     password_file = tmp_path / "admin-password"

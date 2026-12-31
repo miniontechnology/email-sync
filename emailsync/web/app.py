@@ -150,6 +150,7 @@ def _format_job(job, store=None):
         **job,
         "summary": " · ".join(summaries) or "No configured migrations",
         "dry_run": bool(options.get("dry_run")),
+        "draft": job["status"] == "not_started",
         "editable": job["status"] not in ("running", "queued"),
         "two_way_enabled": bool(options.get("two_way")),
         "two_way_kinds": two_way_kinds,
@@ -625,6 +626,12 @@ def _safe_form_values(form):
             values["mail_source_kept_files"] = [
                 {"path": str(path), "name": Path(str(path)).name} for path in kept
             ]
+        for key in form.keys():
+            if key.endswith("_staged_files"):
+                values[key] = [
+                    {"id": str(upload_id), "name": str(upload_id).split("/", 1)[-1]}
+                    for upload_id in form.getlist(key)
+                ]
     values["graph_contact_photos"] = "on" if form.get("graph_contact_photos") else ""
     values["graph_event_attachments"] = "on" if form.get("graph_event_attachments") else ""
     if form.get("settings_options_present"):
@@ -670,6 +677,21 @@ def _save_upload(source, path, filename, max_bytes):
                     f"{filename} is larger than the {max_bytes // (1024 * 1024)} MB upload limit"
                 )
             output.write(chunk)
+
+
+def _staged_upload_path(uploads_dir, value, suffixes) -> Path:
+    error = "This uploaded file has expired or is invalid; choose it again."
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f-]{36}/[^/\\]+", value):
+        raise ValueError(error)
+    root = Path(uploads_dir).expanduser().resolve()
+    try:
+        path = (root / value).resolve()
+        path.relative_to(root)
+        if not path.is_file() or not path.name.lower().endswith(suffixes):
+            raise ValueError(error)
+    except (OSError, RuntimeError, ValueError):
+        raise ValueError(error) from None
+    return path
 
 
 def _inherit_mail_settings(endpoint, mail_endpoint=None, inherit_credentials=True, accounts=None):
@@ -718,9 +740,28 @@ def _endpoint_from_form(
     if endpoint_type in ("", "none"):
         return None
     files = []
+    staged_values = form.getlist(prefix + "staged_files")
+    staged_files = []
+    if staged_values:
+        allowed_endpoint = (kind == "mail" and side == "source" and endpoint_type == "mbox") or (
+            kind in ("contacts", "calendars") and side == "source" and endpoint_type == "file"
+        )
+        if not allowed_endpoint:
+            raise ValueError("Files are not allowed for this endpoint.")
+        suffixes = MBOX_FILE_SUFFIXES if kind == "mail" else (".vcf", ".ics", ".zip")
+        staged_files = [_staged_upload_path(uploads_dir, str(value), suffixes) for value in staged_values]
     previous_files = (
         list(previous_endpoint.files or [])
         if kind == "mail" and side == "source" and endpoint_type == "mbox" and previous_endpoint
+        else []
+    )
+    previous_dav_files = (
+        list(previous_endpoint.files or [])
+        if kind in ("contacts", "calendars")
+        and side == "source"
+        and endpoint_type == "file"
+        and previous_endpoint
+        and previous_endpoint.type == "file"
         else []
     )
     for value in form.getlist(prefix + "kept_files"):
@@ -732,7 +773,7 @@ def _endpoint_from_form(
         if not isinstance(item, StarletteUploadFile) or not item.filename:
             continue
         allowed_suffixes = MBOX_FILE_SUFFIXES if kind == "mail" else (".vcf", ".ics", ".zip")
-        filename = Path(item.filename).name
+        filename = Path(str(item.filename).replace("\\", "/")).name
         if not filename.lower().endswith(allowed_suffixes):
             continue
         directory = uploads_dir / str(uuid.uuid4())
@@ -742,6 +783,7 @@ def _endpoint_from_form(
         path = directory / (filename or "upload")
         _save_upload(item.file, path, filename, max_upload_bytes)
         files.append(str(path))
+    files.extend(str(path) for path in staged_files)
     if kind == "mail" and side == "source" and endpoint_type == "mbox" and import_dir is not None:
         import_root = Path(import_dir).expanduser().resolve()
         for value in form.getlist(prefix + "import_files"):
@@ -756,6 +798,8 @@ def _endpoint_from_form(
                 continue
     if previous_files and not files:
         files.extend(previous_files)
+    if previous_dav_files and not files:
+        files.extend(previous_dav_files)
     if kind in ("contacts", "calendars") and endpoint_type == "file":
         check_takeout_files(files, kind)
     username = str(form.get(prefix + "username") or "").strip()
@@ -1246,12 +1290,14 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
         upload_dirs = set()
         values = {}
         try:
-            values = _safe_form_values(await request.form())
+            form = await request.form()
+            draft = str(form.get("draft") or "") == "1"
+            values = _safe_form_values(form)
             accounts = {int(account["id"]): account for account in store.list_accounts()}
             config, values, _upload_dirs = await _build_config(
                 request, settings, upload_dirs, accounts=accounts
             )
-            if errors := config.validate():
+            if not draft and (errors := config.validate()):
                 for directory in upload_dirs:
                     shutil.rmtree(directory, ignore_errors=True)
                 return templates.TemplateResponse(
@@ -1260,7 +1306,7 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                     context={"errors": errors, "values": values, "accounts": store.list_accounts()},
                     status_code=422,
                 )
-            job_id = manager.create_job(config)
+            job_id = manager.create_job(config, draft=True) if draft else manager.create_job(config)
         except (ValueError, OSError) as exc:
             for directory in upload_dirs:
                 shutil.rmtree(directory, ignore_errors=True)
@@ -1276,7 +1322,8 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                 },
                 status_code=422,
             )
-        return RedirectResponse(f"/jobs/{job_id}", status_code=303)
+        destination = f"/jobs/{job_id}/edit?saved=1" if draft else f"/jobs/{job_id}"
+        return RedirectResponse(destination, status_code=303)
 
     @app.get("/jobs/{job_id}/edit", response_class=HTMLResponse)
     async def edit_job_form(request: Request, job_id: int):
@@ -1301,6 +1348,8 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                 "editing": True,
                 "form_action": f"/jobs/{job_id}/edit",
                 "job_id": job_id,
+                "draft": job["status"] == "not_started",
+                "saved": request.query_params.get("saved") == "1",
             },
         )
 
@@ -1320,6 +1369,7 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
             "editing": True,
             "form_action": f"/jobs/{job_id}/edit",
             "job_id": job_id,
+            "draft": saved_job["status"] == "not_started",
         }
         try:
             accounts = {int(account["id"]): account for account in store.list_accounts()}
@@ -1368,7 +1418,23 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
             _remove_upload_dirs(upload_dirs)
             raise
         if then_run:
-            manager.resume(job_id)
+            try:
+                manager.resume(job_id)
+            except ValueError as exc:
+                saved_job = store.get_job(job_id)
+                return templates.TemplateResponse(
+                    request=request,
+                    name="new_job.html",
+                    context={
+                        **context,
+                        "errors": [str(exc)],
+                        "values": _config_to_values(saved_job["config"], settings.import_dir),
+                        "draft": saved_job["status"] == "not_started",
+                    },
+                    status_code=422,
+                )
+        if saved_job["status"] == "not_started" and not then_run:
+            return RedirectResponse(f"/jobs/{job_id}/edit?saved=1", status_code=303)
         return RedirectResponse(f"/jobs/{job_id}", status_code=303)
 
     @app.post("/jobs/{job_id}/edit/confirm", response_class=HTMLResponse)
@@ -1409,7 +1475,29 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
             _remove_upload_dirs(pending.upload_dirs)
             raise
         if pending.then_run:
-            manager.resume(job_id)
+            try:
+                manager.resume(job_id)
+            except ValueError as exc:
+                saved_job = store.get_job(job_id)
+                if not saved_job:
+                    return HTMLResponse("Job not found", status_code=404)
+                return templates.TemplateResponse(
+                    request=request,
+                    name="new_job.html",
+                    context={
+                        "errors": [str(exc)],
+                        "values": _config_to_values(saved_job["config"], settings.import_dir),
+                        "accounts": store.list_accounts(),
+                        "editing": True,
+                        "form_action": f"/jobs/{job_id}/edit",
+                        "job_id": job_id,
+                        "draft": saved_job["status"] == "not_started",
+                    },
+                    status_code=422,
+                )
+        saved_job = store.get_job(job_id)
+        if saved_job and saved_job["status"] == "not_started" and not pending.then_run:
+            return RedirectResponse(f"/jobs/{job_id}/edit?saved=1", status_code=303)
         return RedirectResponse(f"/jobs/{job_id}", status_code=303)
 
     @app.get("/jobs/{job_id}", response_class=HTMLResponse)
@@ -1552,7 +1640,7 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
         return RedirectResponse(f"/jobs/{job_id}", status_code=303)
 
     @app.post("/jobs/{job_id}/{action}")
-    async def job_action(job_id: int, action: str):
+    async def job_action(request: Request, job_id: int, action: str):
         try:
             if action == "pause":
                 manager.pause(job_id)
@@ -1570,7 +1658,25 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                 return RedirectResponse("/", status_code=303)
             else:
                 return HTMLResponse("Unknown action", status_code=404)
-        except (KeyError, ValueError) as exc:
+        except KeyError:
+            return HTMLResponse("Job not found", status_code=404)
+        except ValueError as exc:
+            job = store.get_job(job_id)
+            if action in ("resume", "retry") and job and job["status"] == "not_started":
+                return templates.TemplateResponse(
+                    request=request,
+                    name="new_job.html",
+                    context={
+                        "errors": [str(exc)],
+                        "values": _config_to_values(job["config"], settings.import_dir),
+                        "accounts": store.list_accounts(),
+                        "editing": True,
+                        "form_action": f"/jobs/{job_id}/edit",
+                        "job_id": job_id,
+                        "draft": True,
+                    },
+                    status_code=422,
+                )
             return HTMLResponse(str(exc), status_code=400)
         return RedirectResponse(f"/jobs/{job_id}", status_code=303)
 
@@ -1600,12 +1706,26 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
         endpoint.files = files
 
     def _resolve_request_endpoint(body, endpoint_field, kind, side):
-        endpoint = Endpoint.from_dict(body.get(endpoint_field))
+        raw_endpoint = body.get(endpoint_field)
+        staged_values = raw_endpoint.get("staged_files", []) if isinstance(raw_endpoint, dict) else []
+        if not isinstance(staged_values, list):
+            raise ValueError("Staged files must be a list.")
+        endpoint = Endpoint.from_dict(raw_endpoint)
         options = Options.from_dict(body.get("options"))
         if endpoint is None:
             return None, options
         accounts = load_accounts(store, secretbox)
         _confine_request_files(endpoint, kind, side)
+        if staged_values:
+            allowed_endpoint = (kind == "mail" and side == "source" and endpoint.type == "mbox") or (
+                kind in ("contacts", "calendars") and side == "source" and endpoint.type == "file"
+            )
+            if not allowed_endpoint:
+                raise ValueError("Files are not allowed for this endpoint.")
+            suffixes = MBOX_FILE_SUFFIXES if kind == "mail" else (".vcf", ".ics", ".zip")
+            endpoint.files.extend(
+                str(_staged_upload_path(settings.uploads_dir, value, suffixes)) for value in staged_values
+            )
         if kind == "settings" and endpoint.type == "gmail_api" and not endpoint.account_id:
             raise ValueError(
                 "Gmail settings require a saved Google OAuth or Google Workspace service-account account."
@@ -1638,6 +1758,54 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
             write=(side == "dest"),
             kind=kind,
         ), options
+
+    @app.post("/api/uploads")
+    async def api_uploads(request: Request):
+        form = await request.form()
+        kind = str(form.get("kind") or "")
+        side = str(form.get("side") or "")
+        if side != "source" or kind not in ("contacts", "calendars", "mail"):
+            return JSONResponse({"ok": False, "detail": "Invalid upload kind or side."}, status_code=400)
+        suffixes = MBOX_FILE_SUFFIXES if kind == "mail" else (".vcf", ".ics", ".zip")
+        uploads = form.getlist("files")
+        if not uploads:
+            return JSONResponse({"ok": False, "detail": "Choose a file first."}, status_code=400)
+        directories = []
+        staged = []
+        try:
+            for upload in uploads:
+                if not isinstance(upload, StarletteUploadFile) or not upload.filename:
+                    raise ValueError("Choose a file first.")
+                filename = Path(str(upload.filename).replace("\\", "/")).name
+                if not filename or not filename.lower().endswith(suffixes):
+                    raise ValueError(f"Unsupported file type: {filename or 'upload'}.")
+                directory = settings.uploads_dir / str(uuid.uuid4())
+                directory.mkdir(parents=True, exist_ok=False)
+                directories.append(directory)
+                path = directory / filename
+                await asyncio.to_thread(
+                    _save_upload,
+                    upload.file,
+                    path,
+                    filename,
+                    settings.max_upload_bytes,
+                )
+                if kind in ("contacts", "calendars"):
+                    await asyncio.to_thread(check_takeout_files, [str(path)], kind)
+                staged.append(
+                    {
+                        "id": f"{directory.name}/{filename}",
+                        "name": filename,
+                        "size": path.stat().st_size,
+                    }
+                )
+        except Exception as exc:
+            for directory in directories:
+                shutil.rmtree(directory, ignore_errors=True)
+            detail = str(exc)
+            status_code = 413 if "upload limit" in detail.lower() else 400
+            return JSONResponse({"ok": False, "detail": detail}, status_code=status_code)
+        return {"ok": True, "files": staged}
 
     @app.post("/api/test")
     async def test_endpoint(request: Request):
@@ -1851,7 +2019,7 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                     return {
                         **empty_response,
                         "gmail": True,
-                        "detail": "Save the migration first to pick from uploaded files.",
+                        "detail": "Choose a file first.",
                     }
 
                 def discover_mbox_labels():
@@ -1952,7 +2120,7 @@ def create_app(settings: Settings | None = None, store=None, manager=None):
                 if not source_endpoint.files:
                     return {
                         **empty_response,
-                        "detail": "Save the migration first to pick from uploaded files.",
+                        "detail": "Choose a file first.",
                     }
 
                 def discover_source_collections():

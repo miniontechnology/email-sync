@@ -66,16 +66,20 @@ certificate private key are stored encrypted.
    provider-specific setup guidance. The same picker is available when creating or editing a saved
    account. For Microsoft shared mailboxes or app-only access, fill in **Act as mailbox** with the
    target mailbox identifier required by that provider.
-4. Use **Test connection** for each configured endpoint. For contacts and calendars, use **Load
-   address books** or **Load calendars** to inspect the source collections. For mail, choose **Load
-   folders** and review the source folder list.
-5. Tick **Dry run** and create the migration. Review its scopes, counts, warnings, and
-   failed items.
-6. When the plan is correct, use **Run for real** on the job page or edit the job, clear **Dry run**,
-   and choose **Save and run**.
+4. When selecting contacts, calendar, or mail export files, wait for the upload progress indicator
+   and confirm the uploaded file appears in the form. Files are uploaded as soon as they are chosen,
+   so they are available to **Load address books**, **Load calendars**, or **Load folders** before
+   saving the migration. Use **Test connection** for each configured endpoint.
+5. Choose **Save draft** to store an incomplete migration without scheduling it, or choose
+   **Create and start** to queue it. For a ready-to-check plan, tick **Dry run** before starting.
+   Review the dry run's scopes, counts, warnings, and failed items.
+6. A draft stays **not started** until you choose **Start** on its job page or **Save and start**
+   while editing. When a dry-run plan is correct, use **Run for real** on the job page or edit the
+   job, clear **Dry run**, and choose **Save and run**.
 
 A dry run reads and plans work without writing migrated items. It is useful for checking folder
 mappings, exclusions, destination matches, and errors before a real run.
+Unreferenced uploads are removed after 24 hours; files used by a saved job are retained.
 
 ## New migration options
 
@@ -178,6 +182,7 @@ The collapsed **Advanced** group is always available:
 
 ### Statuses
 
+- **not started** — saved as a draft; it will not run until you explicitly start it.
 - **queued** — waiting for a worker slot or scheduled to run.
 - **running** — migration work is active.
 - **paused** — stopped by a pause request or awaiting an action such as deletion review.
@@ -191,9 +196,10 @@ The collapsed **Advanced** group is always available:
 
 ### Actions
 
-While a job is running, the visible actions are **Pause** and **Cancel**. Other statuses show
-**Resume**; failed jobs and jobs completed with errors show **Resume / retry failed**. Editable jobs
-show **Edit**; an editable dry run also shows **Run for real**. The **More** menu contains **Clone**,
+While a job is running, the visible actions are **Pause** and **Cancel**. Drafts show **Start**;
+other statuses show **Resume**. Failed jobs and jobs completed with errors show **Resume / retry
+failed**. Editable jobs show **Edit**; an editable dry run also shows **Run for real**. The **More**
+menu contains **Clone**,
 **Forget progress**, and **Delete**.
 **Forget progress** clears migration progress records; **Delete** removes the job and its uploaded
 files. Review the confirmation prompt before using either.
@@ -202,6 +208,9 @@ files. Review the confirmation prompt before using either.
 
 Migrations that are not queued or running can be edited. Leave a saved password or token blank to
 keep it.
+Drafts can be saved with incomplete settings using **Save draft**. Choose **Save and start** to
+validate and queue the draft; if required settings are missing, the draft remains saved and not
+started so you can complete it later.
 For a dry run, use **Run for real** when the plan is ready, or clear **Dry run** and use
 **Save and run**. Changing a source or destination clears that kind's copy records so the new
 endpoint is matched against its current data; it does not delete data from the old destination.
@@ -378,5 +387,7 @@ For retry and backoff details, see [Architecture](ARCHITECTURE.md).
 | Throttling or “retry after” appears | The job waits according to the server's retry hint or fallback backoff, then continues. Avoid manually starting duplicate jobs. |
 | Message exceeds the destination size limit | That message is recorded as a permanent failure with its size; other messages continue. Reduce or omit it before retrying. |
 | Job is **completed with errors** | Open **Failed items**, address permanent errors or reauthorize, then choose **Resume / retry failed**. Temporary failures may receive an automatic retry pass. |
-| Folder picker is empty for Takeout mail | Save and run a dry run so Email Sync can read and index the mbox labels, then reload the picker. |
+| Folder picker is empty for Takeout mail | Choose and upload the Takeout files, then save and run a dry run so Email Sync can read and index the mbox labels. Reload the picker afterward. |
+| A selected export is still uploading | Wait for the progress indicator to finish. The load buttons and submit buttons are disabled until the upload completes. |
+| An uploaded file is no longer available | Uploads not referenced by a saved job expire after 24 hours; choose the file again. |
 | Large Takeout export upload fails | Use the mounted import directory. The web upload limit is controlled by `EMAIL_SYNC_MAX_UPLOAD_MB`, default `2048` MiB. |

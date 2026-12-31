@@ -54,6 +54,7 @@ h2 { margin-bottom: 6px; font-size: 18px; letter-spacing: -.02em; }
 .badge-failed { background: #fdebed; color: #a33a44; }
 .badge-paused, .badge-queued, .badge-pending { background: #fff3d9; color: #886119; }
 .badge-cancelled, .badge-interrupted { background: #edf1f3; color: #5a6871; }
+.badge-not_started { background: #edf1f3; color: #5a6871; }
 .task-progress-list { display: grid; grid-template-columns: repeat(3, minmax(140px, 1fr)); gap: 16px; margin-top: 16px; }
 .task-progress-head { display: flex; justify-content: space-between; margin-bottom: 6px; color: var(--muted); font-size: 11px; }
 .progress { height: 6px; overflow: hidden; border-radius: 999px; background: #eaf0f0; }
@@ -104,6 +105,9 @@ input::placeholder, textarea::placeholder { color: #99a7ad; }
 .option-group[data-advanced-options] { margin-top: 20px; }
 .option-group[data-advanced-options] .options-grid { margin-top: 14px; }
 .form-actions { display: flex; justify-content: flex-end; gap: 10px; margin: 8px 0 30px; }
+.staged-files { display: grid; gap: 7px; margin-top: 8px; }
+.staged-file { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12px; }
+.staged-file span { flex: 1; overflow-wrap: anywhere; }
 .alert { margin-bottom: 18px; padding: 15px 18px; border-radius: 9px; font-size: 13px; }
 .alert.error { color: #8a2731; border: 1px solid #f0c9cb; background: #fff3f4; }
 .alert.warning { color: #755318; border: 1px solid #ead9a8; background: #fff9e8; }

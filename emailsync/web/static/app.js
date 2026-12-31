@@ -598,8 +598,99 @@ document.addEventListener("DOMContentLoaded", () => {
       ews_auth: value(`${prefix}_ews_auth`),
       insecure_tls: !settingsAccount
         && Boolean(form.querySelector(`[name="${prefix}_insecure_tls"]`)?.checked),
-      files: [...form.querySelectorAll(`[name="${prefix}_import_files"]:checked`)].map(input => input.value)};
+      files: [...form.querySelectorAll(
+        `[name="${prefix}_import_files"]:checked, [name="${prefix}_kept_files"]:checked`
+      )].map(input => input.value),
+      staged_files: [...form.querySelectorAll(`[name="${prefix}_staged_files"]`)].map(input => input.value)};
   };
+
+  document.querySelectorAll(
+    'input[type="file"][name="contacts_source_files"], '
+    + 'input[type="file"][name="calendars_source_files"], '
+    + 'input[type="file"][name="mail_source_files"]'
+  ).forEach(input => {
+    const form = input.form;
+    const prefix = input.name.replace(/_files$/, "");
+    const [kind, side] = prefix.split("_");
+    const stagedFiles = form.querySelector(`[data-staged-files="${prefix}"]`);
+    const status = form.querySelector(`[data-upload-status="${prefix}"]`);
+    input.addEventListener("change", async () => {
+      const files = [...input.files];
+      if (!files.length) return;
+      const controls = [...form.querySelectorAll(
+        'button:not([type]), button[type="submit"], input[type="submit"], [data-load-collections], #load-folders'
+      )];
+      const disabled = controls.map(control => control.disabled);
+      controls.forEach(control => { control.disabled = true; });
+      status.className = "test-result";
+      status.replaceChildren();
+      const progress = document.createElement("progress");
+      progress.max = 100;
+      progress.value = 0;
+      const progressText = document.createElement("span");
+      progressText.textContent = "Uploading 0%";
+      status.append(progress, progressText);
+      try {
+        const uploaded = await new Promise((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          const body = new FormData();
+          body.append("kind", kind);
+          body.append("side", side);
+          files.forEach(file => body.append("files", file, file.name));
+          xhr.open("POST", "/api/uploads");
+          xhr.setRequestHeader("X-CSRF-Token", csrfToken);
+          xhr.upload.addEventListener("progress", event => {
+            if (!event.lengthComputable) return;
+            const percent = Math.round(event.loaded * 100 / event.total);
+            progress.value = percent;
+            progressText.textContent = `Uploading ${percent}%`;
+          });
+          xhr.addEventListener("load", () => {
+            let data;
+            try {
+              data = JSON.parse(xhr.responseText);
+            } catch (_) {
+              reject(new Error("Could not read the upload response."));
+              return;
+            }
+            if (xhr.status >= 200 && xhr.status < 300 && data.ok) resolve(data);
+            else reject(new Error(data.detail || "The upload failed."));
+          });
+          xhr.addEventListener("error", () => reject(new Error("Could not upload the selected files.")));
+          xhr.send(body);
+        });
+        if (kind !== "mail") stagedFiles.replaceChildren();
+        for (const file of uploaded.files) {
+          const row = document.createElement("div");
+          row.className = "staged-file";
+          const hidden = document.createElement("input");
+          hidden.type = "hidden";
+          hidden.name = `${prefix}_staged_files`;
+          hidden.value = file.id;
+          const label = document.createElement("span");
+          label.textContent = `Uploaded: ${file.name}`;
+          const remove = document.createElement("button");
+          remove.className = "text-button";
+          remove.type = "button";
+          remove.dataset.removeStagedFile = "";
+          remove.textContent = "Remove";
+          row.append(hidden, label, remove);
+          stagedFiles.append(row);
+        }
+        status.replaceChildren();
+      } catch (error) {
+        status.className = "test-result failure";
+        status.textContent = actionErrorMessage(error, "Could not upload the selected files.");
+      } finally {
+        input.value = "";
+        controls.forEach((control, index) => { control.disabled = disabled[index]; });
+      }
+    });
+  });
+  document.addEventListener("click", event => {
+    const remove = event.target.closest("[data-remove-staged-file]");
+    if (remove) remove.closest(".staged-file")?.remove();
+  });
 
   const folderOptionsFromForm = form => {
     const folderMap = {};
