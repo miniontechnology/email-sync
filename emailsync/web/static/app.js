@@ -605,6 +605,7 @@ document.addEventListener("DOMContentLoaded", () => {
       staged_files: [...form.querySelectorAll(`[name="${prefix}_staged_files"]`)].map(input => input.value)};
   };
 
+  const uploadControlStates = new WeakMap();
   document.querySelectorAll(
     'input[type="file"][name="contacts_source_files"], '
     + 'input[type="file"][name="calendars_source_files"], '
@@ -618,11 +619,15 @@ document.addEventListener("DOMContentLoaded", () => {
     input.addEventListener("change", async () => {
       const files = [...input.files];
       if (!files.length) return;
-      const controls = [...form.querySelectorAll(
-        'button:not([type]), button[type="submit"], input[type="submit"], [data-load-collections], #load-folders'
-      )];
-      const disabled = controls.map(control => control.disabled);
-      controls.forEach(control => { control.disabled = true; });
+      const inFlight = Number(form.dataset.uploadsInFlight || "0");
+      if (inFlight === 0) {
+        const controls = [...form.querySelectorAll(
+          'button:not([type]), button[type="submit"], input[type="submit"], [data-load-collections], #load-folders'
+        )];
+        uploadControlStates.set(form, controls.map(control => [control, control.disabled]));
+        controls.forEach(control => { control.disabled = true; });
+      }
+      form.dataset.uploadsInFlight = String(inFlight + 1);
       status.className = "test-result";
       status.replaceChildren();
       const progress = document.createElement("progress");
@@ -684,7 +689,14 @@ document.addEventListener("DOMContentLoaded", () => {
         status.textContent = actionErrorMessage(error, "Could not upload the selected files.");
       } finally {
         input.value = "";
-        controls.forEach((control, index) => { control.disabled = disabled[index]; });
+        const remaining = Math.max(0, Number(form.dataset.uploadsInFlight || "1") - 1);
+        form.dataset.uploadsInFlight = String(remaining);
+        if (remaining === 0) {
+          for (const [control, disabled] of uploadControlStates.get(form) || []) {
+            control.disabled = disabled;
+          }
+          uploadControlStates.delete(form);
+        }
       }
     });
   });
