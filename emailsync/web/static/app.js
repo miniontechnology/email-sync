@@ -383,7 +383,8 @@ document.addEventListener("DOMContentLoaded", () => {
     fields.querySelector(".credential-fields").hidden = settingsEndpoint
       ? Boolean(saved) || ["none", "file", "mbox", "graph"].includes(type)
       : ["none", "file", "mbox", "graph"].includes(type);
-    fields.querySelector(".file-fields").hidden = type !== "file";
+    const fileFields = fields.querySelector(".file-fields");
+    if (fileFields) fileFields.hidden = type !== "file";
     const tokenField = fields.querySelector("[data-endpoint-token-field]");
     if (tokenField) tokenField.hidden = !["jmap", "carddav", "caldav"].includes(type);
     const urlInput = fields.querySelector(`[name="${prefix}_url"]`);
