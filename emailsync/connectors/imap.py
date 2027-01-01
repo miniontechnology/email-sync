@@ -41,6 +41,32 @@ def _str(value) -> str:
     return to_unicode(value) if isinstance(value, bytes) else str(value)
 
 
+def _login_error_message(ep: Endpoint, exc: Exception) -> str:
+    if ep.token_provider is not None:
+        return f"IMAP OAuth login failed for {ep.username} on {ep.host}"
+
+    user = ep.login_username or ep.username
+    first_arg = exc.args[0] if exc.args else None
+    detail = first_arg.decode("utf-8", "replace") if isinstance(first_arg, bytes) else str(exc)
+    detail = detail.strip()
+    message = f"Login failed for {user} on {ep.host}: {detail}"
+    host = str(ep.host or "").lower()
+    gmail_auth_errors = (
+        "authenticationfailed",
+        "invalid credentials",
+        "application-specific password required",
+    )
+    if host in {"imap.gmail.com", "imap.googlemail.com"} and any(
+        marker in detail.lower() for marker in gmail_auth_errors
+    ):
+        message += (
+            " Gmail doesn't accept your normal Google password over IMAP. Use an app password "
+            "(turn on 2-Step Verification, then create one at https://myaccount.google.com/apppasswords) "
+            "or switch the account to Google sign-in. Also check that IMAP is enabled in Gmail settings."
+        )
+    return message
+
+
 def _append_limit(capabilities) -> int | None:
     for capability in capabilities:
         match = APPENDLIMIT_RE.fullmatch(str(capability))
@@ -128,12 +154,7 @@ class ImapConnection:
                 pass
             if isinstance(exc, (ReauthRequired, TransientError, AuthError)):
                 raise
-            message = (
-                f"IMAP OAuth login failed for {ep.username}@{ep.host}"
-                if ep.token_provider is not None
-                else f"Login failed for {ep.login_username or ep.username}@{ep.host}: {exc}"
-            )
-            raise AuthError(message) from exc
+            raise AuthError(_login_error_message(ep, exc)) from exc
         self.client = client
         self.capabilities = {_str(c).upper() for c in client.capabilities()}
         self.append_limit = _append_limit(self.capabilities)

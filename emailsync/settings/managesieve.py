@@ -79,7 +79,7 @@ class ManageSieveClient:
             )
             if not connected:
                 raise AuthError(
-                    f"ManageSieve login failed for {endpoint.username}@{endpoint.host}: "
+                    f"ManageSieve login failed for {endpoint.username} on {endpoint.host}: "
                     f"{self._server_message(client)}"
                 )
             return client
@@ -94,7 +94,7 @@ class ManageSieveClient:
                 detail = self._server_message(client)
                 if any(word in detail.lower() for word in ("auth", "login", "sasl", "mechanism")):
                     raise AuthError(
-                        f"ManageSieve login failed for {endpoint.username}@{endpoint.host}: {detail}"
+                        f"ManageSieve login failed for {endpoint.username} on {endpoint.host}: {detail}"
                     ) from exc
                 raise PermanentError(f"ManageSieve connection failed: {detail}") from exc
             raise PermanentError(f"ManageSieve connection failed: {exc}") from exc

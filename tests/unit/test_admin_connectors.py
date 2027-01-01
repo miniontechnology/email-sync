@@ -90,7 +90,7 @@ def test_imap_authzid_requires_plain_and_password_errors_keep_server_reason(monk
     FakeImapClient.failure = RuntimeError("AUTHENTICATIONFAILED")
     with pytest.raises(AuthError) as error:
         ImapConnection(endpoint).connect()
-    assert str(error.value) == "Login failed for admin@imap.example.test: AUTHENTICATIONFAILED"
+    assert str(error.value) == "Login failed for admin on imap.example.test: AUTHENTICATIONFAILED"
     assert "secret" not in str(error.value)
 
 

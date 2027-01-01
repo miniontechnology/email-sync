@@ -3,7 +3,7 @@ import imaplib
 import pytest
 
 from emailsync.connectors import imap as imap_module
-from emailsync.connectors.imap import ImapConnection, _append_limit
+from emailsync.connectors.imap import ImapConnection, _append_limit, _login_error_message
 from emailsync.errors import PermanentError
 from emailsync.options import Endpoint
 
@@ -64,6 +64,51 @@ def make_connection():
     client = RecordingIMAPClient()
     connection.client = client
     return connection, client
+
+
+def test_login_error_message_adds_gmail_app_password_guidance_for_auth_failure():
+    endpoint = Endpoint("imap", host="imap.gmail.com", username="kirstenlayman@gmail.com")
+    error = RuntimeError(b"[AUTHENTICATIONFAILED] Invalid credentials (Failure)")
+
+    message = _login_error_message(endpoint, error)
+
+    assert message.startswith(
+        "Login failed for kirstenlayman@gmail.com on imap.gmail.com: "
+        "[AUTHENTICATIONFAILED] Invalid credentials (Failure)"
+    )
+    assert "b'" not in message
+    assert message.endswith(
+        " Gmail doesn't accept your normal Google password over IMAP. Use an app password "
+        "(turn on 2-Step Verification, then create one at https://myaccount.google.com/apppasswords) "
+        "or switch the account to Google sign-in. Also check that IMAP is enabled in Gmail settings."
+    )
+
+
+def test_login_error_message_does_not_add_gmail_guidance_for_unrelated_error():
+    endpoint = Endpoint("imap", host="imap.googlemail.com", username="user@gmail.com")
+
+    message = _login_error_message(endpoint, ConnectionResetError("connection reset by peer"))
+
+    assert message == "Login failed for user@gmail.com on imap.googlemail.com: connection reset by peer"
+
+
+def test_login_error_message_does_not_add_gmail_guidance_for_other_hosts():
+    endpoint = Endpoint("imap", host="imap.example.test", username="user@example.test")
+
+    message = _login_error_message(endpoint, RuntimeError("AUTHENTICATIONFAILED Invalid credentials"))
+
+    assert (
+        message
+        == "Login failed for user@example.test on imap.example.test: AUTHENTICATIONFAILED Invalid credentials"
+    )
+
+
+def test_login_error_message_decodes_bytes_and_replaces_invalid_utf8():
+    endpoint = Endpoint("imap", host="imap.example.test", username="user@example.test")
+
+    message = _login_error_message(endpoint, RuntimeError(b"  invalid \xff response  "))
+
+    assert message == "Login failed for user@example.test on imap.example.test: invalid \ufffd response"
 
 
 def assert_four_sorted_chunks(client, method):
