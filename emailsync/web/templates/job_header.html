@@ -2,9 +2,10 @@
   <div><a class="back-link" href="/">← All migrations</a><div class="detail-title"><h1>{{ job.name }}</h1><span class="badge badge-{{ job.status }}">{{ job.status|replace('_',' ') }}</span>{% if job.dry_run %}<span class="badge">Dry run</span>{% endif %}</div><p class="lead">{{ job.summary }}</p></div>
   <div class="actions">
     {% if job.status == "running" %}<form method="post" action="/jobs/{{ job.id }}/pause"><input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}"><button class="button secondary">Pause</button></form><form method="post" action="/jobs/{{ job.id }}/cancel"><input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}"><button class="button danger">Cancel</button></form>
+    {% elif job.status == "not_started" %}<form method="post" action="/jobs/{{ job.id }}/resume"><input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}"><button class="button primary">Start</button></form>
     {% else %}<form method="post" action="/jobs/{{ job.id }}/resume"><input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}"><button class="button primary">Resume{% if job.status == "completed_with_errors" or job.status == "failed" %} / retry failed{% endif %}</button></form>{% endif %}
     {% if job.editable %}<a class="button secondary" href="/jobs/{{ job.id }}/edit">Edit</a>{% endif %}
-    {% if job.dry_run and job.editable %}<form method="post" action="/jobs/{{ job.id }}/run-real" data-confirm="Turn off dry run and copy for real?"><input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}"><button class="button primary">Run for real</button></form>{% endif %}
+    {% if job.dry_run and job.editable and job.status != "not_started" %}<form method="post" action="/jobs/{{ job.id }}/run-real" data-confirm="Turn off dry run and copy for real?"><input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}"><button class="button primary">Run for real</button></form>{% endif %}
     <details class="menu">
       <summary class="button secondary">More</summary>
       <div class="menu-panel">

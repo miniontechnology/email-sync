@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% set editing = editing|default(false) %}
 {% set bulk = bulk|default(false) %}
+{% set draft = draft|default(false) %}
 {% set form_action = form_action|default('/jobs') %}
 {% block title %}{{ "Bulk migrations" if bulk else ("Edit migration" if editing else "New migration") }}{% endblock %}
 {% block content %}
@@ -11,6 +12,7 @@
 {% if errors %}
 <div class="alert error"><strong>Please review these details</strong><ul>{% for error in errors %}<li>{{ error }}</li>{% endfor %}</ul></div>
 {% endif %}
+{% if saved %}<div class="alert success">Draft saved. It won't run until you start it.</div>{% endif %}
 {% set mail_source_account = namespace(type='') %}
 {% for account in accounts %}
   {% if values.get('mail_source_account_id')|string == account.id|string %}
@@ -99,10 +101,12 @@
             <label class="field"><span>Password</span><input type="password" name="{{ kind }}_{{ side }}_password" autocomplete="new-password" placeholder="{{ 'Leave blank to keep the saved password' if editing else 'Stored securely' }}"></label>
             {% if side == "dest" and kind != "settings" %}<label class="field" data-endpoint-token-field {% if selected_type not in ("jmap", "carddav", "caldav") %}hidden{% endif %}><span>Access token (optional)</span><input type="password" name="{{ kind }}_{{ side }}_token" autocomplete="new-password" placeholder="{{ 'Leave blank to keep the saved token' if editing else '' }}"></label>{% endif %}
           </div>
-          <div class="file-fields"><label class="field"><span>Choose files</span><input type="file" name="{{ kind }}_{{ side }}_files" multiple accept=".vcf,.ics,.zip"><small>Google Takeout exports are supported.</small>{% if editing and values.get(kind ~ '_' ~ side ~ '_files_existing') %}<small>Currently: {{ values.get(kind ~ '_' ~ side ~ '_files_existing') }} — choose files to replace them</small>{% endif %}</label></div>
+          {% if kind in ("contacts", "calendars") and side == "source" %}<div class="file-fields"><label class="field"><span>Choose files</span><input type="file" name="{{ kind }}_{{ side }}_files" multiple accept=".vcf,.ics,.zip"><small>Google Takeout exports are supported.</small>{% if editing and values.get(kind ~ '_' ~ side ~ '_files_existing') %}<small>Currently: {{ values.get(kind ~ '_' ~ side ~ '_files_existing') }} — choose files to replace them</small>{% endif %}</label><div class="test-result" data-upload-status="{{ kind }}_{{ side }}" aria-live="polite"></div><div class="staged-files" data-staged-files="{{ kind }}_{{ side }}">{% for file in values.get(kind ~ '_' ~ side ~ '_staged_files', []) %}<div class="staged-file"><input type="hidden" name="{{ kind }}_{{ side }}_staged_files" value="{{ file.id }}"><span>Uploaded: {{ file.name }}</span><button class="text-button" type="button" data-remove-staged-file>Remove</button></div>{% endfor %}</div></div>{% endif %}
           {% if kind == "mail" and side == "source" %}
           <div class="mbox-fields" hidden>
             <label class="field"><span>Choose Takeout files</span><input type="file" name="mail_source_files" multiple accept=".mbox,.zip,.tgz,.tar.gz"><small>For large exports, use the mounted import folder below.</small>{% if editing and values.get('mail_source_files_existing') %}<small>Currently: {{ values.get('mail_source_files_existing') }}</small>{% endif %}</label>
+            <div class="test-result" data-upload-status="mail_source" aria-live="polite"></div>
+            <div class="staged-files" data-staged-files="mail_source">{% for file in values.get('mail_source_staged_files', []) %}<div class="staged-file"><input type="hidden" name="mail_source_staged_files" value="{{ file.id }}"><span>Uploaded: {{ file.name }}</span><button class="text-button" type="button" data-remove-staged-file>Remove</button></div>{% endfor %}</div>
             <div class="import-file-picker" data-import-files="mail_source" data-selected-files='{{ values.get("mail_source_import_files", [])|tojson }}'>
               <div class="folder-picker-heading"><div><h3>Import folder</h3><p class="hint">Choose readable files from the mounted import folder.</p></div><button class="button secondary" type="button" data-refresh-import-files>Refresh</button></div>
               <div class="test-result" data-import-files-status aria-live="polite"></div>
@@ -252,6 +256,6 @@
     </tbody></table></div>
   </section>
   {% endif %}
-  <div class="form-actions"><a class="button secondary" href="{{ '/jobs/' ~ job_id if editing else '/' }}">Cancel</a>{% if editing %}<button class="button secondary" type="submit">Save</button><button class="button primary" type="submit" name="then_run" value="1">Save and run</button>{% elif bulk and preview is defined %}<button class="button secondary" type="submit">Update preview</button><button class="button primary" type="submit" name="confirm" value="1">Create {{ preview|length }} migrations</button>{% elif bulk %}<button class="button primary" type="submit">Preview migrations</button>{% else %}<button class="button primary" type="submit">Create migration</button>{% endif %}</div>
+  <div class="form-actions"><a class="button secondary" href="{{ '/jobs/' ~ job_id if editing else '/' }}">Cancel</a>{% if bulk and preview is defined %}<button class="button secondary" type="submit">Update preview</button><button class="button primary" type="submit" name="confirm" value="1">Create {{ preview|length }} migrations</button>{% elif bulk %}<button class="button primary" type="submit">Preview migrations</button>{% elif editing and draft %}<button class="button secondary" type="submit">Save draft</button><button class="button primary" type="submit" name="then_run" value="1">Save and start</button>{% elif editing %}<button class="button secondary" type="submit">Save</button><button class="button primary" type="submit" name="then_run" value="1">Save and run</button>{% else %}<button class="button secondary" type="submit" name="draft" value="1">Save draft</button><button class="button primary" type="submit">Create and start</button>{% endif %}</div>
 </form>
 {% endblock %}

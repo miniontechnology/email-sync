@@ -24,7 +24,10 @@ from emailsync.settings.pipeline import SettingsMigration
 
 _ACTIVE = {"queued", "running"}
 RETRY_PASS_DELAY_SECONDS = 60.0
+UPLOAD_GRACE_SECONDS = 24 * 3600
+UPLOAD_SWEEP_INTERVAL_SECONDS = 3600
 _RESUMABLE = {
+    "not_started",
     "paused",
     "cancelled",
     "failed",
@@ -163,6 +166,7 @@ class JobManager:
         self._threads = {}
         self._stop = threading.Event()
         self._scheduler = None
+        self._last_upload_sweep = 0.0
 
     def start(self):
         with self._lock:
@@ -170,6 +174,7 @@ class JobManager:
                 return
             self._stop.clear()
             self._sweep_unreferenced_upload_dirs()
+            self._last_upload_sweep = time.time()
             for job in self.store.list_jobs():
                 if job["status"] in _ACTIVE:
                     if self.settings.auto_resume:
@@ -197,15 +202,22 @@ class JobManager:
                 thread.join(timeout=30)
         self.notifier.stop()
 
-    def create_job(self, config: JobConfig) -> int:
-        errors = self._validate(config)
-        if errors:
-            raise ValueError(" ".join(errors))
-        public, secrets = config.split()
-        encrypted = self.secretbox.encrypt(secrets) if secrets else None
-        job_id = self.store.create_job(config.name.strip(), public, encrypted)
-        self.store.add_event(job_id, "info", "Job created")
-        return job_id
+    def create_job(self, config: JobConfig, *, draft: bool = False) -> int:
+        with self._lock:
+            errors = self._draft_errors(config) if draft else self._validate(config)
+            if errors:
+                raise ValueError(" ".join(errors))
+            public, secrets = config.split()
+            encrypted = self.secretbox.encrypt(secrets) if secrets else None
+            status = "not_started" if draft else "queued"
+            job_id = self.store.create_job(config.name.strip(), public, encrypted, status=status)
+            message = "Saved as a draft (not started)" if draft else "Job created"
+            self.store.add_event(job_id, "info", message)
+            return job_id
+
+    @staticmethod
+    def _draft_errors(config: JobConfig) -> list[str]:
+        return [] if config.name.strip() else ["Name is required."]
 
     def _validate(self, config: JobConfig) -> list[str]:
         errors = config.validate()
@@ -237,33 +249,49 @@ class JobManager:
 
     def _sweep_unreferenced_upload_dirs(self):
         self._sweep_unreferenced_takeout_artifacts()
-        upload_root = self.settings.uploads_dir.resolve()
-        if not upload_root.is_dir():
-            return
-        referenced = set()
-        for job in self.store.list_jobs():
-            referenced.update(self._upload_dirs(JobConfig.from_dict(job["config"])))
-        referenced_children = set()
-        for directory in referenced:
-            try:
-                relative = directory.resolve().relative_to(upload_root)
-            except (OSError, RuntimeError, ValueError):
-                continue
-            if relative.parts:
-                referenced_children.add(upload_root / relative.parts[0])
-        try:
-            children = list(upload_root.iterdir())
-        except OSError:
-            return
-        for child in children:
-            try:
-                resolved = child.resolve()
-                if resolved.parent != upload_root or not resolved.is_dir():
+        self._sweep_upload_dirs()
+
+    def _sweep_upload_dirs(self):
+        with self._lock:
+            now = time.time()
+            upload_root = self.settings.uploads_dir.resolve()
+            if not upload_root.is_dir():
+                return
+            referenced = set()
+            for job in self.store.list_jobs():
+                referenced.update(self._upload_dirs(JobConfig.from_dict(job["config"])))
+            referenced_children = set()
+            for directory in referenced:
+                try:
+                    relative = directory.resolve().relative_to(upload_root)
+                except (OSError, RuntimeError, ValueError):
                     continue
-                if resolved not in referenced_children:
+                if relative.parts:
+                    referenced_children.add(upload_root / relative.parts[0])
+            try:
+                children = list(upload_root.iterdir())
+            except OSError:
+                return
+            for child in children:
+                try:
+                    resolved = child.resolve()
+                    if resolved.parent != upload_root or not resolved.is_dir():
+                        continue
+                    if resolved in referenced_children:
+                        continue
+                    if now - resolved.stat().st_mtime < UPLOAD_GRACE_SECONDS:
+                        continue
                     shutil.rmtree(resolved, ignore_errors=True)
-            except (OSError, RuntimeError):
-                continue
+                except (OSError, RuntimeError):
+                    continue
+
+    def _sweep_upload_dirs_if_due(self):
+        with self._lock:
+            now = time.time()
+            if now - self._last_upload_sweep < UPLOAD_SWEEP_INTERVAL_SECONDS:
+                return
+            self._sweep_upload_dirs()
+            self._last_upload_sweep = now
 
     def _sweep_unreferenced_takeout_artifacts(self):
         from emailsync.mail.mbox import (
@@ -440,7 +468,11 @@ class JobManager:
 
             old = self._load_config(job, resolve=False)
             config.options.dav_match_fingerprint = old.options.dav_match_fingerprint
-            errors = [*merge_saved_settings(config, old), *self._validate(config)]
+            merge_errors = merge_saved_settings(config, old)
+            validation_errors = (
+                self._draft_errors(config) if job["status"] == "not_started" else self._validate(config)
+            )
+            errors = [*merge_errors, *validation_errors]
             if errors:
                 raise ValueError(" ".join(errors))
 
@@ -464,7 +496,10 @@ class JobManager:
 
             public, secrets = config.split()
             encrypted = self.secretbox.encrypt(secrets) if secrets else None
-            self.store.update_job(job_id, name=config.name.strip(), config=public, secrets_enc=encrypted)
+            job_updates = {"name": config.name.strip(), "config": public, "secrets_enc": encrypted}
+            if job["status"] == "not_started":
+                job_updates["next_run_at"] = None
+            self.store.update_job(job_id, **job_updates)
             if (
                 config.options.dry_run
                 and endpoint_changed_kinds
@@ -504,16 +539,21 @@ class JobManager:
             return changed_kinds
 
     def resume(self, job_id: int):
-        job = self.store.get_job(job_id)
-        if not job:
-            raise KeyError(job_id)
-        if job["status"] not in _RESUMABLE:
-            return False
-        self.store.update_job(
-            job_id, status="queued", message=None, last_error=None, finished_at=None, next_run_at=None
-        )
-        self.store.add_event(job_id, "info", "Job queued")
-        return True
+        with self._lock:
+            job = self.store.get_job(job_id)
+            if not job:
+                raise KeyError(job_id)
+            if job["status"] not in _RESUMABLE:
+                return False
+            if job["status"] == "not_started":
+                errors = self._validate(self._load_config(job, resolve=False))
+                if errors:
+                    raise ValueError(" ".join(errors))
+            self.store.update_job(
+                job_id, status="queued", message=None, last_error=None, finished_at=None, next_run_at=None
+            )
+            self.store.add_event(job_id, "info", "Job queued")
+            return True
 
     def run_for_real(self, job_id: int):
         with self._lock:
@@ -590,7 +630,7 @@ class JobManager:
             raise KeyError(job_id)
         config = self._load_config(job, resolve=False)
         config.name = f"{config.name} (copy)"
-        return self.create_job(config)
+        return self.create_job(config, draft=job["status"] == "not_started")
 
     def forget_progress(self, job_id: int):
         job = self.store.get_job(job_id)
@@ -622,6 +662,7 @@ class JobManager:
         while not self._stop.is_set():
             try:
                 self._schedule_once()
+                self._sweep_upload_dirs_if_due()
             except BaseException:
                 for job in self.store.list_jobs():
                     if job["status"] == "queued":
@@ -634,7 +675,12 @@ class JobManager:
     def _schedule_once(self):
         now = time.time()
         for job in self.store.list_jobs():
-            if job["status"] != "queued" and job.get("next_run_at") and job["next_run_at"] <= now:
+            if (
+                job["status"] != "not_started"
+                and job["status"] != "queued"
+                and job.get("next_run_at")
+                and job["next_run_at"] <= now
+            ):
                 self.store.update_job(job["id"], status="queued", next_run_at=None)
                 self.store.add_event(job["id"], "info", "Scheduled sync run queued")
         with self._lock:

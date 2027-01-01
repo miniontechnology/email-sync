@@ -327,7 +327,7 @@ def test_mbox_folder_picker_waits_for_index_then_returns_label_rows(tmp_path):
 
     with TestClient(app) as client:
         empty = client.post("/api/folders", json={"source": {"type": "mbox", "files": []}})
-        assert empty.json()["detail"] == "Save the migration first to pick from uploaded files."
+        assert empty.json()["detail"] == "Choose a file first."
         assert empty.json()["gmail"] is True
 
         not_indexed = client.post("/api/folders", json={"source": source_payload})

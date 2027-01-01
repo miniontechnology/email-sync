@@ -1,6 +1,7 @@
 import asyncio
 import io
 import json
+import os
 import time
 import zipfile
 from datetime import datetime
@@ -16,13 +17,20 @@ from emailsync.crypto import SecretBox
 from emailsync.dav.source import DavScope
 from emailsync.db import Store
 from emailsync.jobs.control import TaskResult
-from emailsync.jobs.manager import JobManager, ResetConfirmationRequired, merge_saved_settings
+from emailsync.jobs.manager import (
+    UPLOAD_GRACE_SECONDS,
+    UPLOAD_SWEEP_INTERVAL_SECONDS,
+    JobManager,
+    ResetConfirmationRequired,
+    merge_saved_settings,
+)
 from emailsync.mail.folders import Folder
 from emailsync.options import Endpoint, JobConfig, Options
 from emailsync.web.app import (
     _config_to_values,
     _format_job,
     _safe_form_values,
+    _staged_upload_path,
     create_app,
     templates,
 )
@@ -1227,6 +1235,475 @@ def test_run_for_real_flips_dry_run_and_queues_job(tmp_path):
         manager.run_for_real(other)
 
 
+def _calendar_draft_form(**overrides):
+    values = {
+        "name": "Calendar draft",
+        "calendars_source_type": "file",
+        "calendars_dest_type": "caldav",
+        "calendars_dest_url": "https://calendar.example.test",
+        "calendars_dest_username": "alice",
+        "workers": "4",
+        "full_check_hours": "24",
+        "sync_interval_minutes": "0",
+    }
+    values.update(overrides)
+    return values
+
+
+def test_draft_ignores_staged_files_after_switching_to_caldav(tmp_path):
+    settings, store, manager = make_manager(tmp_path)
+    manager._scheduler_loop = lambda: None
+    form = _calendar_draft_form(
+        calendars_source_type="caldav",
+        calendars_source_url="https://calendar.source.test",
+        calendars_source_staged_files="expired/invalid.ics",
+        draft="1",
+    )
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        response = client.post("/jobs", data=form, follow_redirects=False)
+
+    assert response.status_code == 303
+    assert response.headers["location"].endswith("?saved=1")
+    job_id = int(response.headers["location"].split("/")[2])
+    source = store.get_job(job_id)["config"]["endpoints"]["calendars"]["source"]
+    assert source["type"] == "caldav"
+    assert source.get("files", []) == []
+
+
+def test_draft_create_edit_resume_and_scheduler_validation(tmp_path):
+    settings, store, manager = make_manager(tmp_path)
+    manager._scheduler_loop = lambda: None
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        created = client.post(
+            "/jobs",
+            data=_calendar_draft_form(draft="1"),
+            follow_redirects=False,
+        )
+        assert created.status_code == 303
+        assert created.headers["location"].endswith("/edit?saved=1")
+        job_id = int(created.headers["location"].split("/")[-2])
+        assert store.get_job(job_id)["status"] == "not_started"
+
+        edit_page = client.get(created.headers["location"])
+        assert "Draft saved. It won't run until you start it." in edit_page.text
+        assert "Save draft" in edit_page.text
+        assert "Save and start" in edit_page.text
+        assert "Calendar draft" in edit_page.text
+
+        saved = client.post(
+            f"/jobs/{job_id}/edit",
+            data=_calendar_draft_form(name="Updated calendar draft"),
+            follow_redirects=False,
+        )
+        assert saved.status_code == 303
+        assert saved.headers["location"] == f"/jobs/{job_id}/edit?saved=1"
+        assert store.get_job(job_id)["status"] == "not_started"
+        assert store.get_job(job_id)["name"] == "Updated calendar draft"
+
+        store.update_job(job_id, next_run_at=time.time() - 1)
+        manager._schedule_once()
+        assert store.get_job(job_id)["status"] == "not_started"
+        assert not manager._threads
+
+        resume = client.post(f"/jobs/{job_id}/resume")
+        assert resume.status_code == 422
+        assert "Calendars source: upload at least one file." in resume.text
+        assert store.get_job(job_id)["status"] == "not_started"
+
+
+def test_draft_requires_name_and_save_and_start_validates_before_queueing(tmp_path):
+    settings, store, manager = make_manager(tmp_path)
+    manager._scheduler_loop = lambda: None
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        missing_name = client.post("/jobs", data={"draft": "1"}, follow_redirects=False)
+        assert missing_name.status_code == 422
+        assert "Name is required." in missing_name.text
+
+        created = client.post(
+            "/jobs",
+            data=_calendar_draft_form(draft="1"),
+            follow_redirects=False,
+        )
+        job_id = int(created.headers["location"].split("/")[-2])
+        save_and_start = client.post(
+            f"/jobs/{job_id}/edit",
+            data=_calendar_draft_form(name="Saved incomplete draft", then_run="1"),
+            follow_redirects=False,
+        )
+        assert save_and_start.status_code == 422
+        assert "Calendars source: upload at least one file." in save_and_start.text
+        saved = store.get_job(job_id)
+        assert saved["status"] == "not_started"
+        assert saved["name"] == "Saved incomplete draft"
+        assert saved["config"]["endpoints"]["calendars"]["source"]["type"] == "file"
+
+        complete_id = manager.create_job(mail_config(), draft=True)
+        queued = client.post(
+            f"/jobs/{complete_id}/edit",
+            data=edit_form_data(then_run="1"),
+            follow_redirects=False,
+        )
+        assert queued.status_code == 303
+        assert store.get_job(complete_id)["status"] == "queued"
+
+
+def test_draft_confirmed_edit_resume_failure_renders_saved_configuration(tmp_path):
+    settings, store, manager = make_manager(tmp_path)
+    manager._scheduler_loop = lambda: None
+    config = config_with_contacts()
+    job_id = manager.create_job(config, draft=True)
+    store.ledger_mark(job_id, "contacts", "existing-contact", db.DONE)
+
+    form = edit_form_data(
+        contacts_source_type="file",
+        contacts_dest_type="carddav",
+        contacts_dest_url="https://contacts.dest",
+        contacts_dest_username="alice",
+        then_run="1",
+    )
+    with TestClient(create_app(settings, store, manager)) as client:
+        confirm_page = client.post(f"/jobs/{job_id}/edit", data=form)
+        assert confirm_page.status_code == 200
+        token = confirm_page.text.split('name="token" value="', 1)[1].split('"', 1)[0]
+        confirmed = client.post(
+            f"/jobs/{job_id}/edit/confirm",
+            data={"token": token},
+            follow_redirects=False,
+        )
+
+    assert confirmed.status_code == 422
+    assert "Contacts source: upload at least one file." in confirmed.text
+    saved = store.get_job(job_id)
+    assert saved["status"] == "not_started"
+    assert saved["config"]["endpoints"]["contacts"]["source"]["type"] == "file"
+
+
+def test_run_for_real_validates_incomplete_draft_and_clone_remains_draft(tmp_path):
+    _settings, store, manager = make_manager(tmp_path)
+    config = JobConfig(
+        "Incomplete dry run draft",
+        {
+            "mail": {"source": None, "dest": None},
+            "contacts": {"source": None, "dest": None},
+            "calendars": {
+                "source": Endpoint("file"),
+                "dest": Endpoint("caldav", url="https://calendar.example.test", username="alice"),
+            },
+        },
+        Options(dry_run=True),
+    )
+    job_id = manager.create_job(config, draft=True)
+
+    with pytest.raises(ValueError, match="Calendars source: upload at least one file"):
+        manager.run_for_real(job_id)
+    assert store.get_job(job_id)["status"] == "not_started"
+
+    clone_id = manager.clone(job_id)
+    assert store.get_job(clone_id)["status"] == "not_started"
+
+
+def test_normal_job_creation_still_queues(tmp_path):
+    settings, store, manager = make_manager(tmp_path)
+    manager._scheduler_loop = lambda: None
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        response = client.post("/jobs", data=edit_form_data(), follow_redirects=False)
+
+    assert response.status_code == 303
+    assert response.headers["location"].startswith("/jobs/")
+    assert store.get_job(int(response.headers["location"].rsplit("/", 1)[1]))["status"] == "queued"
+
+
+def _calendar_takeout_archive():
+    content = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"
+        b"UID:event-1\r\nDTSTART:20260101T000000Z\r\nSUMMARY:New year\r\n"
+        b"END:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as output:
+        output.writestr("Takeout/Calendar/Personal.ics", content)
+    return archive.getvalue()
+
+
+def test_api_uploads_takeout_calendar_and_contact_files_for_collection_picker(tmp_path):
+    settings, store, manager = make_manager(tmp_path)
+    manager._scheduler_loop = lambda: None
+    contact = b"BEGIN:VCARD\r\nVERSION:3.0\r\nUID:person-1\r\nFN:Alice\r\nEND:VCARD\r\n"
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        calendar_upload = client.post(
+            "/api/uploads",
+            data={"kind": "calendars", "side": "source"},
+            files={"files": ("calendar-export.zip", _calendar_takeout_archive(), "application/zip")},
+        )
+        assert calendar_upload.status_code == 200
+        calendar_id = calendar_upload.json()["files"][0]["id"]
+        calendars = client.post(
+            "/api/collections",
+            json={
+                "kind": "calendars",
+                "source": {"type": "file", "staged_files": [calendar_id]},
+            },
+        )
+
+        contact_upload = client.post(
+            "/api/uploads",
+            data={"kind": "contacts", "side": "source"},
+            files={"files": ("people.vcf", contact, "text/vcard")},
+        )
+        assert contact_upload.status_code == 200
+        contact_id = contact_upload.json()["files"][0]["id"]
+        contacts = client.post(
+            "/api/collections",
+            json={
+                "kind": "contacts",
+                "source": {"type": "file", "staged_files": [contact_id]},
+            },
+        )
+
+    assert calendars.json()["ok"] is True
+    assert [row["name"] for row in calendars.json()["rows"]] == ["Personal"]
+    assert contacts.json()["ok"] is True
+    assert [row["name"] for row in contacts.json()["rows"]] == ["people"]
+
+
+def test_api_upload_rejects_invalid_kind_side_suffix_and_oversize(tmp_path):
+    settings = Settings(tmp_path / "data", "test-key", 2, True, "INFO", max_upload_bytes=3)
+    store = Store(settings.db_path)
+    manager = JobManager(
+        store,
+        SecretBox.from_settings(settings.secret_key, settings.data_dir),
+        settings,
+    )
+    manager._scheduler_loop = lambda: None
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        bad_kind = client.post(
+            "/api/uploads",
+            data={"kind": "settings", "side": "source"},
+            files={"files": ("mail.mbox", b"abc", "application/octet-stream")},
+        )
+        bad_side = client.post(
+            "/api/uploads",
+            data={"kind": "mail", "side": "dest"},
+            files={"files": ("mail.mbox", b"abc", "application/octet-stream")},
+        )
+        bad_suffix = client.post(
+            "/api/uploads",
+            data={"kind": "mail", "side": "source"},
+            files={"files": ("notes.txt", b"abc", "text/plain")},
+        )
+        too_large = client.post(
+            "/api/uploads",
+            data={"kind": "mail", "side": "source"},
+            files={"files": ("mail.mbox", b"abcd", "application/octet-stream")},
+        )
+
+    assert bad_kind.status_code == 400
+    assert bad_side.status_code == 400
+    assert bad_suffix.status_code == 400
+    assert too_large.status_code == 413
+    assert not settings.uploads_dir.exists() or not any(settings.uploads_dir.iterdir())
+
+
+def test_staged_upload_ids_are_confined_and_job_edit_replaces_calendar_files(tmp_path):
+    settings, store, manager = make_manager(tmp_path)
+    manager._scheduler_loop = lambda: None
+    form = {
+        "name": "Calendar upload",
+        "calendars_source_type": "file",
+        "calendars_dest_type": "caldav",
+        "calendars_dest_url": "https://calendar.example.test",
+        "calendars_dest_username": "alice",
+    }
+    with TestClient(create_app(settings, store, manager)) as client:
+        for invalid_id in ("../x", str(settings.uploads_dir / "outside.ics"), f"{'0' * 36}/missing.ics"):
+            rejected = client.post(
+                "/api/collections",
+                json={
+                    "kind": "calendars",
+                    "source": {"type": "file", "staged_files": [invalid_id]},
+                },
+            )
+            assert rejected.json()["ok"] is False
+            assert "expired or is invalid" in rejected.json()["detail"]
+
+        first_upload = client.post(
+            "/api/uploads",
+            data={"kind": "calendars", "side": "source"},
+            files={"files": ("first.ics", b"BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n", "text/calendar")},
+        )
+        first_id = first_upload.json()["files"][0]["id"]
+        created = client.post(
+            "/jobs",
+            data={**form, "calendars_source_staged_files": first_id},
+            follow_redirects=False,
+        )
+        assert created.status_code == 303
+        job_id = int(created.headers["location"].rsplit("/", 1)[1])
+        first_path = store.get_job(job_id)["config"]["endpoints"]["calendars"]["source"]["files"][0]
+        assert Path(first_path).is_file()
+
+        store.update_job(job_id, status="completed")
+        saved_without_reupload = client.post(
+            f"/jobs/{job_id}/edit",
+            data=form,
+            follow_redirects=False,
+        )
+        assert saved_without_reupload.status_code == 303
+        assert store.get_job(job_id)["config"]["endpoints"]["calendars"]["source"]["files"] == [first_path]
+
+        second_upload = client.post(
+            "/api/uploads",
+            data={"kind": "calendars", "side": "source"},
+            files={"files": ("second.ics", b"BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n", "text/calendar")},
+        )
+        second_id = second_upload.json()["files"][0]["id"]
+        replaced = client.post(
+            f"/jobs/{job_id}/edit",
+            data={**form, "calendars_source_staged_files": second_id},
+            follow_redirects=False,
+        )
+
+    assert replaced.status_code == 303
+    second_path = store.get_job(job_id)["config"]["endpoints"]["calendars"]["source"]["files"][0]
+    assert Path(second_path).name == "second.ics"
+    assert Path(second_path).is_file()
+    assert not Path(first_path).exists()
+
+
+def test_resolving_old_staged_upload_refreshes_sweep_grace_period(tmp_path):
+    settings, _store, manager = make_manager(tmp_path)
+    upload_dir = settings.uploads_dir / "00000000-0000-0000-0000-000000000001"
+    upload_dir.mkdir(parents=True)
+    path = upload_dir / "calendar.ics"
+    path.write_bytes(b"BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n")
+    old = time.time() - 25 * 60 * 60
+    os.utime(upload_dir, (old, old))
+
+    resolved = _staged_upload_path(
+        settings.uploads_dir,
+        "00000000-0000-0000-0000-000000000001/calendar.ics",
+        (".ics",),
+    )
+    manager._sweep_upload_dirs()
+
+    assert resolved == path.resolve()
+    assert upload_dir.is_dir()
+
+
+def test_staged_upload_is_invalid_when_refresh_mtime_fails(tmp_path, monkeypatch):
+    settings, _store, _manager = make_manager(tmp_path)
+    upload_dir = settings.uploads_dir / "00000000-0000-0000-0000-000000000001"
+    upload_dir.mkdir(parents=True)
+    (upload_dir / "calendar.ics").write_bytes(b"BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n")
+
+    def fail_utime(*_args, **_kwargs):
+        raise OSError("filesystem error")
+
+    monkeypatch.setattr("emailsync.web.app.os.utime", fail_utime)
+
+    with pytest.raises(ValueError, match="expired or is invalid"):
+        _staged_upload_path(
+            settings.uploads_dir,
+            "00000000-0000-0000-0000-000000000001/calendar.ics",
+            (".ics",),
+        )
+
+
+def test_staged_mbox_file_overrides_saved_files_for_folder_picker(tmp_path, monkeypatch):
+    captured = []
+
+    class FakeMboxSource:
+        def __init__(self, endpoint, *_args, **_kwargs):
+            captured.append(endpoint.files)
+
+        def labels(self):
+            return []
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("emailsync.web.app.make_source", FakeMboxSource)
+    settings, store, manager = make_manager(tmp_path)
+    manager._scheduler_loop = lambda: None
+    old_path = settings.uploads_dir / "old" / "old.mbox"
+    old_path.parent.mkdir(parents=True)
+    old_path.write_bytes(b"old")
+    config = JobConfig(
+        "Saved Mbox",
+        {
+            "mail": {
+                "source": Endpoint("mbox", files=[str(old_path)]),
+                "dest": Endpoint("imap", host="mail.example.test", username="alice"),
+            },
+            "contacts": {"source": None, "dest": None},
+            "calendars": {"source": None, "dest": None},
+        },
+        Options(),
+    )
+    job_id = manager.create_job(config)
+    store.update_job(job_id, status="completed")
+
+    with TestClient(create_app(settings, store, manager)) as client:
+        uploaded = client.post(
+            "/api/uploads",
+            data={"kind": "mail", "side": "source"},
+            files={"files": ("new.mbox", b"new", "application/mbox")},
+        )
+        staged_id = uploaded.json()["files"][0]["id"]
+        result = client.post(
+            "/api/folders",
+            json={
+                "job_id": job_id,
+                "source": {"type": "mbox", "staged_files": [staged_id]},
+            },
+        )
+
+    assert result.json()["ok"] is True
+    assert captured == [[str(settings.uploads_dir / staged_id)]]
+
+
+def test_upload_sweep_removes_only_old_unreferenced_directories(tmp_path):
+    settings, store, manager = make_manager(tmp_path)
+    old_dir = settings.uploads_dir / "old-orphan"
+    recent_dir = settings.uploads_dir / "recent-orphan"
+    referenced_dir = settings.uploads_dir / "old-referenced"
+    for directory in (old_dir, recent_dir, referenced_dir):
+        directory.mkdir(parents=True)
+        (directory / "contacts.vcf").write_text("contact")
+    now = time.time()
+    old = now - UPLOAD_GRACE_SECONDS - 1
+    os.utime(old_dir, (old, old))
+    os.utime(referenced_dir, (old, old))
+
+    config = config_with_contacts()
+    config.endpoints["contacts"]["source"] = Endpoint("file", files=[str(referenced_dir / "contacts.vcf")])
+    completed_job(manager, store, config)
+
+    manager._sweep_upload_dirs()
+
+    assert not old_dir.exists()
+    assert recent_dir.exists()
+    assert referenced_dir.exists()
+
+
+def test_upload_sweep_scheduler_runs_at_most_hourly(tmp_path):
+    _settings, _store, manager = make_manager(tmp_path)
+    sweeps = []
+    manager._sweep_upload_dirs = lambda: sweeps.append(True)
+    manager._last_upload_sweep = time.time() - UPLOAD_SWEEP_INTERVAL_SECONDS
+
+    manager._sweep_upload_dirs_if_due()
+    manager._sweep_upload_dirs_if_due()
+
+    assert sweeps == [True]
+
+
 def test_startup_recovery_marks_jobs_interrupted_when_auto_resume_disabled(tmp_path):
     settings, store, _manager = make_manager(tmp_path)
     settings = Settings(tmp_path, "test-key", 2, False, "INFO")
@@ -1267,6 +1744,8 @@ def test_startup_removes_orphan_upload_dirs_and_keeps_referenced_dirs(tmp_path):
     referenced_file.write_text("people")
     orphan_dir = upload_root / "orphan"
     orphan_dir.mkdir()
+    old = time.time() - UPLOAD_GRACE_SECONDS - 1
+    os.utime(orphan_dir, (old, old))
     outside_dir = tmp_path / "outside"
     outside_dir.mkdir()
     outside_file = outside_dir / "keep.txt"
@@ -2658,7 +3137,7 @@ def test_api_collections_file_source_requires_saved_job_and_uses_saved_files(tmp
         )
 
     assert unsaved.json()["ok"] is False
-    assert unsaved.json()["detail"] == "Save the migration first to pick from uploaded files."
+    assert unsaved.json()["detail"] == "Choose a file first."
 
     path = tmp_path / "team-contacts.vcf"
     path.write_text("BEGIN:VCARD\nVERSION:3.0\nUID:person-1\nFN:Person\nEND:VCARD\n")
