@@ -118,6 +118,31 @@ def test_managesieve_login_tls_modes_and_active_script_list(monkeypatch, securit
     ]
 
 
+@pytest.mark.parametrize("raises_server_error", [False, True])
+def test_managesieve_login_errors_separate_username_and_host(monkeypatch, raises_server_error):
+    monkeypatch.setattr(managesieve, "_VerifiedTLSClient", FakeSieveClient)
+    endpoint = Endpoint(
+        "managesieve",
+        host="sieve.example.test",
+        username="alice@example.test",
+        password="secret",
+    )
+    FakeSieveClient.errcode = b"AUTHENTICATIONFAILED"
+    FakeSieveClient.errmsg = b"Invalid credentials"
+    if raises_server_error:
+        FakeSieveClient.connect_error = managesieve.ManageSieveError("login rejected")
+    else:
+        FakeSieveClient.connect_result = False
+
+    with pytest.raises(AuthError) as error:
+        ManageSieveClient(endpoint).connect()
+
+    assert str(error.value) == (
+        "ManageSieve login failed for alice@example.test on sieve.example.test: "
+        "AUTHENTICATIONFAILED Invalid credentials"
+    )
+
+
 def test_managesieve_uses_admin_login_and_plain_authzid(monkeypatch):
     FakeSieveClient.instances = []
     monkeypatch.setattr(managesieve, "_VerifiedTLSClient", FakeSieveClient)
